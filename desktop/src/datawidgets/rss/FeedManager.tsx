@@ -529,7 +529,7 @@ function FeedRow({ feed, saving, onToggle, pinWidget }: FeedRowProps) {
       </div>
 
       {feed.isCustom ? (
-        <span className="shrink-0 px-1.5 py-px rounded text-ui-chip font-medium bg-amber-500/10 text-amber-500 border border-amber-500/30">
+        <span className="shrink-0 px-1.5 py-px rounded text-ui-chip font-medium bg-warning/10 text-warning border border-warning/30">
           custom
         </span>
       ) : (
@@ -543,9 +543,9 @@ function FeedRow({ feed, saving, onToggle, pinWidget }: FeedRowProps) {
           <span
             className={clsx(
               "shrink-0 w-1.5 h-1.5 rounded-full",
-              health === "healthy" && "bg-green-500",
-              health === "stale" && "bg-amber-500",
-              health === "failing" && "bg-red-500",
+              health === "healthy" && "bg-up",
+              health === "stale" && "bg-warning",
+              health === "failing" && "bg-down",
             )}
           />
         </Tooltip>

@@ -1099,19 +1099,6 @@ export function savePrefs(prefs: AppPreferences): void {
   setStore(PREFIX, prefs);
 }
 
-/** Reset a single category to its defaults. */
-export function resetCategory<K extends keyof AppPreferences>(
-  prefs: AppPreferences,
-  category: K,
-): AppPreferences {
-  const def = DEFAULT_PREFS[category];
-  const value =
-    typeof def === "object" && def !== null && !Array.isArray(def)
-      ? { ...def }
-      : def;
-  return { ...prefs, [category]: value };
-}
-
 /**
  * Everything the Ticker page shows: `ticker.*`, the whole `window.*`
  * block (edge, monitors, stay-above, hide-on-fullscreen) and the bar's
@@ -1214,21 +1201,6 @@ export const TICKER_HEIGHT = 64;
 // ── Ticker layout helpers ───────────────────────────────────────
 
 // ── Pure preference updaters ────────────────────────────────────
-
-/** Toggle a widget on/off the ticker. Returns a new AppPreferences. */
-export function toggleWidgetOnTicker(
-  prefs: AppPreferences,
-  widgetId: string,
-): AppPreferences {
-  const onTicker = prefs.widgets.widgetsOnTicker;
-  const next = onTicker.includes(widgetId)
-    ? onTicker.filter((id) => id !== widgetId)
-    : [...onTicker, widgetId];
-  return {
-    ...prefs,
-    widgets: { ...prefs.widgets, widgetsOnTicker: next },
-  };
-}
 
 /**
  * Remove a widget from the user's enabled set AND the ticker. Pure

@@ -47,34 +47,9 @@ import type {
   RssItem as RssItemType,
   FeedTabProps,
   FeedMode,
-  DataWidgetManifest,
 } from "../../types";
 import type { WidgetId, RssWidgetConfig } from "../../api/client";
 import type { RssDisplayPrefs } from "../../preferences";
-import { RssHomeRows } from "./home";
-
-// ── DataWidgetRow manifest ─────────────────────────────────────────────
-
-export const rssDataWidget: DataWidgetManifest = {
-  id: "rss",
-  name: "News",
-  tabLabel: "News",
-  description: "Articles from your favorite feeds",
-  hex: "#a855f7",
-  icon: Rss,
-  info: {
-    about:
-      "Collect articles from your favorite websites into one place. " +
-      "New articles appear automatically as they are published.",
-    usage: [
-      "Manage feeds from the Feeds view (Custom RSS).",
-      "Articles are sorted by publish date, newest first.",
-      "Click any article to open it in your browser.",
-    ],
-  },
-  FeedTab: RssFeedTab,
-  HomeRows: RssHomeRows,
-};
 
 // ── Sort type ────────────────────────────────────────────────────
 
@@ -96,7 +71,7 @@ const VIEW_OPTIONS: SegmentedOption<RssView>[] = [
 
 // ── FeedTab ──────────────────────────────────────────────────────
 
-function RssFeedTab({ mode, feedContext, widgetId }: FeedTabProps) {
+export default function RssFeedTab({ mode, feedContext, widgetId }: FeedTabProps) {
   const { prefs } = useShell();
 
   const dashboardLoaded = feedContext.__dashboardLoaded as boolean | undefined;
@@ -151,7 +126,7 @@ function RssFeedTab({ mode, feedContext, widgetId }: FeedTabProps) {
   // can never re-label a curated feed in the UI.
   const categoryMap = useMemo(() => {
     const map = new Map<string, string>();
-    if (catalog) {
+    if (Array.isArray(catalog)) {
       for (const feed of catalog) {
         if (!feed.category) continue;
         const existing = map.get(feed.url);
@@ -609,6 +584,7 @@ interface RssArticleProps {
 
 const RssArticle = memo(function RssArticle({ item, mode, category, now }: RssArticleProps) {
   const ago = relativeTime(item.published_at, now);
+  const safeHref = /^https?:\/\//i.test(item.link ?? "") ? item.link : undefined;
 
   const categoryBadge = category ? (
     <span className="px-1.5 py-px rounded text-ui-chip text-fg-3 bg-accent/10 shrink-0 whitespace-nowrap">
@@ -619,11 +595,11 @@ const RssArticle = memo(function RssArticle({ item, mode, category, now }: RssAr
   if (mode === "compact") {
     return (
       <a
-        href={item.link}
+        href={safeHref}
         onClick={openLinkOnClick}
         onAuxClick={openLinkOnClick}
         rel="noopener noreferrer"
-        className="flex items-center gap-2 px-3 py-1.5 bg-surface text-xs hover:bg-surface-hover  cursor-pointer"
+        className="flex items-center gap-2 px-3 py-1.5 bg-surface text-xs hover:bg-surface-hover cursor-pointer"
       >
         <span className="font-mono text-ui-section text-accent shrink-0 min-w-[56px] max-w-[80px] truncate uppercase tracking-wider font-bold">
           {item.source_name}
@@ -642,7 +618,7 @@ const RssArticle = memo(function RssArticle({ item, mode, category, now }: RssAr
   // Comfort mode
   return (
     <a
-      href={item.link}
+      href={safeHref}
       onClick={openLinkOnClick}
       onAuxClick={openLinkOnClick}
       rel="noopener noreferrer"
@@ -656,13 +632,13 @@ const RssArticle = memo(function RssArticle({ item, mode, category, now }: RssAr
           {truncate(item.description, 160)}
         </p>
       )}
-      <div className="flex items-center gap-2 mt-1.5">
-        <span className="text-ui-section font-mono font-bold text-accent uppercase tracking-wider">
+      <div className="flex min-w-0 items-center gap-2 mt-1.5">
+        <span className="min-w-0 truncate text-ui-section font-mono font-bold text-accent uppercase tracking-wider">
           {item.source_name}
         </span>
         {categoryBadge}
         {ago && (
-          <span className="text-ui-chip font-mono text-fg-3 tabular-nums">
+          <span className="shrink-0 text-ui-chip font-mono text-fg-3 tabular-nums">
             {ago}
           </span>
         )}

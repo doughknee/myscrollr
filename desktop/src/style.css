@@ -1186,25 +1186,39 @@
    state is never conveyed by movement alone. */
 @keyframes ptsFlash {
   0% {
-    background-color: transparent;
+    opacity: 0;
   }
   8% {
-    background-color: color-mix(in srgb, var(--color-up) 22%, transparent);
+    opacity: 1;
   }
   100% {
-    background-color: transparent;
+    opacity: 0;
   }
 }
 
 .pts-flash {
+  position: relative;
+  isolation: isolate;
   border-radius: 3px;
+}
+
+.pts-flash::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+  background-color: color-mix(in srgb, var(--color-up) 22%, transparent);
+  opacity: 0;
+  will-change: opacity;
   animation: ptsFlash 6s ease-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .pts-flash {
+  .pts-flash::before {
     animation: none;
-    background-color: color-mix(in srgb, var(--color-up) 12%, transparent);
+    opacity: 0.55;
   }
 }
 
@@ -1411,23 +1425,53 @@ body {
   position: relative;
 }
 
-/* Hard-constrain the Ticker element to the wrapper dimensions.
+/* Hard-constrain the marquee viewport to the wrapper dimensions.
    Chromium (WebView2) + overflow-x: clip on a flex child does NOT
    establish a formatting context, so width: 100% alone can be
    overridden by content. max-width is a hard upper bound.
-   height: 100% ensures the motion-plus Ticker fills the row
-   vertically so chips center correctly within the full row height. */
+   height: 100% ensures the marquee fills the row vertically so chips
+   center correctly within the full row height. */
 .ticker-scroll-wrapper > * {
   max-width: 100% !important;
   min-width: 0 !important;
   height: 100% !important;
 }
 
-/* Ensure ticker chips have consistent gap spacing */
-.ticker-container [data-motion-ticker] {
-  gap: 8px;
-  align-items: center;
-  height: 100%;
+/* Compositor-only continuous marquee (M-P1-04 / PERF-03).
+   Deliberately NOT gated on prefers-reduced-motion: scrolling IS content
+   delivery for continuous mode (SCROLLR-5). */
+@keyframes scrollrMarqueeLeft {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(calc(var(--marquee-dist, 0px) * -1), 0, 0);
+  }
+}
+
+@keyframes scrollrMarqueeRight {
+  from {
+    transform: translate3d(calc(var(--marquee-dist, 0px) * -1), 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.scrollr-marquee-track {
+  width: max-content;
+}
+
+.scrollr-marquee-left {
+  animation-name: scrollrMarqueeLeft;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+.scrollr-marquee-right {
+  animation-name: scrollrMarqueeRight;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
 }
 
 /* ── Scrollbar ──────────────────────────────────────────────────── */
@@ -1513,7 +1557,7 @@ input[data-contained-focus]:focus-visible {
 /* ── Reduced motion ─────────────────────────────────────────────── */
 
 @media (prefers-reduced-motion: reduce) {
-  *,
+  *:not(.scrollr-marquee-track),
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
@@ -1521,10 +1565,10 @@ input[data-contained-focus]:focus-visible {
   }
 }
 
-/* ── Release notes markdown (What's New page) ──────────────────────
+/* ── Release notes markdown (Updates page) ─────────────────────────
    Styles the marked-rendered GitHub release bodies injected via
-   dangerouslySetInnerHTML in routes/releases.tsx. Uses the theme
-   tokens so notes read as native app content in every theme. */
+   dangerouslySetInnerHTML in components/settings/ReleaseNotes.tsx. Uses
+   the theme tokens so notes read as native app content in every theme. */
 .release-notes-md {
   font-size: 13px;
   line-height: 1.65;

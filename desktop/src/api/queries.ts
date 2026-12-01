@@ -5,6 +5,7 @@
  * Every remote data fetch uses this layer — no manual fetch + useState.
  */
 import { queryOptions } from "@tanstack/react-query";
+import { shouldRetryQuery } from "../query";
 import { isAuthenticated, hasRefreshToken, isSignedOut, currentUserSub } from "../auth";
 import { ApiError, authFetch, request, rssApi, fetchOverview } from "./client";
 import { pinnedSubjectsQuery } from "./pinnedSubjects";
@@ -43,7 +44,7 @@ export function userOverviewQueryOptions() {
     queryFn: fetchOverview,
     staleTime: 30_000,
     gcTime: 5 * 60_000,
-    retry: 1,
+    retry: shouldRetryQuery,
     refetchOnWindowFocus: true,
   });
 }
@@ -100,6 +101,9 @@ async function fetchDashboard(): Promise<DashboardResponse> {
 }
 
 const SAVED_DASHBOARD_KEY = "scrollr:dashboard";
+
+/** In-memory cross-window broadcast event for dashboard HTTP snapshots (SCROLLR-493). */
+export const DASHBOARD_SNAPSHOT_EVENT = "dashboard:snapshot";
 
 /** The dashboard as the main window saves it: tagged with whose it is. */
 export type SavedDashboard = DashboardResponse & { userSub?: string | null };
@@ -392,8 +396,15 @@ export function weatherQueryOptions() {
             error: undefined,
           };
         }
-        // On failure, keep existing weather data
-        return city;
+        // Record failure into `city.error` so cards without cached weather
+        // never stay stuck on "Loading weather..." and stale cards surface
+        // the outage with a retry button (UI-05 / RES-M16).
+        const message = "Couldn't load weather";
+        if (city.error !== message) changed = true;
+        return {
+          ...city,
+          error: message,
+        };
       });
 
       if (changed) saveCities(updated);

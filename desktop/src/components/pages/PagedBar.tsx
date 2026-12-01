@@ -78,7 +78,7 @@ import AlsoCell from "./cells/AlsoCell";
 import RepoCell from "./cells/RepoCell";
 import ThingCell from "./cells/ThingCell";
 import { Rule, accentFor, accentStyle, inkFor, mix } from "./cells/parts";
-import EdgeZone, { buildEdge, edgeTabs } from "./EdgeZone";
+import EdgeZone, { buildEdgePins, buildEdgeUtilities, edgeTabs } from "./EdgeZone";
 import { stepBack, eligibleEdgePins, gridHeaderPlan, GRID_UTILITY_W } from "./edgeRule";
 import { useActiveHover } from "./activeHover";
 
@@ -91,6 +91,36 @@ const FADE_S = 0.4;
 /** With no page to turn, the edge steps on the wall clock this often (8 s: within the 6–12 s dwell). */
 const EDGE_IDLE_MS = 8_000;
 const EASE = [0.32, 0.72, 0, 1] as const;
+
+/** Hoisted static transition objects so renders don't reallocate them (`PERF-11`). */
+const FADE_MOTION = {
+  initial: { opacity: 0 },
+  animate: { opacity: 1 },
+  exit: { opacity: 0 },
+  transition: { duration: FADE_S, ease: "linear" as const },
+};
+const SWIPE_MOTION = {
+  variants: {
+    in: (back: boolean) => ({ x: back ? "-100%" : "100%" }),
+    up: { x: "0%" },
+    out: (back: boolean) => ({ x: back ? "100%" : "-100%" }),
+  },
+  initial: "in",
+  animate: "up",
+  exit: "out",
+  transition: { duration: SWIPE_S, ease: EASE },
+};
+const WIPE_MOTION = {
+  variants: {
+    in: (back: boolean) => ({ y: back ? "-100%" : "100%" }),
+    up: { y: "0%" },
+    out: (back: boolean) => ({ y: back ? "100%" : "-100%" }),
+  },
+  initial: "in",
+  animate: "up",
+  exit: "out",
+  transition: { duration: BAND_S, ease: EASE },
+};
 
 /** Leader → every window: the page now up, and whether it is held. */
 const TURN_EVENT = "pages:turn";
@@ -439,7 +469,7 @@ export default function PagedBar({
   const sharedRoom = useEdgeRoom();
   const [localWidth, setLocalWidth] = useState(0);
   const grid = fillHeight !== undefined;
-  const utilities = useMemo(() => buildEdge(widgetData, [], dashboard, activeTabs).utilities, [widgetData, dashboard, activeTabs]);
+  const utilities = useMemo(() => buildEdgeUtilities(widgetData, activeTabs), [widgetData, activeTabs]);
   const header = useMemo(() => gridHeaderPlan(localWidth, utilities.length, activeTabs, pins), [localWidth, utilities.length, activeTabs, pins]);
   const room = useMemo(() => grid ? header.room : independent ? { bar: localWidth, util: utilW } : sharedRoom, [independent, grid, header, localWidth, utilW, sharedRoom]);
   const onEdge = useMemo(() => {
@@ -468,7 +498,10 @@ export default function PagedBar({
     () => buildPageWidgets(dashboard, activeTabs, Date.now(), onEdge, shortWatchlist ? market : undefined, widgetData?.github, widgetData?.githubThings),
     [dashboard, activeTabs, onEdge, market, shortWatchlist, widgetData?.github, widgetData?.githubThings],
   );
-  const edge = useMemo(() => buildEdge(widgetData, onEdge, dashboard, activeTabs), [widgetData, onEdge, dashboard, activeTabs]);
+  const edgePins = useMemo(() => buildEdgePins(onEdge, dashboard, activeTabs), [onEdge, dashboard, activeTabs]);
+  const edge = useMemo(() => ({ utilities, pins: edgePins }), [utilities, edgePins]);
+  const edgePinsOnly = useMemo(() => ({ utilities: [], pins: edgePins }), [edgePins]);
+  const edgeUtilsOnly = useMemo(() => ({ utilities, pins: [] }), [utilities]);
   const widgetsRef = useRef(widgets);
   widgetsRef.current = widgets;
 
@@ -560,21 +593,63 @@ export default function PagedBar({
   }, [independent, width, fillHeight, show]);
 
   // The clock restarts only on a new turn, never on a data update, and
-  // stands still while the page is held.
+  // stands still while the page is held or `document.hidden` (PERF-12).
+  // Uses a single timeout instead of a 10 Hz interval.
+  const dwellLeftRef = useRef(0);
+  const dwellStartedAtRef = useRef<number | null>(null);
+  const dwellTurnSeqRef = useRef<number | null>(null);
+
   useEffect(() => {
     if (!leader || !turn) return;
-    let left = turn.dwell * 1000;
-    let last = performance.now();
-    const id = window.setInterval(() => {
-      const now = performance.now();
-      if (!heldRef.current) left -= now - last;
-      last = now;
-      if (left > 0) return;
-      window.clearInterval(id);
-      advance();
-    }, 100);
-    return () => window.clearInterval(id);
-  }, [leader, turn, advance]);
+    if (dwellTurnSeqRef.current !== turn.seq) {
+      dwellTurnSeqRef.current = turn.seq;
+      dwellLeftRef.current = turn.dwell * 1000;
+      dwellStartedAtRef.current = null;
+    }
+
+    let timer: number | null = null;
+
+    const pause = () => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+      if (dwellStartedAtRef.current !== null) {
+        dwellLeftRef.current = Math.max(
+          0,
+          dwellLeftRef.current - (performance.now() - dwellStartedAtRef.current),
+        );
+        dwellStartedAtRef.current = null;
+      }
+    };
+
+    const arm = () => {
+      if (held || document.hidden) return;
+      if (dwellLeftRef.current <= 0) {
+        advance();
+        return;
+      }
+      dwellStartedAtRef.current = performance.now();
+      timer = window.setTimeout(() => {
+        timer = null;
+        dwellStartedAtRef.current = null;
+        dwellLeftRef.current = 0;
+        advance();
+      }, dwellLeftRef.current);
+    };
+
+    const onVis = () => {
+      if (document.hidden) pause();
+      else arm();
+    };
+
+    arm();
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      pause();
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [leader, turn, held, advance]);
 
   const updateHold = useCallback(() => {
     const h = localHover.current || remoteHover.current.size > 0;
@@ -715,32 +790,9 @@ export default function PagedBar({
   const accent = accentFor(cur?.widget.hex, dark);
   const ink = inkFor(cur?.widget.hex, dark);
   const items = cur ? pageItems(cur.page) : [];
-  const fade = { initial: { opacity: 0 }, animate: { opacity: 1 }, exit: { opacity: 0 }, transition: { duration: FADE_S, ease: "linear" as const } };
-  // Right to left, except a manual step back, which slides the other way (SCROLLR-300).
-  // `custom` on AnimatePresence reaches the page that is leaving, so it exits the same way.
-  const swipe = {
-    variants: {
-      in: (back: boolean) => ({ x: back ? "-100%" : "100%" }),
-      up: { x: "0%" },
-      out: (back: boolean) => ({ x: back ? "100%" : "-100%" }),
-    },
-    initial: "in",
-    animate: "up",
-    exit: "out",
-    transition: { duration: SWIPE_S, ease: EASE },
-  };
-  // Upward, except a move back, which wipes down (SCROLLR-301): the band reads `custom` like the page does.
-  const wipe = {
-    variants: {
-      in: (back: boolean) => ({ y: back ? "-100%" : "100%" }),
-      up: { y: "0%" },
-      out: (back: boolean) => ({ y: back ? "100%" : "-100%" }),
-    },
-    initial: "in",
-    animate: "up",
-    exit: "out",
-    transition: { duration: BAND_S, ease: EASE },
-  };
+  const fade = FADE_MOTION;
+  const swipe = SWIPE_MOTION;
+  const wipe = WIPE_MOTION;
 
   // No page to show: the message is the whole bar, or, docked with a clock or
   // a pin on the edge, takes the page block beside it (SCROLLR-448: a lone
@@ -761,9 +813,9 @@ export default function PagedBar({
           <div className="absolute inset-y-0 left-0 flex h-16" style={{ zoom: chromeScale, width: Math.max(0, width / chromeScale - FILL_CONTROLS_W) }}>
             {cur && <Band cur={cur} live={live ?? cur.widget} widgets={widgets} turn={turn} held={held} dark={dark} keypad={pageControls} reduced={reduced} onMove={step} wipe={wipe} fade={fade} />}
             {onEdge.length > 0 && <div data-display-pins="" className="flex min-w-0 flex-1 overflow-hidden">
-              <EdgeZone edge={{ ...edge, utilities: [] }} tick={tick} reduced={reduced} dark={dark} stretchPins reservedPins={onEdge} onChipClick={onChipClick} />
+              <EdgeZone edge={edgePinsOnly} tick={tick} reduced={reduced} dark={dark} stretchPins reservedPins={onEdge} onChipClick={onChipClick} />
             </div>}
-            <EdgeZone edge={{ ...edge, pins: [] }} tick={tick} reduced={reduced} dark={dark} maxUtilitiesWidth={header.utilitiesWidth} utilitySlotWidth={GRID_UTILITY_W} stretchUtilities onChipClick={onChipClick} />
+            <EdgeZone edge={edgeUtilsOnly} tick={tick} reduced={reduced} dark={dark} maxUtilitiesWidth={header.utilitiesWidth} utilitySlotWidth={GRID_UTILITY_W} stretchUtilities onChipClick={onChipClick} />
           </div>
         </div>
         <div className="relative min-h-0 flex-1 overflow-hidden">

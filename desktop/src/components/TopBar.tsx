@@ -15,6 +15,7 @@
  * route's content area in a chunky 4-row header. It's now in the
  * TopBar, freeing the entire content area for actual content.
  */
+import { memo } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -71,7 +72,7 @@ function handleDragRegion(e: React.MouseEvent) {
 
 // ── Component ───────────────────────────────────────────────────
 
-export default function TopBar({
+const TopBar = memo(function TopBar({
   tickerOn,
   sidebarCollapsed,
   onToggleSidebar,
@@ -302,7 +303,9 @@ export default function TopBar({
       )}
     </div>
   );
-}
+});
+
+export default TopBar;
 
 
 // ── Brand mark ──────────────────────────────────────────────────

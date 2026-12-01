@@ -23,7 +23,7 @@ test.describe.configure({ retries: 0 });
  *   - `default` proves NPR chips render for an account that already has them.
  */
 
-const CTA = "You haven’t added any sources yet.";
+const CTA = "You haven’t added any widgets yet.";
 const writes = (page: import("@playwright/test").Page) =>
   page.evaluate(() => (window as unknown as { __shimRequests: string[] }).__shimRequests);
 
@@ -113,7 +113,7 @@ for (const mode of ["pages=1", "pages=0"]) {
     await page.setViewportSize({ width: 1280, height: 80 });
     // An unknown fixture makes /dashboard answer 500.
     await page.goto(`/ticker-shim.html?fixture=missing-on-purpose&${mode}`);
-    await expect(page.getByText("Couldn’t load your sources.")).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText("Couldn’t load your widgets.")).toBeVisible({ timeout: 10_000 });
     await expect(page.getByText(CTA)).toHaveCount(0);
     await expect(page.getByRole("button", { name: /try again/i })).toBeVisible();
   });
@@ -123,7 +123,7 @@ test("[dashboard fails, Fill grid with a utility] the body says so and Try again
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.goto("/ticker-shim.html?fixture=missing-on-purpose&pages=1&fill=grid&utils=clock");
   const body = page.locator("[data-display-empty]");
-  await expect(body.getByText("Couldn’t load your sources.")).toBeVisible({ timeout: 10_000 });
+  await expect(body.getByText("Couldn’t load your widgets.")).toBeVisible({ timeout: 10_000 });
   await expect(page.locator("[data-display-header]")).toContainText(/\d{1,2}:\d{2}/);
   const retry = body.getByRole("button", { name: /try again/i });
   await expect(retry).toBeVisible();

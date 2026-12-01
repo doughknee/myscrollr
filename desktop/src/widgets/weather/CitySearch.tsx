@@ -33,9 +33,12 @@ export function CitySearch({ onSelect, query: externalQuery }: CitySearchProps) 
     return () => clearTimeout(timer);
   }, [effectiveQuery]);
 
-  const { data: results = [], isFetching: isSearching } = useQuery(
-    citySearchOptions(debouncedQuery),
-  );
+  const {
+    data: results = [],
+    isFetching: isSearching,
+    isError,
+    refetch,
+  } = useQuery(citySearchOptions(debouncedQuery));
 
   return (
     <div className="space-y-1">
@@ -53,6 +56,21 @@ export function CitySearch({ onSelect, query: externalQuery }: CitySearchProps) 
         <span className="block text-[11px] font-mono text-fg-3 px-1">
           Searching...
         </span>
+      )}
+      {!isSearching && isError && debouncedQuery.trim().length >= 2 && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-2 rounded-lg border border-error/25 bg-error/5 px-3 py-1.5 text-[11px] font-mono text-error"
+        >
+          <span>Couldn&rsquo;t search cities right now.</span>
+          <button
+            type="button"
+            onClick={() => void refetch()}
+            className="shrink-0 font-semibold text-widget-weather hover:underline"
+          >
+            Retry
+          </button>
+        </div>
       )}
       {results.length > 0 && (
         <div className="rounded-lg border border-widget-weather/15 bg-surface-2 overflow-hidden max-h-40 overflow-y-auto scrollbar-thin">

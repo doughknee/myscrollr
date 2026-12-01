@@ -327,7 +327,7 @@ export function StandingsTab({ leagues, favoriteTeams, widgetId }: StandingsTabP
                             ref={assignRef ? favRowRef : undefined}
                             className={clsx(
                               "border-b border-edge/30 hover:bg-surface-hover ",
-                              isFav && "bg-[#f97316]/5",
+                              isFav && "bg-warning/10",
                               zoneColor
                                 ? `border-l-2 ${zoneColor}`
                                 : "border-l-2 border-l-transparent",

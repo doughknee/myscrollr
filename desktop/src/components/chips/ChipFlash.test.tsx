@@ -26,8 +26,8 @@ describe("useChangeFlash", () => {
   });
 
   it("does not flash when a value arrives for the first time", () => {
-    // FollowedPlayerChip passes null until the player resolves out of a
-    // roster. Appearing is not the same as scoring.
+    // Chips pass null until the initial numeric value resolves.
+    // Appearing is not the same as changing.
     const { getByTestId, rerender } = render(<Probe value={null} />);
     rerender(<Probe value={8.3} />);
     expect(flash(getByTestId("chip"))).toBeNull();

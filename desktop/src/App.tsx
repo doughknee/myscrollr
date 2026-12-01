@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { setCrashReports } from "./sentry";
+import { setCrashReports } from "./lib/crashReports";
 import { openExternal } from "./lib/openExternal";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTauriListener } from "./hooks/useTauriListener";
@@ -13,7 +13,13 @@ import { isPrimaryTicker } from "./lib/windowRole";
 import { STARTER_EDGE_WIDGET, useFirstRunDefaultWidget, withStarterClock } from "./lib/firstRunDefaultWidget";
 import { emit } from "@tauri-apps/api/event";
 import { Menu, Submenu, CheckMenuItem, MenuItem, PredefinedMenuItem } from "@tauri-apps/api/menu";
-import { dashboardQueryOptions, dashboardState, forgetAccountData, queryKeys } from "./api/queries";
+import {
+  DASHBOARD_SNAPSHOT_EVENT,
+  dashboardQueryOptions,
+  dashboardState,
+  forgetAccountData,
+  queryKeys,
+} from "./api/queries";
 import { onStoreChange, setStore } from "./lib/store";
 import ScrollrTicker from "./components/ScrollrTicker";
 import PagedBar from "./components/pages/PagedBar";
@@ -103,15 +109,20 @@ export default function App() {
   // ── CDC merge engine (processes SSE events into dashboard cache) ──
   useDashboardCDC();
 
-  // ── Sync dashboard from main window via store ──
-  useEffect(() => {
-    const unsub = onStoreChange("scrollr:dashboard", (newDashboard: unknown) => {
-      if (newDashboard) {
-        queryClient.setQueryData(queryKeys.dashboard, newDashboard);
+  // ── Sync dashboard snapshots from main window via in-memory event ──
+  // Cold-start offline cache still hydrates from `scrollr:dashboard` in
+  // `dashboardQueryOptions().initialData`; live updates arrive via this
+  // in-memory broadcast + local `useDashboardCDC()` without LazyStore disk
+  // writes or `stableStringify` deep clones (SCROLLR-493).
+  useTauriListener<unknown>(
+    DASHBOARD_SNAPSHOT_EVENT,
+    (event) => {
+      if (event.payload) {
+        queryClient.setQueryData(queryKeys.dashboard, event.payload);
       }
-    });
-    return unsub;
-  }, [queryClient]);
+    },
+    [queryClient],
+  );
 
   // Derive widgets and active tabs from query data
   const widgets = useMemo(
@@ -190,8 +201,9 @@ export default function App() {
       }));
   }, [widgets, catalogVersion]);
 
-  // Persist active tabs when they change (side effect, not in useMemo)
+  // Persist active tabs when they change (primary ticker only — CONS-6)
   useEffect(() => {
+    if (!isPrimaryTicker()) return;
     if (widgets.length > 0) {
       savePref("activeFeedTabs", widgetTabs);
     }
@@ -263,6 +275,7 @@ export default function App() {
   usePostHogActivity({
     authenticated,
     enabled: prefs.privacy.postHogAnalyticsDecision === "enabled",
+    tickerShown: prefs.ticker.showTicker,
     categories: postHogCategories,
   });
 
@@ -289,8 +302,9 @@ export default function App() {
   // from each of them is a start per monitor.
 
   useEffect(() => {
+    if (!isPrimaryTicker()) return;
     async function init() {
-      // Attempt silent token refresh to determine the real tier
+      // Attempt silent token refresh to determine the real tier (primary ticker only — CONS-6)
       const token = await getValidToken();
       const resolvedTier = token ? getTier() : "free";
       setTier(resolvedTier);
@@ -385,18 +399,17 @@ export default function App() {
     highContrast: prefs.appearance.highContrast,
   });
 
-  // ── Broadcast delivery mode to app window ─────────────────────
+  // ── Broadcast delivery mode to app window (primary ticker only — CONS-6) ──
 
   useEffect(() => {
+    if (!isPrimaryTicker()) return;
     savePref("deliveryMode", deliveryMode);
   }, [deliveryMode]);
 
-  // The tray's "Show ticker" checkmark mirrors the pref. Every window
-  // that flips it (Ctrl+T in the main window, the settings row, the
-  // tray, the right-click menu) ends up here through the store, so
-  // this is the one place the tray is told — including at launch,
-  // where the tray is built checked and the pref may say otherwise.
+  // The tray's "Show ticker" checkmark mirrors the pref. Only the primary
+  // ticker issues this process-wide IPC (CONS-6).
   useEffect(() => {
+    if (!isPrimaryTicker()) return;
     invoke("sync_tray_ticker", { shown: prefs.ticker.showTicker }).catch(
       () => {},
     );
@@ -810,6 +823,7 @@ export default function App() {
             // and offers a retry. A failed refresh keeps the last data.
             const hasAnyPinnedWidget = prefs.widgets.pins.length > 0;
             const showFailedCTA = dashState === "failed";
+            const isLoading = dashState === "pending";
             const sourceless =
               dashState === "ready" &&
               authenticated &&
@@ -820,6 +834,10 @@ export default function App() {
               authenticated &&
               installedWidgetsMeta.length > 0 &&
               !hasAnyPinnedWidget;
+            const showSignedOutEmptyCTA = dashState === "ready" && !authenticated;
+            const openAppForSignIn = () => {
+              void invoke("show_app_window").catch(() => {});
+            };
             // Widget pages (SCROLLR-272), the default. They get the same
             // empty states as the chips bar (SCROLLR-274); utilities and
             // pins sit on the fixed edge zone (SCROLLR-273), and a docked
@@ -831,7 +849,11 @@ export default function App() {
                   ? "sourceless"
                   : showInstalledOffCTA
                     ? "installedOff"
-                    : null;
+                    : isLoading
+                      ? "loading"
+                      : showSignedOutEmptyCTA
+                        ? "signedOut"
+                        : null;
               return (
                 <PagedBar
                   key={`${display.mode}:${display.pageLeader}:${fillHeight !== undefined}`}
@@ -848,6 +870,7 @@ export default function App() {
                         onAddSources={handleAddSources}
                         onOpenWidget={handleOpenWidget}
                         onRetry={retryDashboard}
+                        onSignIn={openAppForSignIn}
                       />
                     )
                   }
@@ -884,6 +907,9 @@ export default function App() {
                 onAddSources={handleAddSources}
                 showFailedCTA={showFailedCTA}
                 onRetry={retryDashboard}
+                isLoading={isLoading}
+                showSignedOutEmptyCTA={showSignedOutEmptyCTA}
+                onSignIn={openAppForSignIn}
                 showInstalledOffCTA={showInstalledOffCTA}
                 installedWidgets={installedWidgetsMeta}
                 onOpenWidget={handleOpenWidget}

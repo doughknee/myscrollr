@@ -34,33 +34,8 @@ import {
 } from "../../components/widget-bar/Segmented";
 import { SelectMenu } from "../../components/widget-bar/SelectMenu";
 import { latestTimestamp } from "../feedHooks";
-import type { FeedTabProps, DataWidgetManifest } from "../../types";
+import type { FeedTabProps } from "../../types";
 import type { FavoriteTeam } from "../../hooks/useSportsConfig";
-import { SportsHomeRows, sportsHighlight } from "./home";
-
-// ── DataWidgetRow manifest ─────────────────────────────────────────────
-
-export const sportsDataWidget: DataWidgetManifest = {
-  id: "sports",
-  name: "Sports",
-  tabLabel: "Sports",
-  description: "Live scores and game updates",
-  hex: "#f97316",
-  icon: Trophy,
-  info: {
-    about:
-      "Follow live scores across NFL, NBA, MLB, NHL, MLS, and more. " +
-      "Scores update automatically when they change.",
-    usage: [
-      "Set your favorite team and time window from the top bar.",
-      "Live games show a status indicator and scores update automatically.",
-      "Final scores highlight the winning team in bold.",
-    ],
-  },
-  FeedTab: SportsFeedTab,
-  HomeRows: SportsHomeRows,
-  highlight: sportsHighlight,
-};
 
 // ── Types ────────────────────────────────────────────────────────
 
@@ -84,7 +59,7 @@ function buildFavoriteSet(favorites: Record<string, FavoriteTeam>): Set<string> 
 
 // ── FeedTab ──────────────────────────────────────────────────────
 
-function SportsFeedTab({ mode, feedContext, widgetId }: FeedTabProps) {
+export default function SportsFeedTab({ mode, feedContext, widgetId }: FeedTabProps) {
   const [tab, setTab] = useState<SportsTab>("scores");
   const { leagues, display, favoriteTeams } = useSportsConfig(widgetId ?? "sports");
   const isComfort = mode === "comfort";

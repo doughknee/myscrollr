@@ -249,7 +249,7 @@ export function MonitorsRows({
                       <>
                         <SegmentedRow
                           label={`Display ${i + 1} layout`}
-                          description="Page grid adapts to the screen. Ticker strip uses your scroll mode."
+                          description="Page grid adapts to the screen. Ticker strip uses your Pages or Continuous bar mode."
                           value={pref.mode}
                           options={[
                             { value: "grid", label: "Page grid" },

@@ -55,8 +55,8 @@ import { loadBoard, pillsFor, worstOf } from "../widgets/github/types";
 import {
   LS_TIMER_STATE,
   LS_WEATHER_CITIES,
-  LS_SYSMON_DATA,
 } from "../constants";
+import { useSysmonSnapshot } from "../hooks/useSysmonData";
 import HomeTicker from "../components/home/HomeTicker";
 import type { TickerChip } from "../components/home/HomeTicker";
 import {
@@ -173,6 +173,8 @@ function HomePage() {
       ).filter(Boolean) as WidgetManifest[],
     [enabledWidgets, allWidgets],
   );
+  const sysmonEnabled = enabledWidgets.includes("sysmon");
+  const sysmonSnapshot = useSysmonSnapshot(sysmonEnabled);
 
   const bySource = useCallback(
     (s: string) => resolved.filter((r) => sourceForWidget(r.row.widget_type) === s),
@@ -246,11 +248,11 @@ function HomePage() {
         });
     }
     for (const u of utilities) {
-      const v = getWidgetValue(u.id, units);
+      const v = getWidgetValue(u.id, units, sysmonSnapshot);
       if (v) out.push({ id: u.id, hex: u.hex, text: v });
     }
     return out;
-  }, [sports, finance, rss, utilities, units]);
+  }, [sports, finance, rss, utilities, units, sysmonSnapshot]);
 
   // A widget that returned no rows AND owns a config is unconfigured —
   // distinct from a zero-config source that simply has nothing on right
@@ -279,7 +281,7 @@ function HomePage() {
         {/* Utilities you have (the Clock) stay, under the step to take. */}
         {utilities.length > 0 && (
           <div className="mx-auto w-full max-w-[620px] px-6 pb-8">
-            <UtilityTiles items={utilities} openWidget={openWidget} />
+            <UtilityTiles items={utilities} openWidget={openWidget} sysmonSnapshot={sysmonSnapshot} />
           </div>
         )}
       </PageLayout>
@@ -417,6 +419,7 @@ function HomePage() {
           rss={rss}
           utilities={utilities}
           openWidget={openWidget}
+          sysmonSnapshot={sysmonSnapshot}
         />
       </div>
     </PageLayout>
@@ -435,12 +438,14 @@ function BentoGrid({
   rss,
   utilities,
   openWidget,
+  sysmonSnapshot,
 }: {
   sports: Resolved[];
   finance: Resolved[];
   rss: Resolved[];
   utilities: WidgetManifest[];
   openWidget: (id: string) => void;
+  sysmonSnapshot: SystemInfo | null;
 }) {
   const left = sports.length > 0 || rss.length > 0 || utilities.length > 0;
   const right = finance.length > 0;
@@ -463,7 +468,7 @@ function BentoGrid({
             <HeadlinesCard items={rss} openWidget={openWidget} />
           )}
           {utilities.length > 0 && (
-            <UtilityTiles items={utilities} openWidget={openWidget} />
+            <UtilityTiles items={utilities} openWidget={openWidget} sysmonSnapshot={sysmonSnapshot} />
           )}
         </div>
       )}
@@ -687,15 +692,17 @@ function MarketsCard({
 function UtilityTiles({
   items,
   openWidget,
+  sysmonSnapshot,
 }: {
   items: WidgetManifest[];
   openWidget: (id: string) => void;
+  sysmonSnapshot: SystemInfo | null;
 }) {
   const units = useShell().prefs.appearance.units;
   return (
     <div className="grid grid-cols-2 gap-3.5">
       {items.map((w) => {
-        const value = getWidgetValue(w.id, units);
+        const value = getWidgetValue(w.id, units, sysmonSnapshot);
         // The six sentinel strings getWidgetValue returns when a widget
         // has nothing configured. Turning them into a CTA keeps the tile
         // in place rather than hiding a widget the user did add.
@@ -867,7 +874,11 @@ function getTimerValue(): string {
 
 // ── Route ───────────────────────────────────────────────────────
 
-function getWidgetValue(id: string, units: UnitsPrefs): string {
+function getWidgetValue(
+  id: string,
+  units: UnitsPrefs,
+  sysmonSnapshot: SystemInfo | null = null,
+): string {
   switch (id) {
     case "clock":
       return new Intl.DateTimeFormat("en-US", {
@@ -888,7 +899,7 @@ function getWidgetValue(id: string, units: UnitsPrefs): string {
       return `${icon} ${temp}`;
     }
     case "sysmon": {
-      const info = getStore<SystemInfo | null>(LS_SYSMON_DATA, null);
+      const info = sysmonSnapshot;
       if (!info) return "Waiting for data";
       const parts = [`CPU ${Math.round(info.cpuUsage)}%`];
       if (info.memTotal > 0) {

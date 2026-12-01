@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { LogOut, Settings } from "lucide-react";
 import { displayGeometry, FILL_CONTROLS_W } from "../lib/tickerDisplay";
 import { DISPLAY_HEADER_H } from "./pages/pagePlan";
+import { useActiveHover } from "./pages/activeHover";
 import type { ReactNode } from "react";
 import type { TickerDisplay } from "../lib/tickerDisplay";
 
@@ -24,12 +25,9 @@ export default function TickerSurface({
     height: window.innerHeight,
   });
   const [active, setActive] = useState(true);
-  const idle = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const wake = () => {
-    setActive(true);
-    clearTimeout(idle.current);
-    idle.current = setTimeout(() => setActive(false), 5000);
-  };
+  // Lazy timestamp re-arming instead of clearTimeout/setTimeout per pointermove (PERF-14).
+  const hover = useActiveHover(setActive);
+  const wake = hover.move;
   useEffect(() => {
     const resize = () =>
       setSize({ width: window.innerWidth, height: window.innerHeight });
@@ -38,9 +36,8 @@ export default function TickerSurface({
     wake();
     return () => {
       window.removeEventListener("resize", resize);
-      clearTimeout(idle.current);
     };
-  }, []);
+  }, [wake]);
   useEffect(() => {
     if (!filled) return;
     wake();
@@ -52,7 +49,7 @@ export default function TickerSurface({
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, [filled, onExit]);
+  }, [filled, onExit, wake]);
   if (!filled) return <>{children()}</>;
   const geometry = displayGeometry(
     size.width,

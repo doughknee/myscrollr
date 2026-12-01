@@ -10,7 +10,7 @@
  * same-or-newer prices, never older.
  */
 import { describe, it, expect } from "vitest";
-import { mergeTableRecords } from "./useDashboardCDC";
+import { mergeTableRecords, mergeWidgetRecords } from "./useDashboardCDC";
 import { CDC_TABLES } from "../cdc";
 import type { Game, Trade } from "../types";
 
@@ -184,5 +184,34 @@ describe("mergeTableRecords (games)", () => {
     const merged = mergeTableRecords(initial, cdc, gamesConfig) as Game[];
 
     expect(merged.map((g) => g.id)).toEqual([3633724]);
+  });
+});
+
+describe("CDC malformed/null record guards (SCROLLR-493)", () => {
+  it("ignores null or non-object records in mergeTableRecords on delete and update", () => {
+    const initial: Trade[] = [
+      { symbol: "AAPL", price: 150.2 } as Trade,
+    ];
+    const malformed: CDCRecord[] = [
+      { action: "delete", record: null as unknown as Record<string, unknown>, changes: {}, metadata: { table_name: "trades" } },
+      { action: "update", record: undefined as unknown as Record<string, unknown>, changes: {}, metadata: { table_name: "trades" } },
+      null as unknown as CDCRecord,
+    ];
+
+    const merged = mergeTableRecords(initial, malformed, tradesConfig) as Trade[];
+    expect(merged).toEqual(initial);
+  });
+
+  it("ignores null or non-object records in mergeWidgetRecords", () => {
+    const initial = [
+      { widget_type: "finance_stocks", enabled: true, ticker_enabled: true },
+    ] as Parameters<typeof mergeWidgetRecords>[0];
+    const malformed: CDCRecord[] = [
+      { action: "delete", record: null as unknown as Record<string, unknown>, changes: {}, metadata: { table_name: "user_widgets" } },
+      { action: "update", record: "bad" as unknown as Record<string, unknown>, changes: {}, metadata: { table_name: "user_widgets" } },
+    ];
+
+    const merged = mergeWidgetRecords(initial, malformed);
+    expect(merged).toEqual(initial);
   });
 });

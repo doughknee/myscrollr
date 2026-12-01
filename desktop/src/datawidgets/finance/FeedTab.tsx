@@ -55,37 +55,12 @@ import {
   type FinanceSortKey,
   type FinanceView,
 } from "./view";
-import type { Trade, FeedTabProps, DataWidgetManifest } from "../../types";
+import type { Trade, FeedTabProps } from "../../types";
 import type { WidgetId } from "../../api/client";
 import { addConfigForWidget, assetClassForWidget } from "../../marketplace";
-import { FinanceHomeRows, financeHighlight } from "./home";
 import { useEdgeRoom } from "../../lib/edgeMeasure";
 import { columnsFor, contentWidth } from "../../components/pages/pagePlan";
 import { QUOTE_MIN_COL } from "../../components/pages/cells/QuoteCell";
-
-// ── DataWidgetRow manifest ─────────────────────────────────────────────
-
-export const financeDataWidget: DataWidgetManifest = {
-  id: "finance",
-  name: "Finance",
-  tabLabel: "Finance",
-  description: "Real-time stock and crypto prices",
-  hex: "#22c55e",
-  icon: TrendingUp,
-  info: {
-    about:
-      "Track stocks, ETFs, and cryptocurrencies with live price updates. " +
-      "Prices update automatically so your feed always shows the latest.",
-    usage: [
-      "Open Watchlist, then search the full catalog to add or remove symbols.",
-      "Prices update automatically when connected.",
-      "Click any symbol to view its chart on Google Finance.",
-    ],
-  },
-  FeedTab: FinanceFeedTab,
-  HomeRows: FinanceHomeRows,
-  highlight: financeHighlight,
-};
 
 // ── Types ────────────────────────────────────────────────────────
 
@@ -109,7 +84,7 @@ interface FinanceWidgetConfig {
 
 // ── FeedTab ──────────────────────────────────────────────────────
 
-function FinanceFeedTab({ mode: callerMode, feedContext, widgetId }: FeedTabProps) {
+export default function FinanceFeedTab({ mode: callerMode, feedContext, widgetId }: FeedTabProps) {
   // assetClassForWidget is read in the render body, so subscribing is all
   // this needs — the re-render re-reads the current catalog.
   useCatalog();
@@ -596,7 +571,7 @@ const TradeItem = memo(function TradeItem({
           {trade.symbol}
         </span>
         {category && (
-          <span className="pointer-events-none bg-[#22c55e]/10 text-fg-3 text-ui-chip font-medium rounded px-1.5 py-px w-fit">
+          <span className="pointer-events-none bg-up/10 text-fg-3 text-ui-chip font-medium rounded px-1.5 py-px w-fit">
             {category}
           </span>
         )}

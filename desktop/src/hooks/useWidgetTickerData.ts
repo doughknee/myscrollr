@@ -542,7 +542,10 @@ export function useWidgetTickerData(
 
   // ── Build github chips, and the page's fill ───────────────────
   const buildGithub = useCallback((): Pick<WidgetTickerData, "github" | "githubThings"> => {
-    if (!enabledWidgets.has("github")) return { github: [], githubThings: [] };
+    if (!enabledWidgets.has("github")) {
+      githubFlash.clear();
+      return { github: [], githubThings: [] };
+    }
     const quiet = inQuietHours(githubCfg.quietHours);
     // Only repos still tracked, in config order: a removed one leaves at once.
     const board = loadBoard();
@@ -550,6 +553,11 @@ export function useWidgetTickerData(
       const r = board.repos.find((b) => sameRepo(b.repo, t.repo));
       return r ? [githubChip(r, githubCfg, quiet)] : [];
     });
+    // Prune flash memos for repos no longer tracked so `githubFlash` stays bounded (PERF-19).
+    const activeIds = new Set(github.map((c) => c.id));
+    for (const key of githubFlash.keys()) {
+      if (!activeIds.has(key)) githubFlash.delete(key);
+    }
     return { github, githubThings: quiet ? [] : thingsFor(board, githubCfg.repos) };
   }, [enabledWidgets, githubCfg]);
 

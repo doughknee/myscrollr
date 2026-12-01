@@ -10,6 +10,7 @@
  * Either way the bar draws the same pills.
  */
 import { fetchWithTimeout } from "../../api/fetchWithTimeout";
+import { CLIENT_USER_AGENT } from "../../api/userAgent";
 import { LS_GITHUB_BOARD } from "../../constants";
 import { getStore, setStore } from "../../lib/store";
 import { isSignedOut } from "../../auth";
@@ -76,7 +77,7 @@ async function fetchDirect(repo: string): Promise<GitHubBoardRepo> {
       `https://api.github.com/repos/${repo}/actions/runs?per_page=1`,
       {
         method: "GET",
-        headers: { Accept: "application/vnd.github+json", "User-Agent": "Scrollr/1.0" },
+        headers: { Accept: "application/vnd.github+json", "User-Agent": CLIENT_USER_AGENT },
       },
       async (res) =>
         res.ok

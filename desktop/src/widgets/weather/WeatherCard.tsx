@@ -93,21 +93,40 @@ export function WeatherCard({
             {location.name}
           </span>
           {weather ? (
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 min-w-0">
               <span className="text-sm">
                 {weatherCodeToIcon(weather.weatherCode, weather.isDay)}
               </span>
               <span className="text-sm font-mono font-semibold text-fg tabular-nums">
                 {formatTemp(weather.temperature, unit)}
               </span>
-              <span className="text-[11px] font-mono text-fg-2">
+              <span className="text-[11px] font-mono text-fg-2 truncate">
                 {weatherCodeToLabel(weather.weatherCode)}
               </span>
+              {error && (
+                <button
+                  type="button"
+                  onClick={onRefresh}
+                  className="shrink-0 text-[11px] font-mono text-error hover:underline"
+                  title={error}
+                >
+                  Stale · Retry
+                </button>
+              )}
             </div>
           ) : error ? (
-            <span className="text-[11px] font-mono text-error truncate">
-              {error}
-            </span>
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-[11px] font-mono text-error truncate">
+                {error}
+              </span>
+              <button
+                type="button"
+                onClick={onRefresh}
+                className="shrink-0 text-[11px] font-mono text-widget-weather hover:underline"
+              >
+                Retry
+              </button>
+            </div>
           ) : (
             <span className="text-[11px] font-mono text-fg-3">Loading...</span>
           )}
@@ -170,13 +189,26 @@ export function WeatherCard({
               {windDirectionToLabel(weather.windDirection)}
             </span>
           </div>
+          {error && (
+            <div className="mt-2 flex items-center justify-between gap-2 border-t border-edge/40 pt-1.5 text-[11px] font-mono text-error">
+              <span className="truncate">{error} — showing last reading</span>
+              <button
+                type="button"
+                onClick={onRefresh}
+                className="shrink-0 font-semibold text-widget-weather hover:underline"
+              >
+                Retry
+              </button>
+            </div>
+          )}
         </>
       ) : error ? (
         <div className="py-3">
           <span className="text-xs font-mono text-error">{error}</span>
           <button
+            type="button"
             onClick={onRefresh}
-            className="block text-[11px] font-mono text-widget-weather/70 hover:text-widget-weather mt-1 "
+            className="block text-[11px] font-mono text-widget-weather/70 hover:text-widget-weather mt-1"
           >
             Retry
           </button>

@@ -265,7 +265,7 @@ function SysmonFeedBody({ mode: feedMode }: FeedTabProps) {
                       className="h-full rounded-full  "
                       style={{
                         width: `${Math.min(100, info.cpuUsage)}%`,
-                        background: `linear-gradient(90deg, #34d399, ${usageColor(info.cpuUsage)})`,
+                        background: `linear-gradient(90deg, var(--color-up), ${usageColor(info.cpuUsage)})`,
                       }}
                     />
                   </div>
@@ -297,7 +297,7 @@ function SysmonFeedBody({ mode: feedMode }: FeedTabProps) {
                       className="h-full rounded-full  "
                       style={{
                         width: `${Math.min(100, memPct)}%`,
-                        background: `linear-gradient(90deg, #34d399, ${usageColor(memPct)})`,
+                        background: `linear-gradient(90deg, var(--color-up), ${usageColor(memPct)})`,
                       }}
                     />
                   </div>
@@ -328,7 +328,7 @@ function SysmonFeedBody({ mode: feedMode }: FeedTabProps) {
                           className="h-full rounded-full  "
                           style={{
                             width: `${Math.min(100, info.gpuUsage)}%`,
-                            background: `linear-gradient(90deg, #34d399, ${usageColor(info.gpuUsage)})`,
+                            background: `linear-gradient(90deg, var(--color-up), ${usageColor(info.gpuUsage)})`,
                           }}
                         />
                       </div>

@@ -4,12 +4,6 @@ import ScrollrTicker from "./ScrollrTicker";
 import type React from "react";
 import type { DashboardResponse, WidgetTickerData } from "../types";
 
-vi.mock("motion-plus/react", () => ({
-  Ticker: ({ items }: { items: React.ReactNode[] }) => (
-    <div data-testid="ticker-items">{items}</div>
-  ),
-}));
-
 vi.mock("motion/react", () => ({
   useMotionValue: () => ({
     get: () => 0,

@@ -59,8 +59,6 @@ export function matchesQuery(item: Searchable, q: string): boolean {
 
 /** A kind with fewer widgets than this shows no group headers. */
 export const GROUP_HEADER_MIN = 8;
-/** Past this many rows the group pills become jump anchors. */
-export const PILL_ANCHOR_MIN = 24;
 
 export interface Shelf<T> {
   /** Group label; "" for ungrouped items. */

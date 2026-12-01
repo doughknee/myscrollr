@@ -9,11 +9,13 @@ const PRESENCE_INTERVAL_MS = 5 * 60_000;
 export function usePostHogActivity({
   authenticated,
   enabled,
+  tickerShown = true,
   categories,
   production = import.meta.env.PROD,
 }: {
   authenticated: boolean;
   enabled: boolean;
+  tickerShown?: boolean;
   categories: ProductActivityCategory[];
   production?: boolean;
 }) {
@@ -24,18 +26,20 @@ export function usePostHogActivity({
     };
     send({ event: "desktop_app_opened" });
     const running = window.setTimeout(
-      () => send({ event: "desktop_app_running" }),
+      () => {
+        if (tickerShown && !document.hidden) send({ event: "desktop_app_running" });
+      },
       RUNNING_DELAY_MS,
     );
-    const presence = window.setInterval(
-      () => send({ event: "desktop_presence" }),
-      PRESENCE_INTERVAL_MS,
-    );
+    const presence = window.setInterval(() => {
+      if (!tickerShown || document.hidden) return;
+      send({ event: "desktop_presence" });
+    }, PRESENCE_INTERVAL_MS);
     return () => {
       window.clearTimeout(running);
       window.clearInterval(presence);
     };
-  }, [authenticated, enabled, production]);
+  }, [authenticated, enabled, tickerShown, production]);
 
   useEffect(() => {
     if (!production || !isPrimaryTicker() || !authenticated || !enabled) return;

@@ -459,7 +459,7 @@ function WidgetInfoPage() {
                       <RelIcon size={18} />
                     </span>
                     <span className="min-w-0">
-                      <span className="block truncate text-ui-meta font-semibold text-fg-1">
+                      <span className="block truncate text-ui-meta font-semibold text-fg">
                         {rel.name}
                       </span>
                       <span className="block truncate text-ui-chip text-fg-4">

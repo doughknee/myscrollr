@@ -25,6 +25,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { useUpdateGate } from "../hooks/useUpdateGate";
 import { UpdateRequiredOverlay } from "../components/UpdateRequiredOverlay";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { emit } from "@tauri-apps/api/event";
 import clsx from "clsx";
 import { Toaster, toast } from "sonner";
 import { AnimatePresence } from "motion/react";
@@ -56,7 +57,12 @@ import { useGitHubAutoPick } from "../widgets/github/useAutoPick";
 import { canonicalOrder } from "../marketplace";
 
 // Data
-import { catchUpAfterReconnect, dashboardState, dashboardToSave } from "../api/queries";
+import {
+  catchUpAfterReconnect,
+  DASHBOARD_SNAPSHOT_EVENT,
+  dashboardState,
+  dashboardToSave,
+} from "../api/queries";
 
 // Preferences
 import {
@@ -83,12 +89,11 @@ import { useTheme } from "../hooks/useTheme";
 import { useCatalog } from "../hooks/useCatalog";
 import { useAuthState } from "../hooks/useAuthState";
 import { useRemoveWidget } from "../hooks/useRemoveWidget";
-import { useDashboardCDC } from "../hooks/useDashboardCDC";
+import { isCDCMergedDashboard, useDashboardCDC } from "../hooks/useDashboardCDC";
 import { usePinnedSubjectsSync } from "../hooks/usePinnedSubjectsSync";
 import { useEdgeMeasures } from "../lib/edgeMeasure";
 import { useSharedSSE } from "../hooks/useSharedSSE";
 import { useTauriListener } from "../hooks/useTauriListener";
-import { useDeliveryHealth } from "../hooks/useDeliveryHealth";
 import { useNavHistory } from "../hooks/useNavHistory";
 import { useStartupUpdateCheck } from "../hooks/useStartupUpdateCheck";
 import {
@@ -228,7 +233,7 @@ function RootLayout() {
   const location = useLocation();
   const navigate = useNavigate();
   const navHistory = useNavHistory();
-  const route = parseRoute(location.pathname);
+  const route = useMemo(() => parseRoute(location.pathname), [location.pathname]);
 
   // Sidebar collapse lives here, not in Sidebar: the toggle button sits
   // in the TopBar (left of Back), so the two components that need this
@@ -256,11 +261,16 @@ function RootLayout() {
   // cached list unless the version is in its deps.
   const catalogVersion = useCatalog();
 
+  // ── Preferences (declared before dashboard poll so `showTicker` gates background polling) ──
+  const [prefs, setPrefs] = useState<AppPreferences>(loadPrefs);
+  const [autostartOn, setAutostartOn] = useState(false);
+  const enabledWidgets = prefs.widgets.enabledWidgets;
+
   // ── Auth (must be before dashboard query — tier drives refetchInterval) ──
   const auth = useAuthState();
 
   // ── Dashboard data (TanStack Query) ─────────────────────────
-  const dashboardQuery = useShellDashboard(auth.tier);
+  const dashboardQuery = useShellDashboard(auth.tier, prefs.ticker.showTicker);
   const dashboard = dashboardQuery.data;
   const dashState = dashboardState(dashboardQuery);
   // Data on screen, last refresh failed: the data stays (SCROLLR-448), and
@@ -275,10 +285,34 @@ function RootLayout() {
   // ── CDC merge engine (processes SSE events into dashboard cache) ──
   useDashboardCDC();
 
-  // ── Broadcast dashboard to ticker window via store ──
+  // ── Broadcast HTTP/mutation dashboard snapshots to ticker windows ──
+  // Never echo local SSE CDC merges back through disk-backed LazyStore
+  // (SCROLLR-493): every ticker window already merges the same `sse-event`
+  // locally. Fresh HTTP polls / optimistic widget mutations broadcast over an
+  // in-memory Tauri event immediately, and persist the offline cold-start
+  // snapshot to `scrollr.json` at most once per 60s (or when widgets change).
+  const lastDashboardDiskSaveRef = useRef(0);
+  const lastSavedWidgetsKeyRef = useRef<string | null>(null);
   useEffect(() => {
-    if (dashboard) {
-      setStore("scrollr:dashboard", dashboardToSave(dashboard));
+    lastDashboardDiskSaveRef.current = 0;
+    lastSavedWidgetsKeyRef.current = null;
+  }, [auth.authenticated]);
+  useEffect(() => {
+    if (!dashboard || isCDCMergedDashboard(dashboard)) return;
+    const snapshot = dashboardToSave(dashboard);
+    void emit(DASHBOARD_SNAPSHOT_EVENT, snapshot).catch(() => {});
+
+    const now = Date.now();
+    const widgetsKey = (dashboard.widgets ?? [])
+      .map((w) => `${w.widget_type}:${w.enabled ? 1 : 0}:${w.ticker_enabled ? 1 : 0}`)
+      .join(",");
+    if (
+      now - lastDashboardDiskSaveRef.current >= 60_000 ||
+      widgetsKey !== lastSavedWidgetsKeyRef.current
+    ) {
+      lastDashboardDiskSaveRef.current = now;
+      lastSavedWidgetsKeyRef.current = widgetsKey;
+      setStore("scrollr:dashboard", snapshot);
     }
   }, [dashboard]);
 
@@ -287,11 +321,6 @@ function RootLayout() {
   // ── Manifests ───────────────────────────────────────────────
   const allDataWidgetManifests = useMemo(() => getAllDataWidgets(), []);
   const allWidgets = useMemo(() => getAllWidgets(), []);
-
-  // ── Preferences ─────────────────────────────────────────────
-  const [prefs, setPrefs] = useState<AppPreferences>(loadPrefs);
-  const [autostartOn, setAutostartOn] = useState(false);
-  const enabledWidgets = prefs.widgets.enabledWidgets;
 
   // Pins are local, but the server needs them to guarantee a row per
   // pinned subject, so they ride along on the dashboard request.
@@ -381,6 +410,7 @@ function RootLayout() {
     if (!auth.authenticated) return;
     if (prefs.tipsShown.includes(TIP_IDS.TRAY_STILL_RUNNING)) return;
     const win = getCurrentWindow();
+    let cancelled = false;
     let unlisten: (() => void) | undefined;
     win
       .onCloseRequested(() => {
@@ -396,10 +426,17 @@ function RootLayout() {
         // tipsShown flag is set so it never fires again.
       })
       .then((u) => {
-        unlisten = u;
+        if (cancelled) {
+          u();
+        } else {
+          unlisten = u;
+        }
       })
       .catch(() => {});
-    return () => unlisten?.();
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [auth.authenticated, prefs.tipsShown.length]);
 
@@ -433,24 +470,9 @@ function RootLayout() {
 
   // SSE status tracking lives in `useSharedSSE` above: `sse-status` is a
   // broadcast, so every window keeps the same "connected → sse, anything
-  // else → polling" reading it had here.
-
-  // ── Connection-health tick ──────────────────────────────────
-  // Drives the "X ago" age label in `ConnectionIndicator`. We tick
-  // once every 5s — the indicator only changes label visibly at the
-  // boundary between "Live" and "Stale" (60s) and at the offline
-  // threshold (5min), so a 1Hz timer would over-render. 5s is enough
-  // resolution to keep the age label feeling alive without burning
-  // a frame per second.
-  const [healthNow, setHealthNow] = useState(() => Date.now());
-  useEffect(() => {
-    const t = setInterval(() => setHealthNow(Date.now()), 5_000);
-    return () => clearInterval(t);
-  }, []);
-  const deliveryHealth = useDeliveryHealth({
-    deliveryMode,
-    now: healthNow,
-  });
+  // else → polling" reading it had here. The 5s connection-health tick is
+  // isolated inside `SidebarAccountMenu` so it never re-renders RootLayout
+  // or `<Outlet />` (PERF-06).
 
   // ── Tray navigation (e.g. "Report a Bug" menu item) ────────
   useTauriListener<string>("navigate-to", (event) => {
@@ -471,8 +493,11 @@ function RootLayout() {
   }, []);
   // Rust cannot refresh a Logto token; when the stored one has expired it
   // asks this window, which persists the fresh token for the next tick.
-  useTauriListener("presence-auth-expired", () => {
-    void getValidToken(true).catch(() => {});
+  // Pass the refused token payload so `FORCED_REFRESH_FLOOR_MS` is respected
+  // (`M-P1-18`).
+  useTauriListener<string | null>("presence-auth-expired", (event) => {
+    const refused = typeof event.payload === "string" && event.payload.length > 0 ? event.payload : undefined;
+    void getValidToken(true, refused).catch(() => {});
   });
 
   const queryClient = useQueryClient();
@@ -487,11 +512,17 @@ function RootLayout() {
 
   // ── Subscription info — fetched for billing UI in Account tab + banner ──
   const [subscriptionInfo, setSubscriptionInfo] = useState<SubscriptionInfo | null>(null);
+  const lastSubFetchAtRef = useRef(0);
 
   const refreshSubscription = useCallback(async () => {
-    if (!auth.authenticated) { setSubscriptionInfo(null); return; }
+    if (!auth.authenticated) {
+      lastSubFetchAtRef.current = 0;
+      setSubscriptionInfo(null);
+      return;
+    }
     try {
       const sub = await fetchSubscription();
+      lastSubFetchAtRef.current = Date.now();
       setSubscriptionInfo(sub);
 
       // Super users get their tier from the Logto role, not from Stripe.
@@ -512,21 +543,29 @@ function RootLayout() {
         auth.refreshTier();          // re-read tier from the fresh JWT
       }
     } catch {
-      setSubscriptionInfo(null);
+      // Keep the last known subscription state on transient offline/5xx/429
+      // failures instead of blanking valid billing info (RES-M15).
     }
   }, [auth.authenticated, auth.tier, auth.refreshTier]);
 
-  // Fetch on auth change + periodic refresh every 5 minutes
+  // Fetch on auth change + periodic refresh every 5 minutes (paused while hidden)
   useEffect(() => {
-    refreshSubscription();
+    void refreshSubscription();
     if (!auth.authenticated) return;
-    const id = setInterval(refreshSubscription, 5 * 60 * 1000);
+    const id = setInterval(() => {
+      if (document.hidden) return;
+      void refreshSubscription();
+    }, 5 * 60 * 1000);
     return () => clearInterval(id);
-  }, [refreshSubscription]);
+  }, [auth.authenticated, refreshSubscription]);
 
-  // Also refresh when window gains focus
+  // Also refresh when window gains focus, throttled to at most once per 5 min (RES-M15)
   useEffect(() => {
-    const onFocus = () => { if (auth.authenticated) refreshSubscription(); };
+    const onFocus = () => {
+      if (!auth.authenticated) return;
+      if (Date.now() - lastSubFetchAtRef.current < 5 * 60 * 1000) return;
+      void refreshSubscription();
+    };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
   }, [auth.authenticated, refreshSubscription]);
@@ -1044,7 +1083,7 @@ function RootLayout() {
               isFeed={route.isFeed}
               activeItem={route.activeItem}
               tier={auth.tier}
-              health={deliveryHealth}
+              deliveryMode={deliveryMode}
               sources={sidebarSources}
               onNavigateHome={handleNavigateToFeed}
               onNavigateToMarketplace={handleNavigateToMarketplace}
