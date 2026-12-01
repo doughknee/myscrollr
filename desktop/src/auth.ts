@@ -55,6 +55,47 @@ interface AuthState {
   refreshedAt?: number;
 }
 
+/** Safe session snapshot returned by Rust's OS-keyring AuthTokenStore (never includes refreshToken). */
+interface TauriSessionView {
+  accessToken: string;
+  expiresAt: number;
+  userSub: string | null;
+  refreshedAt?: number | null;
+  hasRefreshToken: boolean;
+}
+
+type TauriAuthRefreshResult =
+  | { status: "ok"; session: TauriSessionView }
+  | { status: "invalid_grant" }
+  | { status: "transient_error"; message: string }
+  | { status: "signed_out" };
+
+/**
+ * Non-secret session metadata mirrored into `scrollr.json` under `scrollr:auth`
+ * in native Tauri builds (`SEC-4.1`). Keeps cross-window `onStoreChange`
+ * notifications working without persisting plaintext OAuth tokens to disk.
+ */
+interface StoredAuthMetadata {
+  userSub: string | null;
+  expiresAt: number;
+  refreshedAt?: number;
+  signedIn?: boolean;
+  hasRefreshToken?: boolean;
+  tier?: SubscriptionTier;
+  // Legacy pre-migration fields (never written by Tauri builds anymore).
+  accessToken?: string;
+  refreshToken?: string | null;
+}
+
+/**
+ * True only inside a real Tauri desktop WebView (`globalThis.isTauri === true`).
+ * Web mode (`dev/web.ts`), embed mode (`embed/boot.ts`), and Vitest jsdom runs
+ * leave `isTauri` unset so they continue using the browser/store fallback.
+ */
+function isTauriRuntime(): boolean {
+  return Boolean((globalThis as { isTauri?: unknown }).isTauri);
+}
+
 function assertAuthConfig(): void {
   if (!LOGTO_ENDPOINT || !LOGTO_APP_ID) {
     throw new Error(
@@ -78,29 +119,121 @@ interface AuthCallbackPayload {
 
 const STORAGE_KEY = "scrollr:auth";
 
+/**
+ * In-memory session hydrated from Rust's OS-keyring `AuthTokenStore` in Tauri
+ * builds. Holds only the access token + metadata — never the refresh token.
+ */
+let tauriSession: TauriSessionView | null = null;
+let hydratePromise: Promise<TauriSessionView | null> | null = null;
+
+function loadRawStoreAuth(): StoredAuthMetadata | null {
+  return getStore<StoredAuthMetadata | null>(STORAGE_KEY, null);
+}
+
 function loadAuth(): AuthState | null {
+  if (isTauriRuntime()) {
+    if (tauriSession) {
+      return {
+        accessToken: tauriSession.accessToken,
+        refreshToken: null,
+        expiresAt: tauriSession.expiresAt,
+        userSub: tauriSession.userSub,
+        refreshedAt: tauriSession.refreshedAt ?? undefined,
+      };
+    }
+    const meta = loadRawStoreAuth();
+    if (!meta) return null;
+    return {
+      accessToken: meta.accessToken ?? "",
+      refreshToken: null,
+      expiresAt: meta.expiresAt ?? 0,
+      userSub: meta.userSub ?? null,
+      refreshedAt: meta.refreshedAt,
+    };
+  }
   return getStore<AuthState | null>(STORAGE_KEY, null);
+}
+
+function buildAuthMetadata(session: {
+  accessToken?: string;
+  expiresAt: number;
+  userSub: string | null;
+  refreshedAt?: number | null;
+  hasRefreshToken: boolean;
+}): StoredAuthMetadata {
+  const meta: StoredAuthMetadata = {
+    userSub: session.userSub,
+    expiresAt: session.expiresAt,
+    signedIn: true,
+    hasRefreshToken: session.hasRefreshToken,
+  };
+  if (session.refreshedAt != null) {
+    meta.refreshedAt = session.refreshedAt;
+  }
+  if (session.accessToken) {
+    meta.tier = extractTierFromJwt(session.accessToken);
+  }
+  return meta;
+}
+
+function hydrateTauriSession(): Promise<TauriSessionView | null> {
+  if (!isTauriRuntime()) return Promise.resolve(null);
+  if (!hydratePromise) {
+    hydratePromise = invoke<TauriSessionView | null>("auth_get_session")
+      .then((session) => {
+        tauriSession = session ?? null;
+        scheduleRefresh();
+        return tauriSession;
+      })
+      .catch(() => tauriSession)
+      .finally(() => {
+        hydratePromise = null;
+      });
+  }
+  return hydratePromise;
 }
 
 /**
  * Persist auth state and schedule the next refresh.
  *
- * Critically: awaits the disk write before returning. Used to be
- * fire-and-forget via setStore, but that opened a window where a
- * refresh response could update the in-memory cache while the disk
- * still held the OLD refresh token. If the OS suspended the app or
- * the process exited inside that window (~100ms autoSave debounce on
- * Tauri's LazyStore), the next launch read the OLD R0 from disk and
- * sent it to Logto — which had ALREADY rotated R0 → R1 in the lost
- * response, so it now treated R0 as "reused" and invalidated the
- * entire token family. Result: user logged out unexpectedly with the
- * `refresh_4xx_no_recovery` diagnostic path firing on a 400
- * `invalid_grant` from Logto.
- *
- * Always await this. Callers MUST handle the promise — silent failure
- * here is exactly what we're trying to prevent.
+ * In native Tauri builds, tokens are persisted inside Rust's OS-keyring
+ * `AuthTokenStore` (`auth_save_tokens`) and ONLY non-secret session metadata
+ * (no `accessToken`, no `refreshToken`) is written to `scrollr.json` so
+ * cross-window `onStoreChange("scrollr:auth")` listeners stay in sync.
  */
 async function saveAuth(state: AuthState): Promise<void> {
+  refreshFailureCount = 0;
+  if (isTauriRuntime()) {
+    const hasRefresh = Boolean(state.refreshToken);
+    tauriSession = {
+      accessToken: state.accessToken,
+      expiresAt: state.expiresAt,
+      userSub: state.userSub,
+      refreshedAt: state.refreshedAt ?? null,
+      hasRefreshToken: hasRefresh,
+    };
+    await invoke("auth_save_tokens", {
+      tokens: {
+        accessToken: state.accessToken,
+        refreshToken: state.refreshToken,
+        expiresAt: state.expiresAt,
+        userSub: state.userSub,
+        refreshedAt: state.refreshedAt ?? null,
+      },
+    });
+    await setStorePersisted(
+      STORAGE_KEY,
+      buildAuthMetadata({
+        accessToken: state.accessToken,
+        expiresAt: state.expiresAt,
+        userSub: state.userSub,
+        refreshedAt: state.refreshedAt,
+        hasRefreshToken: hasRefresh,
+      }),
+    );
+    scheduleRefresh();
+    return;
+  }
   await setStorePersisted(STORAGE_KEY, state);
   scheduleRefresh();
 }
@@ -117,9 +250,17 @@ export function signOutGeneration(): number {
 
 async function clearAuth(): Promise<void> {
   signOutGen++;
+  refreshFailureCount = 0;
+  tauriSession = null;
   if (refreshTimer !== null) {
     clearTimeout(refreshTimer);
     refreshTimer = null;
+  }
+
+  if (isTauriRuntime()) {
+    await invoke("auth_clear_tokens").catch((err) => {
+      console.warn("[Scrollr] Failed to clear keyring tokens:", err);
+    });
   }
 
   // Persist the removal — fire-and-forget removeStore opened the same
@@ -286,11 +427,8 @@ export const TIER_LABELS: Record<SubscriptionTier, string> = {
   super_user: "Super User",
 };
 
-export function getTier(): SubscriptionTier {
-  const auth = loadAuth();
-  if (!auth) return "free";
-
-  const payload = decodeJwtPayload(auth.accessToken);
+function extractTierFromJwt(accessToken: string): SubscriptionTier {
+  const payload = decodeJwtPayload(accessToken);
   if (!payload) return "free";
 
   const roles = Array.isArray(payload.roles)
@@ -304,10 +442,44 @@ export function getTier(): SubscriptionTier {
   return "free";
 }
 
+export function getTier(): SubscriptionTier {
+  const auth = loadAuth();
+  if (!auth) return "free";
+  if (auth.accessToken) {
+    return extractTierFromJwt(auth.accessToken);
+  }
+  if (isTauriRuntime()) {
+    return loadRawStoreAuth()?.tier ?? "free";
+  }
+  return "free";
+}
+
 // ── Concurrency guard ────────────────────────────────────────────
 
 let refreshPromise: Promise<string | null> | null = null;
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+let refreshFailureCount = 0;
+
+/** Exponential retry backoff steps (ms) on transient network/server refresh failures. */
+const REFRESH_RETRY_STEPS_MS = [15_000, 30_000, 60_000, 120_000, 300_000] as const;
+
+/**
+ * Compute jittered (±25%) exponential backoff delay for `scheduleRefresh()`
+ * retries (`RES-M04`). Pure helper exported for unit tests.
+ */
+export function nextRefreshRetryDelayMs(
+  failureCount: number,
+  rand: number = Math.random(),
+): number {
+  const idx = Math.max(
+    0,
+    Math.min(Math.floor(failureCount), REFRESH_RETRY_STEPS_MS.length - 1),
+  );
+  const base = REFRESH_RETRY_STEPS_MS[idx];
+  const clampedRand = Math.max(0, Math.min(1, rand));
+  const factor = 0.75 + clampedRand * 0.5;
+  return Math.round(base * factor);
+}
 
 /** Last login error message — cleared on next attempt. */
 let lastLoginError: string | null = null;
@@ -375,20 +547,28 @@ function scheduleRefresh(): void {
   }
 
   const auth = loadAuth();
-  if (!auth || !auth.refreshToken) return;
+  if (!auth || !hasRefreshToken()) return;
 
   const performRefresh = async () => {
     const current = loadAuth();
-    if (!current?.refreshToken) return;
+    if (!current || !hasRefreshToken()) return;
     // A non-owner leaves its spent timer in place so getValidToken does not
     // re-arm it; the owner's refresh reaches us as a store change, which does.
     if (!(await ownsSharedConnection())) return;
     refreshTimer = null;
-    const token = await refresh(current.refreshToken);
+    const token = isTauriRuntime()
+      ? await refreshViaRust(true, tauriSession?.accessToken)
+      : current.refreshToken
+        ? await refresh(current.refreshToken)
+        : null;
     // If refresh failed but we still have a refresh token (network
-    // error), retry in 30s.
-    if (!token && loadAuth()?.refreshToken && refreshTimer === null) {
-      refreshTimer = setTimeout(performRefresh, 30_000);
+    // error), retry with jittered exponential backoff (15s..300s ±25%).
+    if (token) {
+      refreshFailureCount = 0;
+    } else if (hasRefreshToken() && refreshTimer === null) {
+      const delay = nextRefreshRetryDelayMs(refreshFailureCount);
+      refreshFailureCount += 1;
+      refreshTimer = setTimeout(performRefresh, delay);
     }
     // If it succeeded, saveAuth() or the store change already re-scheduled.
   };
@@ -607,6 +787,44 @@ export async function getValidToken(
   forceRefresh = false,
   refused?: string,
 ): Promise<string | null> {
+  if (isTauriRuntime()) {
+    if (!tauriSession) {
+      await hydrateTauriSession();
+    }
+    const session = tauriSession;
+    if (!session) return null;
+
+    const currentAsAuth: AuthState = {
+      accessToken: session.accessToken,
+      refreshToken: null,
+      expiresAt: session.expiresAt,
+      userSub: session.userSub,
+      refreshedAt: session.refreshedAt ?? undefined,
+    };
+
+    if (forceRefresh && refused !== undefined) {
+      if (currentAsAuth.accessToken !== refused) forceRefresh = false;
+      else if (currentAsAuth.refreshedAt !== undefined) {
+        const age = Date.now() - currentAsAuth.refreshedAt;
+        if (age >= 0 && age < FORCED_REFRESH_FLOOR_MS) {
+          return currentAsAuth.accessToken;
+        }
+      }
+    }
+
+    if (!forceRefresh && looksFresh(currentAsAuth)) {
+      if (refreshTimer === null) scheduleRefresh();
+      return currentAsAuth.accessToken;
+    }
+
+    if (!session.hasRefreshToken) {
+      await clearAuth();
+      return null;
+    }
+
+    return refreshViaRust(forceRefresh, refused);
+  }
+
   const auth = loadAuth();
   if (!auth) return null;
 
@@ -633,6 +851,58 @@ export async function getValidToken(
   }
 
   return refresh(auth.refreshToken);
+}
+
+/** One in-flight refresh per window, backed by Rust's process-wide mutex. */
+function refreshViaRust(
+  forceRefresh: boolean,
+  refused?: string,
+): Promise<string | null> {
+  if (!refreshPromise) {
+    refreshPromise = doRefreshViaRust(forceRefresh, refused).finally(() => {
+      refreshPromise = null;
+    });
+  }
+  return refreshPromise;
+}
+
+async function doRefreshViaRust(
+  forceRefresh: boolean,
+  refused?: string,
+): Promise<string | null> {
+  const gen = signOutGen;
+  try {
+    const result = await invoke<TauriAuthRefreshResult>("auth_refresh_tokens", {
+      apiBase: API_RESOURCE,
+      refusedToken: refused ?? null,
+      forceRefresh,
+    });
+    if (gen !== signOutGen) return null;
+
+    if (result.status === "ok") {
+      tauriSession = result.session;
+      refreshFailureCount = 0;
+      await setStorePersisted(STORAGE_KEY, buildAuthMetadata(result.session));
+      scheduleRefresh();
+      return result.session.accessToken;
+    }
+
+    if (result.status === "invalid_grant") {
+      await clearAuth();
+      return null;
+    }
+
+    if (result.status === "signed_out") {
+      tauriSession = null;
+      return null;
+    }
+
+    // Transient error (429, 5xx, network): preserve session for retry.
+    return null;
+  } catch (err) {
+    console.warn("[Scrollr] Native token refresh failed:", err);
+    return null;
+  }
 }
 
 /** One refresh at a time within this window. */
@@ -775,6 +1045,12 @@ export function logout(): Promise<void> {
  * could restore the session.
  */
 export function hasRefreshToken(): boolean {
+  if (isTauriRuntime()) {
+    if (tauriSession) return tauriSession.hasRefreshToken;
+    const meta = loadRawStoreAuth();
+    if (!meta) return false;
+    return meta.hasRefreshToken ?? Boolean(meta.refreshToken ?? meta.signedIn);
+  }
   const auth = loadAuth();
   return auth !== null && auth.refreshToken !== null;
 }
@@ -786,6 +1062,9 @@ export function hasRefreshToken(): boolean {
  * still restore the session.
  */
 export function isSignedOut(): boolean {
+  if (isTauriRuntime()) {
+    return tauriSession === null && loadRawStoreAuth() === null;
+  }
   return loadAuth() === null;
 }
 
@@ -827,11 +1106,21 @@ export function notifySessionExpired(): void {
 // ── Initialize proactive refresh on module load ──────────────────
 // If the app restarts with existing auth, this ensures the refresh
 // timer is set up immediately rather than waiting for the first API call.
+if (isTauriRuntime()) {
+  void hydrateTauriSession();
+}
 scheduleRefresh();
 
 // Another window signed in, refreshed or signed out: this window's cache
 // has already moved (lib/store), so re-arm the timer against the new expiry.
-onStoreChange<AuthState | null | undefined>(STORAGE_KEY, (value) => {
-  if (!value) signOutGen++; // signed out in another window (D2-6)
+onStoreChange<StoredAuthMetadata | null | undefined>(STORAGE_KEY, (value) => {
+  if (!value) {
+    signOutGen++; // signed out in another window (D2-6)
+    tauriSession = null;
+    refreshFailureCount = 0;
+  } else if (isTauriRuntime()) {
+    refreshFailureCount = 0;
+    void hydrateTauriSession();
+  }
   scheduleRefresh();
 });

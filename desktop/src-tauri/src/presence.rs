@@ -185,11 +185,21 @@ pub fn build_check_in(
 /// The main window calls this once it knows the API base and whether this
 /// build may report (never in demo mode). Idempotent.
 #[tauri::command]
-pub fn configure_presence(state: tauri::State<'_, PresenceState>, api_base: String, enabled: bool) {
+pub fn configure_presence(
+    window: tauri::Window,
+    state: tauri::State<'_, PresenceState>,
+    api_base: String,
+    enabled: bool,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("configure_presence is only available in the main window".into());
+    }
+    let validated = crate::api_origin::validate_api_base(&api_base)?;
     let mut inner = state.0.lock().unwrap_or_else(|p| p.into_inner());
-    inner.api_base = Some(api_base.trim_end_matches('/').to_string());
+    inner.api_base = Some(validated);
     inner.enabled = enabled;
     log::info!("[presence] configured (enabled={enabled})");
+    Ok(())
 }
 
 /// A ticker window reports the catalog widget types it is rendering. Any
@@ -217,6 +227,24 @@ pub fn report_screen_state(
 
 // ── The loop ─────────────────────────────────────────────────────────────
 
+/// Outcome of one presence check-in tick, used to drive exponential backoff on
+/// HTTP 429 / 5xx responses without changing normal 30s cadence.
+enum TickOutcome {
+    Ok,
+    Skipped(String),
+    Backoff { retry_after_secs: Option<u64>, code: u16 },
+    Error(String),
+}
+
+/// Compute presence backoff duration in seconds for consecutive 429/5xx failures
+/// (30s, 60s, 120s, 240s, 300s max), honoring a server `Retry-After` header.
+fn presence_backoff_secs(consecutive_failures: u32, retry_after_secs: Option<u64>) -> u64 {
+    let exp = 30u64
+        .saturating_mul(1u64 << consecutive_failures.min(4))
+        .min(300);
+    retry_after_secs.map(|ra| ra.clamp(30, 300)).unwrap_or(exp)
+}
+
 /// Start the reporter. Called once from setup; the task lives as long as
 /// the process.
 pub fn start(app: AppHandle) {
@@ -237,68 +265,85 @@ pub fn start(app: AppHandle) {
         };
         let mut interval = tokio::time::interval(CHECK_IN_INTERVAL);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut consecutive_backoff_errors: u32 = 0;
+        let mut next_allowed_at: Option<std::time::Instant> = None;
+
         loop {
             interval.tick().await;
-            if let Err(e) = tick(&app, &client, false).await {
-                log::debug!("[presence] check-in skipped: {e}");
+            if let Some(until) = next_allowed_at {
+                if std::time::Instant::now() < until {
+                    continue;
+                }
+                next_allowed_at = None;
+            }
+            match tick(&app, &client, false).await {
+                TickOutcome::Ok => {
+                    consecutive_backoff_errors = 0;
+                }
+                TickOutcome::Skipped(reason) => {
+                    log::debug!("[presence] check-in skipped: {reason}");
+                }
+                TickOutcome::Backoff { retry_after_secs, code } => {
+                    let wait = presence_backoff_secs(consecutive_backoff_errors, retry_after_secs);
+                    consecutive_backoff_errors = consecutive_backoff_errors.saturating_add(1);
+                    next_allowed_at = Some(std::time::Instant::now() + Duration::from_secs(wait));
+                    log::debug!("[presence] check-in status {code}; backing off for {wait}s");
+                }
+                TickOutcome::Error(e) => {
+                    log::debug!("[presence] check-in failed: {e}");
+                }
             }
         }
     });
     log::info!("[presence] reporter started ({}s)", CHECK_IN_INTERVAL.as_secs());
 }
 
-/// Send the final check-in on suspend or exit, within a short bound. Safe
-/// from any thread; a no-op when nothing was ever sent.
-pub fn send_ended_blocking(app: &AppHandle) {
+/// Async final check-in on suspend (used by Linux logind async watcher so we
+/// never block a Tokio worker thread).
+pub async fn send_ended(app: &AppHandle) {
     let client = match reqwest::Client::builder().timeout(ENDED_TIMEOUT).build() {
         Ok(c) => c,
         Err(_) => return,
     };
+    if let TickOutcome::Skipped(e) | TickOutcome::Error(e) = tick(app, &client, true).await {
+        log::debug!("[presence] ended check-in skipped: {e}");
+    }
+}
+
+/// Send the final check-in on suspend or exit, within a short bound. Safe
+/// from any sync OS callback or exit hook; a no-op when nothing was ever sent.
+pub fn send_ended_blocking(app: &AppHandle) {
     let app = app.clone();
     let done = std::thread::spawn(move || {
         tauri::async_runtime::block_on(async move {
-            if let Err(e) = tick(&app, &client, true).await {
-                log::debug!("[presence] ended check-in skipped: {e}");
-            }
+            send_ended(&app).await;
         });
     });
     let _ = done.join();
 }
 
 /// Resume after suspend: the ended flag clears so the next tick starts a
-/// fresh interval (the server credits nothing across the gap).
+/// fresh interval (the server credits nothing across the gap), and the active
+/// SSE stream is woken immediately so it reconnects without waiting 45s.
 pub fn resumed(app: &AppHandle) {
     if let Some(state) = app.try_state::<PresenceState>() {
         let mut inner = state.0.lock().unwrap_or_else(|p| p.into_inner());
         inner.ended = false;
     }
+    crate::commands::sse::wake_sse(app);
 }
 
-/// What the store says about auth and consent, read fresh each tick.
-pub(crate) struct StoreView {
-    pub(crate) access_token: Option<String>,
-    expires_at_ms: i64,
+/// What the store says about consent and ticker visibility, read fresh each tick.
+pub(crate) struct SettingsView {
     consent_enabled: bool,
     show_ticker: bool,
 }
 
-pub(crate) fn read_store(app: &AppHandle) -> StoreView {
+fn read_settings(app: &AppHandle) -> SettingsView {
     use tauri_plugin_store::StoreExt;
     let store = app.store("scrollr.json").ok();
-    let auth = store.as_ref().and_then(|s| s.get("scrollr:auth"));
     let settings = store.as_ref().and_then(|s| s.get("scrollr:settings"));
-    StoreView {
-        access_token: auth
-            .as_ref()
-            .and_then(|a| a.get("accessToken"))
-            .and_then(|v| v.as_str())
-            .filter(|t| !t.is_empty())
-            .map(String::from),
-        expires_at_ms: auth
-            .as_ref()
-            .and_then(|a| a.get("expiresAt"))
-            .and_then(|v| v.as_i64())
-            .unwrap_or(0),
+    SettingsView {
         consent_enabled: settings
             .as_ref()
             .and_then(|s| s.pointer("/privacy/postHogAnalyticsDecision"))
@@ -338,39 +383,56 @@ fn allowed_in_this_build() -> bool {
     !cfg!(debug_assertions) || std::env::var("SCROLLR_PRESENCE_DEV").map(|v| v == "1").unwrap_or(false)
 }
 
-async fn tick(app: &AppHandle, client: &reqwest::Client, ended: bool) -> Result<(), String> {
-    let state = app.try_state::<PresenceState>().ok_or("no presence state")?;
-    let view = read_store(app);
-    let (api_base, session_id, seq, screens) = {
+async fn tick(app: &AppHandle, client: &reqwest::Client, ended: bool) -> TickOutcome {
+    let Some(state) = app.try_state::<PresenceState>() else {
+        return TickOutcome::Skipped("no presence state".into());
+    };
+    let settings = read_settings(app);
+    let session = crate::auth_store::get_internal_session(app).await;
+    let (api_base, session_id, seq, screens, token) = {
         let mut inner = state.0.lock().unwrap_or_else(|p| p.into_inner());
         if !inner.enabled || !allowed_in_this_build() {
-            return Err("disabled".into());
+            return TickOutcome::Skipped("disabled".into());
         }
         if ended && inner.ended {
-            return Err("already ended".into());
+            return TickOutcome::Skipped("already ended".into());
         }
         // After suspend's `ended` the interval keeps ticking until the
         // process is frozen; a tick that slips through would re-create the
         // live session for a machine that is asleep. `resumed()` lifts this.
         if !ended && inner.ended {
-            return Err("suspended".into());
+            return TickOutcome::Skipped("suspended".into());
         }
-        let api_base = inner.api_base.clone().ok_or("not configured")?;
-        if !view.consent_enabled {
-            return Err("usage analytics off".into());
+        let Some(api_base) = inner.api_base.clone() else {
+            return TickOutcome::Skipped("not configured".into());
+        };
+        if !settings.consent_enabled {
+            return TickOutcome::Skipped("usage analytics off".into());
         }
-        let token_ok = view.access_token.is_some() && view.expires_at_ms > now_ms();
-        if !token_ok {
-            // Ask the main window to refresh; the next tick reads the new
-            // token from the store.
-            let _ = app.emit_to("main", "presence-auth-expired", ());
-            return Err("no valid token".into());
+        // RES-M04: Never emit `presence-auth-expired` when signed out.
+        let Some(session) = session else {
+            return TickOutcome::Skipped("signed out".into());
+        };
+        if session.access_token.is_empty() {
+            return TickOutcome::Skipped("signed out".into());
+        }
+        if session.expires_at <= now_ms() {
+            // Pass the expired token string so main's refresh enforces the
+            // refused-token floor and avoids redundant rotations (RES-M04).
+            let _ = app.emit_to("main", "presence-auth-expired", session.access_token.clone());
+            return TickOutcome::Skipped("token expired".into());
         }
         inner.seq += 1;
         if ended {
             inner.ended = true;
         }
-        (api_base, inner.session_id.clone(), inner.seq, inner.screens.clone())
+        (
+            api_base,
+            inner.session_id.clone(),
+            inner.seq,
+            inner.screens.clone(),
+            session.access_token,
+        )
     };
     // The final check-in must not touch windows: on exit the main thread
     // is blocked inside the run loop, and `is_visible` waits on it. The
@@ -387,27 +449,48 @@ async fn tick(app: &AppHandle, client: &reqwest::Client, ended: bool) -> Result<
         SESSION_STATE.load(Ordering::Relaxed),
         idle_for(),
         DISPLAY_STATE.load(Ordering::Relaxed),
-        view.show_ticker,
+        settings.show_ticker,
         &windows,
         &screens,
         ended,
     );
-    let token = view.access_token.unwrap_or_default();
-    let response = client
+    let response = match client
         .post(format!("{api_base}/users/me/presence"))
         .header("Authorization", format!("Bearer {token}"))
         .header("User-Agent", user_agent())
         .json(&body)
         .send()
         .await
-        .map_err(|e| e.to_string())?;
-    match response.status().as_u16() {
-        200 | 204 => Ok(()),
+    {
+        Ok(r) => r,
+        Err(e) => return TickOutcome::Error(e.to_string()),
+    };
+    let status = response.status();
+    match status.as_u16() {
+        200 | 204 => TickOutcome::Ok,
         401 => {
-            let _ = app.emit_to("main", "presence-auth-expired", ());
-            Err("401".into())
+            let _ = app.emit_to("main", "presence-auth-expired", token);
+            TickOutcome::Error("401".into())
         }
-        code => Err(format!("status {code}")),
+        429 => {
+            let retry_after_secs = crate::commands::sse::parse_retry_after(
+                response.headers().get(reqwest::header::RETRY_AFTER),
+            );
+            TickOutcome::Backoff {
+                retry_after_secs,
+                code: 429,
+            }
+        }
+        code if code >= 500 => {
+            let retry_after_secs = crate::commands::sse::parse_retry_after(
+                response.headers().get(reqwest::header::RETRY_AFTER),
+            );
+            TickOutcome::Backoff {
+                retry_after_secs,
+                code,
+            }
+        }
+        code => TickOutcome::Error(format!("status {code}")),
     }
 }
 
@@ -522,5 +605,18 @@ mod tests {
         let ua = user_agent();
         assert!(ua.starts_with("Scrollr/"));
         assert!(ua.ends_with("(windows)") || ua.ends_with("(macos)") || ua.ends_with("(linux)"));
+    }
+
+    #[test]
+    fn presence_backoff_scales_and_honors_retry_after() {
+        assert_eq!(presence_backoff_secs(0, None), 30);
+        assert_eq!(presence_backoff_secs(1, None), 60);
+        assert_eq!(presence_backoff_secs(2, None), 120);
+        assert_eq!(presence_backoff_secs(3, None), 240);
+        assert_eq!(presence_backoff_secs(4, None), 300);
+        assert_eq!(presence_backoff_secs(9, None), 300);
+        assert_eq!(presence_backoff_secs(0, Some(90)), 90);
+        assert_eq!(presence_backoff_secs(0, Some(5)), 30);
+        assert_eq!(presence_backoff_secs(0, Some(999)), 300);
     }
 }

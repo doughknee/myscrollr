@@ -1,10 +1,15 @@
 //! Explicit, release-pair-qualified recovery. Never a general downgrade comparator.
 //! Adding a source version requires a signed installation rehearsal; see docs/beta-recovery.md.
 use serde_json::Value;
+use std::sync::OnceLock;
 use tauri::utils::{config::BundleType, platform::bundle_type};
 
-pub fn policy() -> Value {
-    serde_json::from_str(include_str!("stable-recovery.json")).expect("embedded recovery policy")
+static POLICY: OnceLock<Value> = OnceLock::new();
+
+pub fn policy() -> &'static Value {
+    POLICY.get_or_init(|| {
+        serde_json::from_str(include_str!("stable-recovery.json")).expect("embedded recovery policy")
+    })
 }
 
 pub fn package_target() -> Option<&'static str> {

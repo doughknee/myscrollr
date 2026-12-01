@@ -141,7 +141,7 @@ async fn watch_login1(app: &AppHandle) -> anyhow::Result<()> {
         match sleep_action_for(flag) {
             SleepAction::SendEnded => {
                 log::info!("[presence] suspend: sending ended check-in");
-                crate::presence::send_ended_blocking(app);
+                crate::presence::send_ended(app).await;
             }
             SleepAction::Resumed => {
                 log::info!("[presence] resume");
@@ -251,6 +251,7 @@ async fn poll_idle_time() {
     };
     let mut source: Option<IdleSource> = None;
     let mut interval = tokio::time::interval(IDLE_POLL_INTERVAL);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         interval.tick().await;
         if source.is_none() {

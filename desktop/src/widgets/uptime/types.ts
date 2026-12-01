@@ -6,6 +6,7 @@
  * since self-hosted Kuma instances may not set CORS headers.
  *
  */
+import { invoke } from "@tauri-apps/api/core";
 import { fetchWithTimeout } from "../../api/fetchWithTimeout";
 import { LS_UPTIME_MONITORS } from "../../constants";
 import { getStore, setStore } from "../../lib/store";
@@ -115,26 +116,60 @@ function heartbeatToStatus(code: number): MonitorStatus {
   }
 }
 
+const KUMA_SLUG_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
+function isTauriRuntime(): boolean {
+  return Boolean((globalThis as { isTauri?: unknown }).isTauri);
+}
+
 /**
- * Resolve the base API URL and slug from a public status page URL.
+ * Resolve and validate the base API URL and slug from a public status page URL.
+ *
+ * Requires `https://` (allowing `http://localhost` / `http://127.0.0.1` only
+ * in dev builds), forbids credentials, query strings, fragments, and path
+ * traversal, and restricts the slug to `^[A-Za-z0-9_-]{1,128}$` (`SEC-6.1`).
  *
  * Input:  https://status.example.com/status/my-page
  * Output: { base: "https://status.example.com", slug: "my-page" }
  */
-function parseStatusPageUrl(
+export function parseStatusPageUrl(
   statusPageUrl: string,
+  allowLocalHttp: boolean = import.meta.env.DEV,
 ): { base: string; slug: string } | null {
-  const trimmed = statusPageUrl.replace(/\/+$/, "");
-  const match = trimmed.match(/^(https?:\/\/[^/]+)\/status\/(.+)$/i);
-  if (match) {
-    return { base: match[1], slug: match[2] };
+  const trimmed = statusPageUrl.trim();
+  if (!trimmed || /[\s\x00-\x1f\x7f]/.test(trimmed)) return null;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
   }
-  return null;
+
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+    return null;
+  }
+
+  const isLocalHttp =
+    allowLocalHttp &&
+    parsed.protocol === "http:" &&
+    (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1");
+  if (parsed.protocol !== "https:" && !isLocalHttp) {
+    return null;
+  }
+
+  const pathMatch = parsed.pathname.match(/^\/status\/([^/]+)\/?$/i);
+  if (!pathMatch) return null;
+
+  const slug = pathMatch[1];
+  if (!KUMA_SLUG_RE.test(slug)) return null;
+
+  return { base: parsed.origin, slug };
 }
 
 // ── Fetch ──────────────────────────────────────────────────────
 
-/** Internal helper: fetch JSON with error handling. */
+/** Internal helper: fetch JSON with error handling (web / non-Tauri fallback). */
 async function kumaFetch<T>(url: string): Promise<T> {
   return fetchWithTimeout(
     url,
@@ -155,10 +190,9 @@ async function kumaFetch<T>(url: string): Promise<T> {
  *   GET /api/status-page/{slug}           → page config + monitor list
  *   GET /api/status-page/heartbeat/{slug} → heartbeat + uptime data
  *
- * Both are fetched in parallel and merged.
- *
- * Uses @tauri-apps/plugin-http fetch to bypass CORS restrictions
- * that self-hosted Kuma instances may not have configured.
+ * In native Tauri builds, both endpoints are fetched by the validated Rust
+ * `fetch_uptime_kuma` command (`SEC-1.1` / `SEC-6.1`), bypassing WebView CORS
+ * without granting `http:default` wildcard HTTPS access.
  */
 export async function fetchKumaStatus(
   statusPageUrl: string,
@@ -170,14 +204,29 @@ export async function fetchKumaStatus(
     );
   }
 
-  const pageUrl = `${parsed.base}/api/status-page/${parsed.slug}`;
-  const heartbeatUrl = `${parsed.base}/api/status-page/heartbeat/${parsed.slug}`;
+  let page: KumaPageResponse;
+  let heartbeat: KumaHeartbeatResponse;
 
-  // Fetch both endpoints in parallel
-  const [page, heartbeat] = await Promise.all([
-    kumaFetch<KumaPageResponse>(pageUrl),
-    kumaFetch<KumaHeartbeatResponse>(heartbeatUrl),
-  ]);
+  if (isTauriRuntime()) {
+    const res = await invoke<{
+      page: KumaPageResponse;
+      heartbeat: KumaHeartbeatResponse;
+    }>("fetch_uptime_kuma", {
+      baseUrl: parsed.base,
+      slug: parsed.slug,
+    });
+    page = res.page;
+    heartbeat = res.heartbeat;
+  } else {
+    const encodedSlug = encodeURIComponent(parsed.slug);
+    const pageUrl = `${parsed.base}/api/status-page/${encodedSlug}`;
+    const heartbeatUrl = `${parsed.base}/api/status-page/heartbeat/${encodedSlug}`;
+
+    [page, heartbeat] = await Promise.all([
+      kumaFetch<KumaPageResponse>(pageUrl),
+      kumaFetch<KumaHeartbeatResponse>(heartbeatUrl),
+    ]);
+  }
 
   // Flatten all monitors from all groups, enriched with heartbeat data
   const monitors: KumaMonitor[] = [];

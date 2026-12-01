@@ -1,10 +1,16 @@
 use std::sync::{atomic::AtomicBool, Arc, Mutex};
-use tokio::sync::watch;
+use tokio::sync::{watch, Notify};
 
 // ── SSE state ────────────────────────────────────────────────────
 
-/// Holds the cancellation handle for the background SSE task.
-pub struct SseHandle(pub Mutex<Option<watch::Sender<bool>>>);
+/// Cancellation + OS-wake control handles for the active background SSE task.
+pub struct SseControl {
+    pub cancel: watch::Sender<bool>,
+    pub wake: Arc<Notify>,
+}
+
+/// Holds the control handles for the background SSE task.
+pub struct SseHandle(pub Mutex<Option<SseControl>>);
 
 /// Tracks whether the OAuth callback server is already running.
 #[derive(Clone)]
@@ -55,8 +61,10 @@ pub struct GpuDynamic {
 /// Wrapped in Arc so it can be sent into `spawn_blocking`.
 pub struct SysInfoInner {
     pub sys: Mutex<sysinfo::System>,
-    pub components: Mutex<sysinfo::Components>,
-    pub networks: Mutex<sysinfo::Networks>,
+    /// Lazily initialized on the first `get_system_info` call (PERF-23).
+    pub components: Mutex<Option<sysinfo::Components>>,
+    /// Lazily initialized on the first `get_system_info` call (PERF-23).
+    pub networks: Mutex<Option<sysinfo::Networks>>,
     /// Populated on first poll, then reused.
     pub static_info: Mutex<Option<StaticSystemInfo>>,
 }

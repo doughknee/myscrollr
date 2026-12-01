@@ -248,10 +248,14 @@ pub fn prepare_ticker(win: &tauri::WebviewWindow) {
 /// building a window from there deadlocks on Windows (Tauri docs).
 #[tauri::command]
 pub async fn sync_ticker_windows(
+    window: tauri::Window,
     app: tauri::AppHandle,
     monitors: Vec<String>,
     displays: Option<HashMap<String, DisplayPreference>>,
 ) -> Result<Vec<String>, String> {
+    if window.label() != "main" {
+        return Err("sync_ticker_windows is only available in the main window".into());
+    }
     let _serial = SYNC.lock().unwrap_or_else(|p| p.into_inner());
     let attached = crate::commands::diagnostics::monitors(&app);
     let displays = displays.unwrap_or_default();

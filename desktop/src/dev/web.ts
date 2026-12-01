@@ -261,6 +261,8 @@ export function installWebAdapter(label: Label): void {
     "show_app_window", "identify_monitors", "sync_tray_ticker", "set_hide_on_fullscreen",
     "quit_app", "configure_presence", "report_screen_state", "set_crash_reports",
     "start_auth_server", "stop_auth_server", "collect_diagnostics",
+    "auth_get_session", "auth_save_tokens", "auth_clear_tokens",
+    "auth_refresh_tokens", "fetch_uptime_kuma",
   ]);
 
   async function invoke(cmd: string, args: Args = {}): Promise<unknown> {
