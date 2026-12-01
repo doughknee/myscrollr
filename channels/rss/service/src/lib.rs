@@ -1,4 +1,9 @@
-use std::{sync::Arc, fs};
+use std::{
+    collections::HashMap,
+    fs,
+    sync::{Arc, LazyLock},
+    time::{Duration, Instant},
+};
 use bytes::BytesMut;
 use reqwest::Client;
 use tokio::sync::Mutex;
@@ -22,6 +27,46 @@ pub mod feed_http;
 /// page as HTML, or an outright denial-of-service attempt. We cap streaming
 /// rather than reject late to avoid buffering hundreds of MB into memory.
 const MAX_FEED_BODY_BYTES: usize = 8 * 1024 * 1024; // 8 MiB
+
+/// Fallback cooldown when a feed answers HTTP 429 without a `Retry-After` header.
+const DEFAULT_429_COOLDOWN: Duration = Duration::from_secs(15 * 60);
+/// Upper bound on a single `Retry-After` deferral so a misbehaving server cannot
+/// silence a feed indefinitely.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// Per-feed HTTP 429 backoff table (`feed_url` -> earliest next poll instant).
+#[derive(Default)]
+struct RetryAfterTracker(HashMap<String, Instant>);
+
+impl RetryAfterTracker {
+    fn is_deferred(&self, url: &str, now: Instant) -> bool {
+        self.0.get(url).is_some_and(|until| now < *until)
+    }
+
+    fn record_rate_limit(
+        &mut self,
+        url: &str,
+        retry_after: Option<Duration>,
+        now: Instant,
+    ) -> Duration {
+        let wait = retry_after
+            .filter(|d| !d.is_zero())
+            .unwrap_or(DEFAULT_429_COOLDOWN)
+            .min(MAX_RETRY_AFTER);
+        self.0.insert(url.to_string(), now + wait);
+        wait
+    }
+
+    fn clear(&mut self, url: &str) {
+        self.0.remove(url);
+    }
+
+    fn prune_expired(&mut self, now: Instant) {
+        self.0.retain(|_, until| now < *until);
+    }
+}
+
+static RETRY_AFTER: LazyLock<std::sync::Mutex<RetryAfterTracker>> = LazyLock::new(Default::default);
 
 pub async fn start_rss_service(pool: Arc<PgPool>, health_state: Arc<Mutex<RssHealth>>, client: &Client, cycle: u64) {
     info!("Starting RSS service (cycle {})...", cycle);
@@ -52,6 +97,14 @@ pub async fn start_rss_service(pool: Arc<PgPool>, health_state: Arc<Mutex<RssHea
         info!("Last cycle failed for {} of {} feeds; assuming our own outage and polling every feed this cycle", prev_failed, prev_ok + prev_failed);
     } else {
         feeds.retain(|f| !in_backoff(f.consecutive_failures, cycle));
+    }
+
+    // Respect per-feed HTTP 429 Retry-After windows even when `mostly_failed`
+    // bypasses general failure backoff.
+    let now = Instant::now();
+    if let Ok(mut tracker) = RETRY_AFTER.lock() {
+        tracker.prune_expired(now);
+        feeds.retain(|f| !tracker.is_deferred(&f.url, now));
     }
 
     // On cycle 0 (startup) and every 288 cycles (~24 hours) afterwards, retry
@@ -102,6 +155,9 @@ pub async fn start_rss_service(pool: Arc<PgPool>, health_state: Arc<Mutex<RssHea
     while let Some(join_result) = join_set.join_next().await {
         match join_result {
             Ok((feed_name, feed_url, prev_failures, Ok(count))) => {
+                if let Ok(mut tracker) = RETRY_AFTER.lock() {
+                    tracker.clear(&feed_url);
+                }
                 success_urls.push(feed_url.clone());
                 if prev_failures >= 3 {
                     info!("Feed {} ({}) recovered after {} consecutive failures", feed_name, feed_http::redact_feed_url(&feed_url), prev_failures);
@@ -110,6 +166,17 @@ pub async fn start_rss_service(pool: Arc<PgPool>, health_state: Arc<Mutex<RssHea
             }
             Ok((feed_name, feed_url, prev_failures, Err(e))) => {
                 let log_url = feed_http::redact_feed_url(&feed_url);
+                if let Some(rl) = e.rate_limited()
+                    && let Ok(mut tracker) = RETRY_AFTER.lock()
+                {
+                    let wait = tracker.record_rate_limit(&feed_url, rl.retry_after, Instant::now());
+                    warn!(
+                        "Feed {} ({}) rate-limited (HTTP 429); backing off for {}s",
+                        feed_name,
+                        log_url,
+                        wait.as_secs()
+                    );
+                }
                 if e.counts_against_feed() {
                     failure_urls.push(feed_url.clone());
                     failure_errors.push(format!("{}", e));
@@ -134,9 +201,20 @@ pub async fn start_rss_service(pool: Arc<PgPool>, health_state: Arc<Mutex<RssHea
         }
     }
 
-    // Batch-update feed statuses (2 queries instead of ~97 sequential ones)
+    // Batch-update feed statuses (2 queries instead of ~97 sequential ones).
+    // When most feeds failed in the same cycle, assume a pod egress/DNS outage
+    // and skip incrementing `consecutive_failures` so a brief 15-minute outage
+    // cannot hide the entire curated catalog (RES-M19).
     batch_record_feed_successes(&pool, &success_urls).await;
-    batch_record_feed_failures(&pool, &failure_urls, &failure_errors).await;
+    if should_record_feed_failures(success_urls.len(), failure_urls.len()) {
+        batch_record_feed_failures(&pool, &failure_urls, &failure_errors).await;
+    } else if !failure_urls.is_empty() {
+        warn!(
+            "Skipping consecutive_failures updates for {} failed feeds ({} succeeded): majority failed, assuming pod egress outage",
+            failure_urls.len(),
+            success_urls.len()
+        );
+    }
 
     // Cleanup old articles (older than 7 days)
     match cleanup_old_articles(&pool).await {
@@ -162,6 +240,12 @@ pub async fn start_rss_service(pool: Arc<PgPool>, health_state: Arc<Mutex<RssHea
 fn mostly_failed(ok: u64, failed: u64) -> bool {
     let total = ok + failed;
     total >= 5 && failed * 2 > total
+}
+
+/// Whether this cycle's per-feed failures should increment `consecutive_failures`.
+/// Returns `false` when the majority of feeds failed (pod egress/DNS outage).
+fn should_record_feed_failures(success_count: usize, failure_count: usize) -> bool {
+    failure_count > 0 && !mostly_failed(success_count as u64, failure_count as u64)
 }
 
 /// Longest gap between attempts on a failing feed: 12 cycles of 5 minutes = 1 hour.
@@ -195,6 +279,13 @@ impl PollError {
     fn counts_against_feed(&self) -> bool {
         matches!(self, PollError::Feed(_))
     }
+
+    fn rate_limited(&self) -> Option<&feed_http::RateLimitedError> {
+        match self {
+            PollError::Feed(e) => e.downcast_ref::<feed_http::RateLimitedError>(),
+            PollError::Store(_) => None,
+        }
+    }
 }
 
 impl std::fmt::Display for PollError {
@@ -218,6 +309,22 @@ async fn poll_feed(client: &Client, pool: &Arc<PgPool>, feed: &TrackedFeed) -> R
     Ok(count)
 }
 
+/// Keep only HTTP(S) article links with a non-empty host and no control chars
+/// at ingest time (SEC-3.2); drop/blank `javascript:`, `file://`, `smb://`,
+/// `data:`, and custom protocol schemes before storing them in Postgres.
+fn sanitize_article_link(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+        return String::new();
+    }
+    match reqwest::Url::parse(trimmed) {
+        Ok(url) if matches!(url.scheme(), "http" | "https") && url.host_str().is_some() => {
+            trimmed.to_string()
+        }
+        _ => String::new(),
+    }
+}
+
 async fn fetch_articles(client: &Client, feed: &TrackedFeed) -> anyhow::Result<Vec<ParsedArticle>> {
     // Stream the body into a bounded buffer so a hostile or misbehaving feed
     // can't OOM the pod. `.error_for_status()?` also surfaces 4xx/5xx as
@@ -235,7 +342,11 @@ async fn fetch_articles(client: &Client, feed: &TrackedFeed) -> anyhow::Result<V
     }
     let bytes = buf.freeze();
 
-    let parsed = feed_rs::parser::parse(&bytes[..])?;
+    parse_feed_articles(&bytes[..], feed)
+}
+
+fn parse_feed_articles(bytes: &[u8], feed: &TrackedFeed) -> anyhow::Result<Vec<ParsedArticle>> {
+    let parsed = feed_rs::parser::parse(bytes)?;
 
     // Hoist source_name derivation outside the entry loop (avoids cloning per entry)
     let source_name = parsed.title
@@ -262,7 +373,7 @@ async fn fetch_articles(client: &Client, feed: &TrackedFeed) -> anyhow::Result<V
 
         let link = entry.links
             .first()
-            .map(|l| l.href.clone())
+            .map(|l| sanitize_article_link(&l.href))
             .unwrap_or_default();
 
         let description = entry.summary
@@ -437,5 +548,105 @@ mod tests {
     fn test_strip_html_tags_unicode() {
         assert_eq!(strip_html_tags("<p>こんにちは</p>"), "こんにちは");
         assert_eq!(strip_html_tags("<span>日本語</span>"), "日本語");
+    }
+
+    #[test]
+    fn sanitize_article_link_allows_only_http_and_https() {
+        assert_eq!(
+            sanitize_article_link("https://example.com/news/1"),
+            "https://example.com/news/1"
+        );
+        assert_eq!(
+            sanitize_article_link("  http://example.com/article  "),
+            "http://example.com/article"
+        );
+        for bad in [
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "smb://internal/share/doc",
+            "data:text/html,<script>alert(1)</script>",
+            "ftp://example.com/file",
+            "mailto:user@example.com",
+            "https://example.com/\nnewline",
+            "/relative/path",
+            "",
+        ] {
+            assert_eq!(sanitize_article_link(bad), "", "expected blank link for {bad:?}");
+        }
+    }
+
+    #[test]
+    fn parse_feed_articles_drops_non_http_article_links() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0">
+          <channel>
+            <title>Test Feed</title>
+            <item>
+              <guid>1</guid>
+              <title>Safe Link</title>
+              <link>https://example.com/story-1</link>
+            </item>
+            <item>
+              <guid>2</guid>
+              <title>Bad JS Link</title>
+              <link>javascript:alert(1)</link>
+            </item>
+            <item>
+              <guid>3</guid>
+              <title>Bad File Link</title>
+              <link>file:///etc/passwd</link>
+            </item>
+          </channel>
+        </rss>"#;
+        let feed = TrackedFeed {
+            url: "https://example.com/rss.xml".into(),
+            name: "Test".into(),
+            category: "News".into(),
+            is_default: true,
+            is_enabled: true,
+            consecutive_failures: 0,
+        };
+        let articles = parse_feed_articles(xml.as_bytes(), &feed).unwrap();
+        assert_eq!(articles.len(), 3);
+        assert_eq!(articles[0].link, "https://example.com/story-1");
+        assert_eq!(articles[1].link, "");
+        assert_eq!(articles[2].link, "");
+    }
+
+    #[test]
+    fn should_record_feed_failures_skips_when_mostly_failed() {
+        assert!(!should_record_feed_failures(10, 0)); // nothing failed
+        assert!(should_record_feed_failures(96, 1));   // single bad feed
+        assert!(should_record_feed_failures(5, 5));    // exactly half, not majority
+        assert!(!should_record_feed_failures(0, 97));  // total pod egress loss
+        assert!(!should_record_feed_failures(3, 10));  // >50% failed (13 >= 5)
+    }
+
+    #[test]
+    fn retry_after_tracker_defers_caps_clears_and_prunes() {
+        let t0 = Instant::now();
+        let mut tracker = RetryAfterTracker::default();
+        let url = "https://example.com/rss";
+
+        assert!(!tracker.is_deferred(url, t0));
+        let wait = tracker.record_rate_limit(url, Some(Duration::from_secs(120)), t0);
+        assert_eq!(wait, Duration::from_secs(120));
+        assert!(tracker.is_deferred(url, t0 + Duration::from_secs(119)));
+        assert!(!tracker.is_deferred(url, t0 + Duration::from_secs(120)));
+
+        // Missing Retry-After uses DEFAULT_429_COOLDOWN.
+        let wait = tracker.record_rate_limit(url, None, t0);
+        assert_eq!(wait, DEFAULT_429_COOLDOWN);
+
+        // Absurdly large Retry-After is capped at MAX_RETRY_AFTER.
+        let wait = tracker.record_rate_limit(url, Some(Duration::from_secs(999_999)), t0);
+        assert_eq!(wait, MAX_RETRY_AFTER);
+
+        tracker.clear(url);
+        assert!(!tracker.is_deferred(url, t0));
+
+        tracker.record_rate_limit(url, Some(Duration::from_secs(10)), t0);
+        tracker.prune_expired(t0 + Duration::from_secs(11));
+        assert!(tracker.0.is_empty());
     }
 }

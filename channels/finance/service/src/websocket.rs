@@ -57,6 +57,36 @@ const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 /// this long means a half-open or hung connection, not a quiet market.
 const READ_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// Maximum time to wait for the TwelveData WebSocket TCP/TLS + HTTP upgrade
+/// handshake before failing the attempt so the reconnect loop can back off
+/// instead of hanging indefinitely.
+const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+
+async fn connect_ws_with_timeout(
+    url: String,
+    ws_config: WebSocketConfig,
+    timeout_dur: Duration,
+) -> anyhow::Result<WebSocketStream<MaybeTlsStream<TcpStream>>> {
+    let (ws_stream, _) = time::timeout(
+        timeout_dur,
+        connect_async_with_config(url, Some(ws_config), false),
+    )
+    .await
+    .map_err(|_| {
+        let msg = format!(
+            "Timed out after {}s connecting to TwelveData WebSocket",
+            timeout_dur.as_secs()
+        );
+        error!("{}", msg);
+        anyhow::anyhow!(msg)
+    })?
+    .map_err(|e| {
+        error!("Failed to connect to TwelveData WebSocket: {}", e);
+        anyhow::Error::new(e)
+    })?;
+    Ok(ws_stream)
+}
+
 pub(crate) async fn connect(subscriptions: Vec<String>, api_key: String, client: Arc<Client>, pool: Arc<PgPool>, health_state: Arc<Mutex<FinanceHealth>>) -> Result<(), anyhow::Error> {
     let state = Arc::new(RwLock::new(WebSocketState::new()));
 
@@ -72,10 +102,7 @@ pub(crate) async fn connect(subscriptions: Vec<String>, api_key: String, client:
         .max_message_size(Some(MAX_WS_MESSAGE_BYTES))
         .max_frame_size(Some(MAX_WS_MESSAGE_BYTES));
 
-    let (ws_stream, _) = connect_async_with_config(url, Some(ws_config), false).await.map_err(|e| {
-        error!("Failed to connect to TwelveData WebSocket: {}", e);
-        e
-    })?;
+    let ws_stream = connect_ws_with_timeout(url, ws_config, WS_CONNECT_TIMEOUT).await?;
     info!("WebSocket client connected to TwelveData");
 
     // Set connection status to connected
@@ -362,7 +389,7 @@ async fn process_batch(state_arc: Arc<RwLock<WebSocketState>>, client: Arc<Clien
     let processed_count = Arc::new(AtomicU64::new(0));
     let error_count = Arc::new(AtomicU64::new(0));
     let batch_result: Result<(), anyhow::Error> = async {
-        let all_trades = get_trades(pool.clone()).await;
+        let all_trades = get_trades(pool.clone()).await?;
         let trades_map = Arc::new(
             all_trades.into_iter().map(|t| (t.symbol.clone(), t)).collect::<HashMap<_, _>>()
         );
@@ -437,7 +464,16 @@ async fn process_batch(state_arc: Arc<RwLock<WebSocketState>>, client: Arc<Clien
             let error_msg = format!("Batch #{} processing error: {}", batch_num, e);
             warn!("{}", error_msg);
             state.stats.errors += 1;
-            state.last_error_message = Some(error_msg);
+            state.last_error_message = Some(error_msg.clone());
+            let mut health = health_state.lock().await;
+            let current_batch = health.batch_number;
+            let current_status = health.connection_status.clone();
+            health.update_health(
+                current_status,
+                current_batch,
+                state.stats.errors,
+                Some(error_msg),
+            );
         }
     }
 
@@ -585,5 +621,76 @@ mod tests {
         assert!(!b.blocked("TON/USD", t0), "other symbols are unaffected");
         b.record_success("DAI/USD");
         assert!(!b.blocked("DAI/USD", t0));
+    }
+
+    #[tokio::test]
+    async fn ws_connect_times_out_when_server_stalls_handshake() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        // Accept TCP and hold the socket open without completing the WS upgrade.
+        let _server = tokio::spawn(async move {
+            let (_stream, _) = listener.accept().await.unwrap();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+
+        let url = format!("ws://{addr}/v1/quotes/price?apikey=SECRET");
+        let err = connect_ws_with_timeout(url, WebSocketConfig::default(), Duration::from_millis(100))
+            .await
+            .expect_err("stalled handshake must time out");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("Timed out"), "unexpected error: {msg}");
+        assert!(!msg.contains("SECRET"), "timeout error must not leak API key");
+    }
+
+    #[tokio::test]
+    async fn process_batch_aborts_on_get_trades_db_error_without_calling_quote() {
+        use sqlx::postgres::PgPoolOptions;
+
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let pool = Arc::new(
+            PgPoolOptions::new()
+                .acquire_timeout(Duration::from_millis(100))
+                .connect_lazy(&format!("postgres://postgres@127.0.0.1:{closed_port}/unused"))
+                .unwrap(),
+        );
+
+        // Verify get_trades itself propagates the DB error rather than returning empty.
+        assert!(get_trades(Arc::clone(&pool)).await.is_err());
+
+        let state = Arc::new(RwLock::new(WebSocketState::new()));
+        state.write().await.update_queue.insert(
+            "AAPL".to_string(),
+            TradeData {
+                symbol: "AAPL".to_string(),
+                price: 150.0,
+                timestamp: 1_700_000_000,
+                day_volume: Some(1000),
+            },
+        );
+        let health = Arc::new(Mutex::new(FinanceHealth::new()));
+        let client = Arc::new(Client::new());
+
+        process_batch(
+            Arc::clone(&state),
+            client,
+            "unused-key".to_string(),
+            pool,
+            Arc::clone(&health),
+        )
+        .await;
+
+        let st = state.read().await;
+        assert_eq!(st.stats.total_updates_processed, 0);
+        assert_eq!(st.stats.errors, 1);
+        assert!(
+            st.last_error_message
+                .as_deref()
+                .is_some_and(|m| m.contains("Batch #1 processing error"))
+        );
+        let h = health.lock().await.get_health();
+        assert_eq!(h.batch_number, 0, "failed batch must not advance batch_number");
+        assert_eq!(h.error_count, 1);
     }
 }

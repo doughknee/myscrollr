@@ -190,7 +190,7 @@ pub async fn update_trade(pool: Arc<PgPool>, symbol: String, price: f64, price_c
     Ok(())
 }
 
-pub async fn get_trades(pool: Arc<PgPool>) -> Vec<DatabaseTradeData> {
+pub async fn get_trades(pool: Arc<PgPool>) -> Result<Vec<DatabaseTradeData>> {
     let statement = "
         SELECT
             symbol,
@@ -205,19 +205,12 @@ pub async fn get_trades(pool: Arc<PgPool>) -> Vec<DatabaseTradeData> {
         ORDER BY symbol ASC
     ";
 
-    let res: Result<Vec<DatabaseTradeData>, sqlx::Error> = async {
-        let mut connection = pool.acquire().await?;
-        let data = query_as(statement).fetch_all(&mut *connection).await?;
-        Ok(data)
-    }.await;
-
-    match res {
-        Ok(data) => data,
-        Err(e) => {
-            log::error!("Failed to get trades: {}", e);
-            Vec::new()
-        }
-    }
+    let mut connection = pool.acquire().await.context("acquire DB connection for get_trades")?;
+    let data = query_as(statement)
+        .fetch_all(&mut *connection)
+        .await
+        .context("query trades table")?;
+    Ok(data)
 }
 
 /// Returns symbols where exchange is NULL (need metadata fetch).

@@ -179,6 +179,71 @@ async fn initialize_symbols(state: FinanceState) {
     info!("[ TwelveData ] Symbol initialization complete")
 }
 
+/// Typed error returned by TwelveData REST helpers when upstream signals rate
+/// limiting (HTTP 429 or TwelveData in-band code 429 / credit exhaustion).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RateLimitedError {
+    pub retry_after: Option<Duration>,
+    pub message: String,
+}
+
+impl std::fmt::Display for RateLimitedError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.retry_after {
+            Some(d) => write!(f, "{} (retry after {}s)", self.message, d.as_secs()),
+            None => write!(f, "{}", self.message),
+        }
+    }
+}
+
+impl std::error::Error for RateLimitedError {}
+
+/// Base delay when TwelveData rate-limits a REST batch without `Retry-After`.
+const REST_RATE_LIMIT_BASE: Duration = Duration::from_secs(15);
+/// Ceiling on REST rate-limit backoff (and `Retry-After` clamping).
+const REST_RATE_LIMIT_CAP: Duration = Duration::from_secs(120);
+
+/// Parse an HTTP `Retry-After` header (either integer delta-seconds or an
+/// RFC 2822 / IMF-fixdate timestamp).
+pub(crate) fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    let raw = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?.trim();
+    if let Ok(secs) = raw.parse::<u64>() {
+        return Some(Duration::from_secs(secs));
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc2822(raw) {
+        let delta = dt.with_timezone(&Utc).signed_duration_since(Utc::now());
+        if delta.num_seconds() > 0 {
+            return Some(Duration::from_secs(delta.num_seconds() as u64));
+        }
+    }
+    None
+}
+
+/// Choose how long `update_all_previous_closes` pauses after a rate-limited
+/// batch: honor `Retry-After` when present (clamped to `REST_RATE_LIMIT_CAP`),
+/// otherwise apply exponential backoff starting at `REST_RATE_LIMIT_BASE`.
+pub(crate) fn rest_rate_limit_delay(streak: u32, retry_after: Option<Duration>) -> Duration {
+    let exp = REST_RATE_LIMIT_BASE
+        .saturating_mul(1u32 << streak.min(10))
+        .min(REST_RATE_LIMIT_CAP);
+    match retry_after {
+        Some(ra) if !ra.is_zero() => ra.min(REST_RATE_LIMIT_CAP),
+        _ => exp,
+    }
+}
+
+fn is_twelvedata_rate_limit(code: u16, msg: &str) -> bool {
+    if code == 429 {
+        return true;
+    }
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("api credits") || lower.contains("rate limit") || lower.contains("too many requests")
+}
+
+fn rate_limited_retry_after(err: &anyhow::Error) -> Option<Option<Duration>> {
+    err.downcast_ref::<RateLimitedError>().map(|e| e.retry_after)
+}
+
 pub async fn update_all_previous_closes(state: FinanceState) {
     info!("Updating previous closes for {} symbols...", state.subscriptions.len());
 
@@ -197,6 +262,8 @@ pub async fn update_all_previous_closes(state: FinanceState) {
     // the June 2026 api-football exhaustion was exactly this, a multiplier
     // added to a batched loop without redoing the arithmetic.
     let batch_size = 4;
+    let mut rate_limit_streak: u32 = 0;
+
     for batch in state.subscriptions.chunks(batch_size) {
         time::sleep(Duration::from_millis(1_000)).await;
         let futures: Vec<_> = batch.iter().map(|symbol| {
@@ -207,13 +274,20 @@ pub async fn update_all_previous_closes(state: FinanceState) {
                 // Fetch the sparkline series alongside the quote. Same
                 // symbol, same batch, same pacing -- one extra credit each,
                 // once a day. A failure here must not cost the quote: the
-                // price is the point of this job, the sparkline is garnish.
+                // price is the point of this job, the sparkline is garnish —
+                // unless TwelveData explicitly rate-limited us, in which case
+                // skip the follow-up quote immediately so we stop hammering it.
                 match get_time_series(symbol.to_string(), client.clone(), &api_key).await {
                     Ok(points) if !points.is_empty() => {
                         let _ = update_sparkline(pool.clone(), symbol.to_string(), points).await;
                     }
                     Ok(_) => {}
-                    Err(e) => warn!("[ TwelveData ] Sparkline error for {}: {e}", symbol),
+                    Err(e) => {
+                        warn!("[ TwelveData ] Sparkline error for {}: {e}", symbol);
+                        if let Some(retry_after) = rate_limited_retry_after(&e) {
+                            return Some(retry_after);
+                        }
+                    }
                 }
 
                 let quote_response = get_quote(symbol.to_string(), client, &api_key).await;
@@ -251,12 +325,30 @@ pub async fn update_all_previous_closes(state: FinanceState) {
                         } else {
                             warn!("[ TwelveData ] Skipping price update for {}: close is 0", symbol);
                         }
+                        None
                     }
-                    Err(e) => warn!("[ TwelveData ] Quote Error for {}: {e}", symbol),
+                    Err(e) => {
+                        warn!("[ TwelveData ] Quote Error for {}: {e}", symbol);
+                        rate_limited_retry_after(&e)
+                    }
                 }
             }
         }).collect();
-        join_all(futures).await;
+        let outcomes = join_all(futures).await;
+        let rate_limits: Vec<Option<Duration>> = outcomes.into_iter().flatten().collect();
+        if rate_limits.is_empty() {
+            rate_limit_streak = 0;
+        } else {
+            let retry_after = rate_limits.into_iter().flatten().max();
+            let delay = rest_rate_limit_delay(rate_limit_streak, retry_after);
+            rate_limit_streak = rate_limit_streak.saturating_add(1);
+            warn!(
+                "[ TwelveData ] Rate limited during previous-closes refresh; backing off {}s (streak {})",
+                delay.as_secs(),
+                rate_limit_streak
+            );
+            time::sleep(delay).await;
+        }
     }
     info!("[ TwelveData ] Previous closes update complete.");
 }
@@ -279,15 +371,45 @@ fn duration_until_next_utc(hour: u32, minute: u32) -> Duration {
 pub(crate) async fn get_quote(symbol: String, client: Arc<Client>, api_key: &str) -> anyhow::Result<QuoteResponse> {
     let rest_base = std::env::var("TWELVEDATA_REST_URL")
         .unwrap_or_else(|_| "https://api.twelvedata.com".to_string());
+    get_quote_from_base(&rest_base, symbol, client, api_key).await
+}
+
+async fn get_quote_from_base(
+    rest_base: &str,
+    symbol: String,
+    client: Arc<Client>,
+    api_key: &str,
+) -> anyhow::Result<QuoteResponse> {
     let url = format!(
         "{}/quote?symbol={}&apikey={}",
-        rest_base, symbol, api_key
+        rest_base.trim_end_matches('/'), symbol, api_key
     );
-    let response = client.get(&url).send().await.map_err(reqwest::Error::without_url)?.text().await.map_err(reqwest::Error::without_url)?;
-    let data: QuoteResponse = serde_json::from_str(&response)?;
+    let resp = client.get(&url).send().await.map_err(reqwest::Error::without_url)?;
+    let status = resp.status();
+    let retry_after = parse_retry_after(resp.headers());
+    let response = resp.text().await.map_err(reqwest::Error::without_url)?;
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return Err(anyhow::Error::new(RateLimitedError {
+            retry_after,
+            message: format!("TwelveData HTTP 429 for {symbol}"),
+        }));
+    }
+    let data: QuoteResponse = serde_json::from_str(&response).map_err(|e| {
+        if !status.is_success() {
+            anyhow::anyhow!("TwelveData HTTP {status} for {symbol}")
+        } else {
+            anyhow::Error::new(e)
+        }
+    })?;
     if data.is_error() {
         let msg = data.message.as_deref().unwrap_or("unknown error");
         let code = data.code.unwrap_or(0);
+        if is_twelvedata_rate_limit(code, msg) {
+            return Err(anyhow::Error::new(RateLimitedError {
+                retry_after,
+                message: format!("TwelveData API error {code}: {msg}"),
+            }));
+        }
         anyhow::bail!("TwelveData API error {code}: {msg}");
     }
     Ok(data)
@@ -313,15 +435,45 @@ pub(crate) async fn get_time_series(
 ) -> anyhow::Result<Vec<f64>> {
     let rest_base = std::env::var("TWELVEDATA_REST_URL")
         .unwrap_or_else(|_| "https://api.twelvedata.com".to_string());
+    get_time_series_from_base(&rest_base, symbol, client, api_key).await
+}
+
+async fn get_time_series_from_base(
+    rest_base: &str,
+    symbol: String,
+    client: Arc<Client>,
+    api_key: &str,
+) -> anyhow::Result<Vec<f64>> {
     let url = format!(
         "{}/time_series?symbol={}&interval={}&outputsize={}&apikey={}",
-        rest_base, symbol, SPARKLINE_INTERVAL, SPARKLINE_POINTS, api_key
+        rest_base.trim_end_matches('/'), symbol, SPARKLINE_INTERVAL, SPARKLINE_POINTS, api_key
     );
-    let response = client.get(&url).send().await.map_err(reqwest::Error::without_url)?.text().await.map_err(reqwest::Error::without_url)?;
-    let data: TimeSeriesResponse = serde_json::from_str(&response)?;
+    let resp = client.get(&url).send().await.map_err(reqwest::Error::without_url)?;
+    let status = resp.status();
+    let retry_after = parse_retry_after(resp.headers());
+    let response = resp.text().await.map_err(reqwest::Error::without_url)?;
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return Err(anyhow::Error::new(RateLimitedError {
+            retry_after,
+            message: format!("TwelveData HTTP 429 for {symbol}"),
+        }));
+    }
+    let data: TimeSeriesResponse = serde_json::from_str(&response).map_err(|e| {
+        if !status.is_success() {
+            anyhow::anyhow!("TwelveData HTTP {status} for {symbol}")
+        } else {
+            anyhow::Error::new(e)
+        }
+    })?;
     if data.is_error() {
         let msg = data.message.as_deref().unwrap_or("unknown error");
         let code = data.code.unwrap_or(0);
+        if is_twelvedata_rate_limit(code, msg) {
+            return Err(anyhow::Error::new(RateLimitedError {
+                retry_after,
+                message: format!("TwelveData API error {code}: {msg}"),
+            }));
+        }
         anyhow::bail!("TwelveData API error {code}: {msg}");
     }
     Ok(data.closes_oldest_first())
@@ -551,5 +703,100 @@ mod keyless_tests {
     #[test]
     fn unset_environment_fails_closed() {
         assert!(should_poll(None, None));
+    }
+}
+
+#[cfg(test)]
+mod rate_limit_tests {
+    use super::*;
+    use axum::{Router, http::{HeaderMap, StatusCode}, routing::get};
+
+    #[test]
+    fn parse_retry_after_handles_seconds_and_invalid_values() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        assert_eq!(parse_retry_after(&headers), None);
+
+        headers.insert(reqwest::header::RETRY_AFTER, "42".parse().unwrap());
+        assert_eq!(parse_retry_after(&headers), Some(Duration::from_secs(42)));
+
+        headers.insert(reqwest::header::RETRY_AFTER, "not-a-number".parse().unwrap());
+        assert_eq!(parse_retry_after(&headers), None);
+    }
+
+    #[test]
+    fn rest_rate_limit_delay_honors_retry_after_and_backs_off_exponentially() {
+        assert_eq!(rest_rate_limit_delay(0, None), Duration::from_secs(15));
+        assert_eq!(rest_rate_limit_delay(1, None), Duration::from_secs(30));
+        assert_eq!(rest_rate_limit_delay(2, None), Duration::from_secs(60));
+        assert_eq!(rest_rate_limit_delay(3, None), Duration::from_secs(120));
+        assert_eq!(rest_rate_limit_delay(20, None), Duration::from_secs(120));
+
+        // Explicit Retry-After overrides exponential step (clamped to cap).
+        assert_eq!(
+            rest_rate_limit_delay(0, Some(Duration::from_secs(45))),
+            Duration::from_secs(45)
+        );
+        assert_eq!(
+            rest_rate_limit_delay(0, Some(Duration::from_secs(999))),
+            REST_RATE_LIMIT_CAP
+        );
+    }
+
+    #[tokio::test]
+    async fn get_quote_and_time_series_detect_http_429_and_in_band_rate_limit() {
+        let app = Router::new()
+            .route("/http429/quote", get(|| async {
+                let mut h = HeaderMap::new();
+                h.insert("retry-after", "37".parse().unwrap());
+                (StatusCode::TOO_MANY_REQUESTS, h, "slow down")
+            }))
+            .route("/http429/time_series", get(|| async {
+                let mut h = HeaderMap::new();
+                h.insert("retry-after", "25".parse().unwrap());
+                (StatusCode::TOO_MANY_REQUESTS, h, "slow down")
+            }))
+            .route("/inband/quote", get(|| async {
+                (
+                    StatusCode::OK,
+                    r#"{"code":429,"message":"You have run out of API credits for the current minute.","status":"error"}"#,
+                )
+            }))
+            .route("/inband/time_series", get(|| async {
+                (
+                    StatusCode::OK,
+                    r#"{"code":429,"message":"Too many requests","status":"error"}"#,
+                )
+            }));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let client = Arc::new(Client::new());
+        let key = "SECRET_KEY_MUST_NOT_LEAK";
+
+        let err = get_quote_from_base(&format!("{base}/http429"), "AAPL".into(), client.clone(), key)
+            .await
+            .unwrap_err();
+        let rl = err.downcast_ref::<RateLimitedError>().expect("HTTP 429 must be RateLimitedError");
+        assert_eq!(rl.retry_after, Some(Duration::from_secs(37)));
+        assert!(!format!("{err:#}").contains(key));
+
+        let err = get_time_series_from_base(&format!("{base}/http429"), "AAPL".into(), client.clone(), key)
+            .await
+            .unwrap_err();
+        let rl = err.downcast_ref::<RateLimitedError>().expect("HTTP 429 must be RateLimitedError");
+        assert_eq!(rl.retry_after, Some(Duration::from_secs(25)));
+        assert!(!format!("{err:#}").contains(key));
+
+        let err = get_quote_from_base(&format!("{base}/inband"), "AAPL".into(), client.clone(), key)
+            .await
+            .unwrap_err();
+        assert!(err.downcast_ref::<RateLimitedError>().is_some(), "in-band 429 must be RateLimitedError");
+
+        let err = get_time_series_from_base(&format!("{base}/inband"), "AAPL".into(), client, key)
+            .await
+            .unwrap_err();
+        assert!(err.downcast_ref::<RateLimitedError>().is_some(), "in-band 429 must be RateLimitedError");
     }
 }

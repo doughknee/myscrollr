@@ -6,11 +6,45 @@ use std::{
 };
 
 use reqwest::{
-    Client, ClientBuilder, Response, Url,
+    Client, ClientBuilder, Response, StatusCode, Url,
     dns::{Addrs, Name, Resolve, Resolving},
-    header::{ACCEPT, HeaderMap, HeaderValue},
+    header::{ACCEPT, HeaderMap, HeaderValue, RETRY_AFTER},
     redirect,
 };
+
+/// Returned when an upstream feed host responds with HTTP 429 Too Many Requests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RateLimitedError {
+    pub retry_after: Option<Duration>,
+}
+
+impl std::fmt::Display for RateLimitedError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.retry_after {
+            Some(d) => write!(f, "HTTP 429 Too Many Requests (Retry-After: {}s)", d.as_secs()),
+            None => write!(f, "HTTP 429 Too Many Requests"),
+        }
+    }
+}
+
+impl std::error::Error for RateLimitedError {}
+
+/// Parse an HTTP `Retry-After` header (integer delta-seconds or RFC 2822 HTTP-date).
+pub fn parse_retry_after(headers: &HeaderMap) -> Option<Duration> {
+    let raw = headers.get(RETRY_AFTER)?.to_str().ok()?.trim();
+    if let Ok(secs) = raw.parse::<u64>() {
+        return Some(Duration::from_secs(secs));
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc2822(raw) {
+        let delta = dt
+            .with_timezone(&chrono::Utc)
+            .signed_duration_since(chrono::Utc::now());
+        if delta.num_seconds() > 0 {
+            return Some(Duration::from_secs(delta.num_seconds() as u64));
+        }
+    }
+    None
+}
 
 fn public_ip(ip: IpAddr) -> bool {
     match ip {
@@ -44,6 +78,10 @@ fn validate_url(url: &Url) -> anyhow::Result<()> {
     anyhow::ensure!(
         matches!(url.scheme(), "http" | "https"),
         "RSS feeds require HTTP or HTTPS"
+    );
+    anyhow::ensure!(
+        matches!(url.port(), None | Some(80) | Some(443)),
+        "RSS feeds must use default HTTP/HTTPS ports"
     );
     anyhow::ensure!(
         url.username().is_empty() && url.password().is_none(),
@@ -141,6 +179,10 @@ pub async fn get(client: &Client, raw_url: &str) -> anyhow::Result<Response> {
     // reqwest errors embed the full request URL; strip it so the error text
     // (logged, and stored as the feed's last error) cannot leak a token.
     let response = client.get(url).send().await.map_err(reqwest::Error::without_url)?;
+    if response.status() == StatusCode::TOO_MANY_REQUESTS {
+        let retry_after = parse_retry_after(response.headers());
+        return Err(anyhow::Error::new(RateLimitedError { retry_after }));
+    }
     Ok(response.error_for_status().map_err(reqwest::Error::without_url)?)
 }
 
@@ -188,6 +230,11 @@ mod tests {
             "http://[2002:7f00:1::]/",
             "http://[3fff::1]/",
             "http://224.0.0.1/",
+            "http://example.com:25/rss",
+            "http://example.com:6379/rss",
+            "https://example.com:8443/rss",
+            "http://example.com:8080/rss",
+            "http://8.8.8.8:22/rss",
         ] {
             assert!(
                 validate_url(&Url::parse(url).unwrap()).is_err(),
@@ -197,6 +244,8 @@ mod tests {
         for url in [
             "https://feeds.npr.org/1001/rss.xml",
             "https://example.com./rss",
+            "http://example.com:80/rss",
+            "https://example.com:443/rss",
             "http://8.8.8.8/rss",
             "https://[2606:4700:4700::1111]/rss",
         ] {
@@ -205,6 +254,18 @@ mod tests {
                 "rejected {url}"
             );
         }
+    }
+
+    #[test]
+    fn parse_retry_after_handles_seconds_and_invalid_values() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(parse_retry_after(&headers), None);
+
+        headers.insert(RETRY_AFTER, "120".parse().unwrap());
+        assert_eq!(parse_retry_after(&headers), Some(Duration::from_secs(120)));
+
+        headers.insert(RETRY_AFTER, "garbage".parse().unwrap());
+        assert_eq!(parse_retry_after(&headers), None);
     }
 
     #[test]
@@ -227,10 +288,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn public_feed_works_but_redirect_cannot_reach_private_listener() {
+    async fn public_feed_works_but_redirect_cannot_reach_private_listener_or_custom_port() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        // Test-only DNS override makes the public fixture host reachable without internet access.
+        // Test-only DNS override maps default port 80 on feed.example to the local test listener.
         let client = client_builder()
             .resolve("feed.example", address)
             .build()
@@ -241,6 +302,8 @@ mod tests {
                 format!(
                     "HTTP/1.1 302 Found\r\nLocation: http://{address}/secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 ),
+                "HTTP/1.1 302 Found\r\nLocation: http://feed.example:8080/secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+                "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 90\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
             ] {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut request = [0; 2048];
@@ -253,12 +316,21 @@ mod tests {
                     .is_err()
             );
         });
-        let url = format!("http://feed.example:{}/rss", address.port());
+        let url = "http://feed.example/rss";
         assert_eq!(
-            get(&client, &url).await.unwrap().text().await.unwrap(),
+            get(&client, url).await.unwrap().text().await.unwrap(),
             "feed"
         );
-        assert!(get(&client, &url).await.is_err());
+        // Redirect to private IP is blocked.
+        assert!(get(&client, url).await.is_err());
+        // Redirect to non-default port on a public host is blocked.
+        assert!(get(&client, url).await.is_err());
+        // HTTP 429 surfaces RateLimitedError with parsed Retry-After.
+        let err = get(&client, url).await.unwrap_err();
+        let rl = err
+            .downcast_ref::<RateLimitedError>()
+            .expect("429 must return RateLimitedError");
+        assert_eq!(rl.retry_after, Some(Duration::from_secs(90)));
         server.await.unwrap();
     }
 }
