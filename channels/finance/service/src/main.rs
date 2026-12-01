@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use axum::{extract::State, http::StatusCode, routing::get, Json, Router};
-use dotenv::dotenv;
+use dotenvy::dotenv;
 use serde::Serialize;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::Mutex;
@@ -48,9 +48,35 @@ struct ReadyPayload {
 /// the runtime by hand.
 ///
 /// Privacy posture (see AGENTS.md "Error Monitoring — Sentry"):
-/// - send_default_pii=false: no IPs, no auto-attached user info
-/// - before_send strips request bodies, headers, query strings, user
-/// - stack frame filenames have $HOME scrubbed to ~
+/// - traces_sample_rate=0.0: no performance transactions leave the ingester
+/// - send_default_pii=false & max_breadcrumbs=0: no IPs, no breadcrumbs
+/// - before_send drops user, request, and breadcrumbs; scrubs $HOME to ~
+fn scrub_sentry_event(
+    mut event: sentry::protocol::Event<'static>,
+) -> Option<sentry::protocol::Event<'static>> {
+    event.user = None;
+    event.request = None;
+    event.breadcrumbs = Default::default();
+    let home = dirs::home_dir()
+        .map(|h| h.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if !home.is_empty() {
+        for exc in event.exception.iter_mut() {
+            if let Some(st) = exc.stacktrace.as_mut() {
+                for frame in st.frames.iter_mut() {
+                    if let Some(filename) = frame.filename.as_mut() {
+                        *filename = filename.replace(&home, "~");
+                    }
+                    if let Some(abs_path) = frame.abs_path.as_mut() {
+                        *abs_path = abs_path.replace(&home, "~");
+                    }
+                }
+            }
+        }
+    }
+    Some(event)
+}
+
 fn init_sentry() -> sentry::ClientInitGuard {
     sentry::init((
         std::env::var("SENTRY_DSN").ok(),
@@ -63,35 +89,12 @@ fn init_sentry() -> sentry::ClientInitGuard {
                     .unwrap_or_else(|_| "development".to_string())
                     .into(),
             ),
-            traces_sample_rate: 0.1,
+            traces_sample_rate: 0.0,
             attach_stacktrace: true,
             send_default_pii: false,
-            max_breadcrumbs: 50,
-            before_send: Some(std::sync::Arc::new(|mut event| {
-                event.user = None;
-                if let Some(req) = event.request.as_mut() {
-                    req.cookies = None;
-                    req.headers.clear();
-                    req.data = None;
-                    req.query_string = None;
-                }
-                let home = dirs::home_dir()
-                    .map(|h| h.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                for exc in event.exception.iter_mut() {
-                    if let Some(st) = exc.stacktrace.as_mut() {
-                        for frame in st.frames.iter_mut() {
-                            if let Some(filename) = frame.filename.as_mut() {
-                                if !home.is_empty() {
-                                    let s: String = filename.to_string();
-                                    *filename = s.replace(&home, "~").into();
-                                }
-                            }
-                        }
-                    }
-                }
-                Some(event)
-            })),
+            max_breadcrumbs: 0,
+            before_breadcrumb: Some(std::sync::Arc::new(|_| None)),
+            before_send: Some(std::sync::Arc::new(scrub_sentry_event)),
             ..Default::default()
         },
     ))

@@ -29,6 +29,14 @@ pub mod types;
 /// ~6,000 of the 7,500/day quota for live polling.
 const SCHEDULE_DAYS_AHEAD: i64 = 7;
 
+/// Upper bound on a single api-sports.io JSON response body (16 MiB).
+/// Prevents an oversized or malformed upstream response from exhausting pod
+/// memory when buffered for JSON deserialization.
+pub const MAX_RESPONSE_BODY_BYTES: usize = 16 * 1024 * 1024;
+
+/// Upper bound on non-2xx error bodies logged from api-sports.io.
+const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
+
 /// Why a poll produced no data. `Throttled` is api-sports' per-minute limit
 /// answering — HTTP 200 with `errors.rateLimit` and an empty `response`, or a
 /// 429 — and is deliberately not an error: the limiter has already backed the
@@ -200,6 +208,63 @@ pub fn classify_errors(body: &serde_json::Value) -> InBandErrors {
     }
 }
 
+/// Stream an HTTP response body into a buffer up to `max_bytes`, failing as
+/// soon as either `Content-Length` or the received byte count exceeds the cap.
+async fn read_bounded_body(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+    label: &str,
+) -> Result<Vec<u8>, PollError> {
+    if let Some(len) = resp.content_length()
+        && len > max_bytes as u64
+    {
+        return Err(anyhow::anyhow!(
+            "[{}] API response exceeded {} byte cap (Content-Length: {})",
+            label,
+            max_bytes,
+            len
+        )
+        .into());
+    }
+
+    let initial_cap = resp
+        .content_length()
+        .and_then(|n| usize::try_from(n).ok())
+        .map(|n| n.min(max_bytes).min(64 * 1024))
+        .unwrap_or(0);
+    let mut buf = Vec::with_capacity(initial_cap);
+    while let Some(chunk) = resp.chunk().await? {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(anyhow::anyhow!(
+                "[{}] API response exceeded {} byte cap",
+                label,
+                max_bytes
+            )
+            .into());
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
+}
+
+/// Read at most `max_bytes` of an error response body for logging, without
+/// letting a huge upstream error page consume unbounded memory.
+async fn read_truncated_error_body(mut resp: reqwest::Response, max_bytes: usize) -> String {
+    let mut buf = Vec::new();
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        let remaining = max_bytes.saturating_sub(buf.len());
+        if remaining == 0 {
+            break;
+        }
+        let take = chunk.len().min(remaining);
+        buf.extend_from_slice(&chunk[..take]);
+        if take < chunk.len() {
+            break;
+        }
+    }
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
 /// One api-sports request, gated by the per-minute bucket.
 ///
 /// Waits for a token, sends, feeds the rate headers back, and unwraps the
@@ -214,6 +279,17 @@ pub async fn fetch_response(
     url: &str,
     rate_limiter: &RateLimiter,
 ) -> Result<Vec<serde_json::Value>, PollError> {
+    fetch_response_with_limit(client, host, label, url, rate_limiter, MAX_RESPONSE_BODY_BYTES).await
+}
+
+async fn fetch_response_with_limit(
+    client: &Client,
+    host: &str,
+    label: &str,
+    url: &str,
+    rate_limiter: &RateLimiter,
+    max_body_bytes: usize,
+) -> Result<Vec<serde_json::Value>, PollError> {
     rate_limiter.acquire_minute().await;
     let resp = client.get(url).send().await?;
     adopt_rate_headers(resp.headers(), host, rate_limiter);
@@ -223,11 +299,13 @@ pub async fn fetch_response(
         return Err(PollError::Throttled(rate_limiter.note_throttled(host)));
     }
     if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
+        let body = read_truncated_error_body(resp, MAX_ERROR_BODY_BYTES).await;
         return Err(anyhow::anyhow!("[{}] API returned {}: {}", label, status, body).into());
     }
 
-    let body: serde_json::Value = resp.json().await?;
+    let raw = read_bounded_body(resp, max_body_bytes, label).await?;
+    let body: serde_json::Value = serde_json::from_slice(&raw)
+        .with_context(|| format!("[{}] invalid JSON response", label))?;
     match classify_errors(&body) {
         InBandErrors::None => {}
         InBandErrors::RateLimit => {
@@ -247,6 +325,18 @@ pub async fn fetch_response(
         .unwrap_or_default())
 }
 
+/// Decide whether a `poll_live` cycle succeeded for readiness purposes.
+///
+/// A cycle counts as healthy only when at least one poll actually succeeded OR
+/// zero in-season leagues needed polling (e.g., every tracked league is
+/// off-season). When in-season leagues needed polling and 100% of them failed,
+/// were throttled (`429` / `errors.rateLimit`), or were skipped for exhausted
+/// daily quota, `polls_ok` is 0 and `last_poll` must NOT advance so
+/// `/health/ready` degrades once stale (SCROLLR-502).
+pub fn live_cycle_succeeded(polls_ok: u32, in_season_attempted: u32) -> bool {
+    polls_ok > 0 || in_season_attempted == 0
+}
+
 // =============================================================================
 
 /// Poll today's games for live score updates. Called on the fast interval.
@@ -259,6 +349,17 @@ pub async fn poll_live(
     leagues: &[TrackedLeague],
     health_state: &Arc<Mutex<SportsHealth>>,
     rate_limiter: &Arc<RateLimiter>,
+) {
+    poll_live_with_base(pool, client, leagues, health_state, rate_limiter, None).await;
+}
+
+async fn poll_live_with_base(
+    pool: &Arc<PgPool>,
+    client: &Client,
+    leagues: &[TrackedLeague],
+    health_state: &Arc<Mutex<SportsHealth>>,
+    rate_limiter: &Arc<RateLimiter>,
+    base_url_override: Option<&str>,
 ) {
     let now = Utc::now();
     let today = now.format("%Y-%m-%d").to_string();
@@ -279,8 +380,11 @@ pub async fn poll_live(
     let mut total_upserted = 0u32;
     let mut total_failed = 0u32;
     let mut leagues_with_live = 0u32;
+    let mut in_season_attempted = 0u32;
     let mut polls_ok = 0u32;
     let mut polls_failed = 0u32;
+    let mut polls_throttled = 0u32;
+    let mut polls_skipped = 0u32;
 
     let current_month = now.month() as i32;
 
@@ -301,14 +405,29 @@ pub async fn poll_live(
             dates.push((&yesterday, "Yesterday poll"));
         }
         for (date, what) in dates {
+            in_season_attempted += 1;
             if !rate_limiter.try_consume(&league.name) {
+                polls_skipped += 1;
                 warn!("[{}] Skipping {} — per-league budget exhausted (reserved={}, shared={})",
                     league.name, what.to_lowercase(),
                     rate_limiter.reserved(&league.name),
                     rate_limiter.shared_remaining(&league.sport_api));
                 break;
             }
-            match poll_league(client, league, date, rate_limiter).await {
+            let poll_res = match base_url_override {
+                Some(base) => {
+                    let url = format!(
+                        "{}{}?league={}&date={}",
+                        base.trim_end_matches('/'),
+                        games_endpoint(league),
+                        league.league_id,
+                        date
+                    );
+                    fetch_games(client, league, &url, rate_limiter).await
+                }
+                None => poll_league(client, league, date, rate_limiter).await,
+            };
+            match poll_res {
                 Ok(games) => {
                     let (upserted, failed, has_live) = upsert_games(pool, league, games).await;
                     if has_live {
@@ -322,6 +441,7 @@ pub async fn poll_live(
                 Err(PollError::Throttled(backoff)) => {
                     // Not a poll: no success, no error, no row touched. The
                     // host is backing off; the next cycle simply tries again.
+                    polls_throttled += 1;
                     warn!("[{}] {} throttled — per-minute limit; backing off {}s", league.name, what, backoff.as_secs());
                     health_state.lock().await.record_throttle();
                 }
@@ -336,10 +456,16 @@ pub async fn poll_live(
     }
 
     let mut health = health_state.lock().await;
-    // A cycle where every poll failed (bad key, spent quota) is not a success:
-    // leave last_poll alone so /health/ready goes stale by its usual rule.
-    if polls_ok > 0 || polls_failed == 0 {
+    // A cycle where in-season leagues needed polling and zero succeeded (all
+    // failed, throttled, or budget-exhausted) is not a success: leave last_poll
+    // alone so /health/ready goes stale by its usual rule (SCROLLR-502).
+    if live_cycle_succeeded(polls_ok, in_season_attempted) {
         health.record_success(leagues.len() as u32, leagues_with_live);
+    } else {
+        warn!(
+            "Live poll cycle had 0 successes across {} in-season attempts ({} failed, {} throttled, {} budget-skipped); leaving last_poll unchanged",
+            in_season_attempted, polls_failed, polls_throttled, polls_skipped
+        );
     }
     health.set_rate_limits(rate_limiter.all_remaining());
 
@@ -2700,5 +2826,152 @@ mod keyless_tests {
         // compose sets ENVIRONMENT=development explicitly; anything that has
         // not said so is treated as a real deployment.
         assert!(!tolerate_missing_key(None));
+    }
+}
+
+#[cfg(test)]
+mod readiness_and_cap_tests {
+    use super::*;
+    use axum::{Router, http::StatusCode, routing::get};
+    use sqlx::postgres::PgPoolOptions;
+
+    fn dead_pool() -> Arc<PgPool> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let url = format!("postgres://postgres@127.0.0.1:{}/unused", addr.port());
+        Arc::new(
+            PgPoolOptions::new()
+                .acquire_timeout(std::time::Duration::from_millis(200))
+                .connect_lazy(&url)
+                .unwrap(),
+        )
+    }
+
+    fn make_league(name: &str, sport_api: &str, offseason_months: Option<Vec<i32>>) -> TrackedLeague {
+        TrackedLeague {
+            name: name.to_string(),
+            sport_api: sport_api.to_string(),
+            api_host: format!("v1.{sport_api}.api-sports.io"),
+            league_id: 1,
+            category: "Test".to_string(),
+            country: None,
+            logo_url: None,
+            season: Some("2026".to_string()),
+            season_format: Some("calendar".to_string()),
+            offseason_months,
+        }
+    }
+
+    #[test]
+    fn live_cycle_succeeded_requires_success_when_in_season_attempted() {
+        assert!(!live_cycle_succeeded(0, 1));
+        assert!(!live_cycle_succeeded(0, 12));
+        assert!(live_cycle_succeeded(1, 12));
+        assert!(live_cycle_succeeded(12, 12));
+        assert!(live_cycle_succeeded(0, 0));
+    }
+
+    #[tokio::test]
+    async fn poll_live_100_percent_throttled_does_not_mark_healthy() {
+        let app = Router::new().route(
+            "/games",
+            get(|| async { (StatusCode::TOO_MANY_REQUESTS, "rate limited") }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let leagues = vec![make_league("MLB", "baseball", None)];
+        let rl = Arc::new(RateLimiter::new_per_league(&leagues, 100));
+        let health = Arc::new(Mutex::new(SportsHealth::new()));
+        let client = reqwest::Client::new();
+        let pool = dead_pool();
+
+        poll_live_with_base(&pool, &client, &leagues, &health, &rl, Some(&base)).await;
+
+        let snap = health.lock().await.get_health();
+        assert!(snap.last_poll.is_none(), "throttled cycle must not advance last_poll");
+        assert_ne!(snap.status, "healthy");
+        assert_eq!(snap.throttled_polls, 1);
+    }
+
+    #[tokio::test]
+    async fn poll_live_100_percent_budget_exhausted_does_not_mark_healthy() {
+        let leagues = vec![make_league("MLB", "baseball", None)];
+        let rl = Arc::new(RateLimiter::new_per_league(&leagues, 0));
+        let health = Arc::new(Mutex::new(SportsHealth::new()));
+        let client = reqwest::Client::new();
+        let pool = dead_pool();
+
+        poll_live_with_base(&pool, &client, &leagues, &health, &rl, None).await;
+
+        let snap = health.lock().await.get_health();
+        assert!(snap.last_poll.is_none(), "budget-exhausted cycle must not advance last_poll");
+        assert_ne!(snap.status, "healthy");
+    }
+
+    #[tokio::test]
+    async fn poll_live_offseason_only_still_marks_healthy() {
+        let current_month = Utc::now().month() as i32;
+        let leagues = vec![make_league("NFL", "american-football", Some(vec![current_month]))];
+        let rl = Arc::new(RateLimiter::new_per_league(&leagues, 100));
+        let health = Arc::new(Mutex::new(SportsHealth::new()));
+        let client = reqwest::Client::new();
+        let pool = dead_pool();
+
+        poll_live_with_base(&pool, &client, &leagues, &health, &rl, None).await;
+
+        let snap = health.lock().await.get_health();
+        assert!(snap.last_poll.is_some(), "off-season-only cycle must advance last_poll");
+        assert_eq!(snap.status, "healthy");
+    }
+
+    #[tokio::test]
+    async fn fetch_response_rejects_oversized_json_body() {
+        // Test both Content-Length rejection and chunked streaming rejection.
+        let oversized = format!(r#"{{"errors":[],"response":["{}"]}}"#, "x".repeat(2048));
+        let oversized_chunked = oversized.clone();
+        let app = Router::new()
+            .route("/fixed", get(move || {
+                let body = oversized.clone();
+                async move { (StatusCode::OK, body) }
+            }))
+            .route("/chunked", get(move || {
+                let body = oversized_chunked.clone();
+                async move {
+                    let chunks: Vec<Result<String, std::io::Error>> = body
+                        .as_bytes()
+                        .chunks(256)
+                        .map(|c| Ok(String::from_utf8_lossy(c).into_owned()))
+                        .collect();
+                    axum::body::Body::from_stream(futures_util::stream::iter(chunks))
+                }
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let rl = RateLimiter::new(&["baseball".to_string()], 100);
+        let client = reqwest::Client::new();
+
+        for path in ["/fixed", "/chunked"] {
+            let err = fetch_response_with_limit(
+                &client,
+                "baseball",
+                "MLB",
+                &format!("{base}{path}"),
+                &rl,
+                1024,
+            )
+            .await
+            .expect_err("oversized body must be rejected");
+            match err {
+                PollError::Other(e) => {
+                    assert!(e.to_string().contains("byte cap"), "unexpected error for {path}: {e}");
+                }
+                other => panic!("expected PollError::Other for {path}, got {other:?}"),
+            }
+        }
     }
 }
