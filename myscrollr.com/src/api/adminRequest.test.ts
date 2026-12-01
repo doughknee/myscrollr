@@ -6,15 +6,18 @@ import {
   boundedAdminRequest,
 } from './adminRequest'
 import { adminApi, subscribeToSupportEvents } from './admin'
+import type { TokenGetter } from '@/hooks/useGetToken'
 
 afterEach(() => {
   vi.useRealTimers()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
 describe('staff request recovery', () => {
   it('backs off repeated stream failures and cancels a pending reconnect', async () => {
     vi.useFakeTimers()
+    vi.spyOn(Math, 'random').mockReturnValue(0.5)
     const fetchMock = vi.fn().mockRejectedValue(new TypeError('Offline'))
     vi.stubGlobal('fetch', fetchMock)
     const stop = subscribeToSupportEvents(() => Promise.resolve(null), vi.fn())
@@ -69,6 +72,7 @@ describe('staff request recovery', () => {
 
   it('resets backoff after a stable stream while still delivering events', async () => {
     vi.useFakeTimers()
+    vi.spyOn(Math, 'random').mockReturnValue(0.5)
     let stream!: ReadableStreamDefaultController<Uint8Array>
     const response = new Response(
       new ReadableStream<Uint8Array>({
@@ -233,5 +237,84 @@ describe('staff request recovery', () => {
         { method: 'DELETE' },
       ),
     ).resolves.toBeUndefined()
+  })
+
+  it('retries once on 401 when a fresh token is returned without firing session expired', async () => {
+    const listener = vi.fn()
+    window.addEventListener(ADMIN_SESSION_EXPIRED, listener)
+    const invalidate = vi.fn()
+    const getToken: TokenGetter = Object.assign(
+      vi.fn(() => Promise.resolve('stale-admin')),
+      {
+        invalidate,
+        forceRefresh: vi.fn(() => Promise.resolve('fresh-admin')),
+      },
+    )
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: 'Expired' }), { status: 401 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ email: 'staff@myscrollr.com' }), {
+          status: 200,
+        }),
+      )
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const res = await boundedAdminRequest<{ email: string }>(
+        getToken,
+        '/admin/me',
+        'Failed',
+        'Timed out',
+      )
+      expect(res).toEqual({ email: 'staff@myscrollr.com' })
+      expect(invalidate).toHaveBeenCalledTimes(1)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(listener).not.toHaveBeenCalled()
+    } finally {
+      window.removeEventListener(ADMIN_SESSION_EXPIRED, listener)
+    }
+  })
+
+  it('parses CRLF-delimited SSE frames and reconnects after 60s of idle silence', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(Math, 'random').mockReturnValue(0.5)
+    let stream!: ReadableStreamDefaultController<Uint8Array>
+    const response = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          stream = controller
+        },
+      }),
+    )
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(response)
+      .mockRejectedValue(new TypeError('Offline'))
+    vi.stubGlobal('fetch', fetchMock)
+    const event = vi.fn()
+    const status = vi.fn()
+    const stop = subscribeToSupportEvents(
+      () => Promise.resolve(null),
+      event,
+      status,
+    )
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      stream.enqueue(
+        new TextEncoder().encode('data: {"ticket_number":"crlf-case"}\r\n\r\n'),
+      )
+      await vi.advanceTimersByTimeAsync(0)
+      expect(event).toHaveBeenCalledWith({ ticket_number: 'crlf-case' })
+
+      // 60s of silence triggers the idle watchdog and reconnects after 3s backoff
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(status).toHaveBeenLastCalledWith(false)
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    } finally {
+      stop()
+    }
   })
 })

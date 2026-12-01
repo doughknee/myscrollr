@@ -12,6 +12,7 @@ import { FALLBACK_LIMITS } from '@/lib/fallbackTierLimits'
 import { useScrollrAuth } from '@/hooks/useScrollrAuth'
 import { useGetToken } from '@/hooks/useGetToken'
 import { billingApi, tierLimitsApi } from '@/api/client'
+import { Modal } from '@/components/Modal'
 import {
   DeparturesRow,
   PageHeader,
@@ -137,7 +138,7 @@ function UplinkPrerender() {
         actions={
           <Link
             to="/download"
-            className="inline-flex rounded-[4px] bg-primary px-7 py-4 font-bold text-[#101018]"
+            className="inline-flex rounded-[4px] bg-primary px-7 py-4 font-bold text-primary-content"
           >
             Download Scrollr →
           </Link>
@@ -653,9 +654,9 @@ function UplinkPage() {
       {checkoutPlan && (
         <Suspense
           fallback={
-            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm">
+            <Modal ariaLabel="Loading checkout" onClose={handleCloseCheckout}>
               <Loader2 size={24} className="animate-spin text-primary" />
-            </div>
+            </Modal>
           }
         >
           <CheckoutModal
@@ -672,13 +673,20 @@ function UplinkPage() {
       )}
       {/* ── Plan Change Confirmation Modal ─────────────────── */}
       {pendingChange && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm">
+        <Modal
+          ariaLabelledBy="plan-change-modal-title"
+          onClose={() => setPendingChange(null)}
+          panelClassName="relative mx-4 w-full max-w-sm outline-none"
+        >
           <motion.div
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
-            className="relative mx-4 w-full max-w-sm rounded-[8px] border border-hairline bg-panel p-6"
+            className="rounded-[8px] border border-hairline bg-panel p-6"
           >
-            <h3 className="mb-4 text-sm font-semibold text-base-content/80">
+            <h3
+              id="plan-change-modal-title"
+              className="mb-4 text-sm font-semibold text-base-content/80"
+            >
               {pendingChange.isTrialChange
                 ? 'Switch to'
                 : pendingChange.isDowngrade
@@ -778,21 +786,28 @@ function UplinkPage() {
               </button>
             </div>
           </motion.div>
-        </div>
+        </Modal>
       )}
       {/* ── Trial Cancel Retention Modal ──────────────────────── */}
       {showTrialCancelModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm">
+        <Modal
+          ariaLabelledBy="trial-cancel-modal-title"
+          onClose={() => setShowTrialCancelModal(false)}
+          panelClassName="relative mx-4 w-full max-w-sm outline-none"
+        >
           <motion.div
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
-            className="relative mx-4 w-full max-w-sm space-y-4 rounded-[8px] border border-hairline bg-panel p-6"
+            className="space-y-4 rounded-[8px] border border-hairline bg-panel p-6"
           >
             <div className="flex items-center gap-3">
               <div className="flex h-10 w-10 items-center justify-center rounded-full bg-error/10">
                 <ShieldAlert size={20} className="text-error" />
               </div>
-              <h3 className="text-sm font-semibold text-base-content/80">
+              <h3
+                id="trial-cancel-modal-title"
+                className="text-sm font-semibold text-base-content/80"
+              >
                 Cancel your free trial?
               </h3>
             </div>
@@ -842,7 +857,7 @@ function UplinkPage() {
               </button>
             </div>
           </motion.div>
-        </div>
+        </Modal>
       )}
       {/* ── Checkout Success Banner ─────────────────────────── */}
       {checkoutSuccess &&
@@ -1006,7 +1021,7 @@ function UplinkPage() {
 
                   <div className="relative grid items-center gap-10 rounded-[8px] border border-[#fbbf24]/40 bg-[#fbbf24]/[0.03] px-7 py-10 sm:px-10 md:grid-cols-[1.2fr_1fr] md:gap-12">
                     <div
-                      className="absolute -right-px -top-px bg-[#fbbf24] px-3 py-[5px] font-mono text-[10px] font-semibold tracking-[0.12em] text-[#101018]"
+                      className="absolute -right-px -top-px bg-warning px-3 py-[5px] font-mono text-[10px] font-semibold tracking-[0.12em] text-primary-content"
                       style={{ borderRadius: '0 8px 0 6px' }}
                     >
                       LIMITED · FOUNDING MEMBERS
@@ -1046,7 +1061,7 @@ function UplinkPage() {
                       </div>
                       <Link
                         to="/uplink/lifetime"
-                        className="inline-block rounded-[4px] bg-[#fbbf24] px-[30px] py-3.5 text-[15px] font-bold text-[#101018] transition-colors hover:bg-[#fde68a]"
+                        className="inline-block rounded-[4px] bg-warning px-[30px] py-3.5 text-[15px] font-bold text-primary-content transition-[filter] hover:brightness-110"
                       >
                         Purchase lifetime access
                       </Link>
@@ -1097,7 +1112,7 @@ function UplinkPage() {
                     >
                       {p.popular && (
                         <div
-                          className="absolute -right-px -top-px bg-primary px-3 py-[5px] font-mono text-[10px] font-semibold tracking-[0.12em] text-[#101018]"
+                          className="absolute -right-px -top-px bg-primary px-3 py-[5px] font-mono text-[10px] font-semibold tracking-[0.12em] text-primary-content"
                           style={{ borderRadius: '0 8px 0 6px' }}
                         >
                           MOST POPULAR
@@ -1250,7 +1265,7 @@ function UplinkPage() {
                           }
                           className={`mt-auto block rounded-[4px] py-[13px] text-center text-[15px] font-bold transition-colors ${
                             p.popular
-                              ? 'bg-primary text-[#101018] hover:bg-[#6ee7b7]'
+                              ? 'bg-primary text-primary-content hover:brightness-110'
                               : 'border border-base-content/25 hover:border-primary'
                           } ${disabled ? 'cursor-default opacity-50' : 'cursor-pointer'}`}
                         >

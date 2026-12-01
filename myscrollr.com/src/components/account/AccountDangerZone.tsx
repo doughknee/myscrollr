@@ -120,7 +120,7 @@ export default function AccountDangerZone({
                   Export your data
                 </h3>
                 <p className="text-xs text-base-content/50 leading-relaxed">
-                  Download a JSON archive of your preferences, channels, and
+                  Download a JSON archive of your preferences, widgets, and
                   subscription summary. OAuth tokens are omitted for security.
                 </p>
                 {exportError && (
@@ -154,7 +154,7 @@ export default function AccountDangerZone({
                   Delete your account
                 </h3>
                 <p className="text-xs text-base-content/60 leading-relaxed">
-                  Permanently removes your account, preferences, and channels.
+                  Permanently removes your account, preferences, and widgets.
                   Active subscriptions must be canceled first. If you have a
                   lifetime membership, we keep an anonymized purchase record for
                   accounting.

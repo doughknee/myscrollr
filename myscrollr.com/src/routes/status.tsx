@@ -133,45 +133,62 @@ function StatusPage() {
   const [fetchError, setFetchError] = useState(false)
   const [checking, setChecking] = useState(false)
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const inFlightRef = useRef(false)
 
   const fetchHealth = useCallback(async () => {
+    if (inFlightRef.current) return
+    inFlightRef.current = true
     setChecking(true)
-    const [healthRes, viewerRes] = await Promise.allSettled([
-      fetch(`${API_BASE}/health`),
-      fetch(`${API_BASE}/events/count`),
-    ])
+    try {
+      const [healthRes, viewerRes] = await Promise.allSettled([
+        fetch(`${API_BASE}/health`, { signal: AbortSignal.timeout(10_000) }),
+        fetch(`${API_BASE}/events/count`, {
+          signal: AbortSignal.timeout(10_000),
+        }),
+      ])
 
-    // Core answers 503 with the full report when anything is degraded, so
-    // read the body whatever the status. Only "nothing answered" or "not a
-    // report" is unreachable.
-    let report: HealthData | null = null
-    if (healthRes.status === 'fulfilled') {
-      report = parseHealth(await healthRes.value.json().catch(() => null))
-    }
-    if (report) {
-      setHealth(report)
-      setFetchError(false)
-    } else {
-      setHealth(null)
-      setFetchError(true)
-    }
+      // Core answers 503 with the full report when anything is degraded, so
+      // read the body whatever the status. Only "nothing answered" or "not a
+      // report" is unreachable.
+      let report: HealthData | null = null
+      if (healthRes.status === 'fulfilled') {
+        report = parseHealth(await healthRes.value.json().catch(() => null))
+      }
+      if (report) {
+        setHealth(report)
+        setFetchError(false)
+      } else {
+        setHealth(null)
+        setFetchError(true)
+      }
 
-    if (viewerRes.status === 'fulfilled' && viewerRes.value.ok) {
-      const data: ViewerData | null = await viewerRes.value
-        .json()
-        .catch(() => null)
-      if (typeof data?.count === 'number') setViewers(data.count)
-    }
+      if (viewerRes.status === 'fulfilled' && viewerRes.value.ok) {
+        const data: ViewerData | null = await viewerRes.value
+          .json()
+          .catch(() => null)
+        if (typeof data?.count === 'number') setViewers(data.count)
+      }
 
-    setLastChecked(new Date())
-    setChecking(false)
+      setLastChecked(new Date())
+    } finally {
+      inFlightRef.current = false
+      setChecking(false)
+    }
   }, [])
 
   useEffect(() => {
-    fetchHealth()
-    intervalRef.current = setInterval(fetchHealth, POLL_INTERVAL)
+    void fetchHealth()
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void fetchHealth()
+    }
+    intervalRef.current = setInterval(() => {
+      if (document.hidden) return
+      void fetchHealth()
+    }, POLL_INTERVAL)
+    document.addEventListener('visibilitychange', onVisible)
     return () => {
       if (intervalRef.current) clearInterval(intervalRef.current)
+      document.removeEventListener('visibilitychange', onVisible)
     }
   }, [fetchHealth])
 
@@ -462,10 +479,10 @@ function LedgerRow({
       <span className="hidden font-mono text-[11px] tracking-[0.1em] text-base-content/40 sm:block">
         {code}
       </span>
-      <span className="flex items-baseline gap-2 text-[15px] font-bold tracking-[0.01em] text-base-content">
-        {name}
+      <span className="flex min-w-0 items-baseline gap-2 text-[15px] font-bold tracking-[0.01em] text-base-content">
+        <span className="min-w-0 break-words">{name}</span>
         {port != null && (
-          <span className="font-mono text-[10px] font-normal text-base-content/35">
+          <span className="shrink-0 font-mono text-[10px] font-normal text-base-content/35">
             :{port}
           </span>
         )}

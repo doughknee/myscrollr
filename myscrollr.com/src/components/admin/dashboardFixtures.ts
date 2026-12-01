@@ -36,11 +36,6 @@ export const notComparable: Comparison = {
   note: 'The previous 7d starts before measurement began on 11 Sep 2026, so there is nothing complete to compare with.',
 }
 
-export const lifetimeComparison: Comparison = {
-  comparable: false,
-  note: 'Lifetime has no previous period.',
-}
-
 export function metric(
   value: number,
   comparison: Comparison = comparable,

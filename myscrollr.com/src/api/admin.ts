@@ -17,14 +17,16 @@ import {
   AdminApiError,
   boundedAdminRequest,
 } from './adminRequest'
+import type { TokenGetter } from '@/hooks/useGetToken'
 import type { GitHubHealth } from '@/types/api.generated'
 import { API_BASE } from '@/api/client'
+import { refreshTokenAfter401 } from '@/hooks/useGetToken'
 
 export { AdminApiError } from './adminRequest'
 
 async function adminFetch<T>(
   path: string,
-  getToken: () => Promise<string | null>,
+  getToken: TokenGetter,
   options: RequestInit = {},
 ): Promise<T> {
   const isRead = !options.method || options.method === 'GET'
@@ -613,7 +615,7 @@ export interface AdminSettings {
   settings: Record<string, Setting | undefined>
 }
 
-type Token = () => Promise<string | null>
+type Token = TokenGetter
 
 export const adminApi = {
   /** The gate. Resolves with the acting admin's email, or throws 403. */
@@ -802,9 +804,17 @@ function draftAction<T>(
   })
 }
 
-/** SSE frames are separated by a blank line; fields by a single one. */
-const FRAME_SEPARATOR = '\n\n'
-const LINE_SEPARATOR = '\n'
+/** SSE frames are separated by a blank line (LF or CRLF); fields by a single line. */
+const FRAME_SEPARATOR = /\r?\n\r?\n/
+const LINE_SEPARATOR = /\r?\n/
+/** Drop and reconnect if no bytes (including heartbeats) arrive within 60 s. */
+const STREAM_IDLE_TIMEOUT_MS = 60_000
+/** Cap buffered incomplete frame data to 1 MiB to prevent unbounded growth. */
+const MAX_SSE_BUFFER_CHARS = 1024 * 1024
+
+function jitteredBackoff(baseMs: number): number {
+  return Math.round(baseMs * (0.8 + Math.random() * 0.4))
+}
 
 function streamRetryAfter(value: string | null): number {
   if (!value) return 0
@@ -839,11 +849,12 @@ function waitForStreamRetry(ms: number, signal: AbortSignal): Promise<void> {
  * body is the same `data: {json}` frames either way, and the parsing below is
  * the whole cost of not doing that.
  *
- * Transient failures back off from 3 to 30 seconds; a server Retry-After can
- * extend that wait. A connection lasting 30 seconds resets the backoff.
+ * Transient failures back off from 3 to 30 seconds (with +/-20% jitter); a
+ * server Retry-After can extend that wait. A connection lasting 30 seconds
+ * resets the backoff.
  */
 export function subscribeToSupportEvents(
-  getToken: Token,
+  getToken: TokenGetter,
   onEvent: (event: SupportEvent) => void,
   onStatus?: (connected: boolean) => void,
 ): () => void {
@@ -861,14 +872,28 @@ export function subscribeToSupportEvents(
     while (!stopped()) {
       let retryAfter = 0
       let connectedAt: number | null = null
+      const attemptController = new AbortController()
+      const forwardAbort = () => attemptController.abort()
+      controller.signal.addEventListener('abort', forwardAbort, { once: true })
       try {
+        const openStream = (token: string | null) =>
+          fetch(`${API_BASE}/admin/support/stream`, {
+            headers: token ? { Authorization: `Bearer ${token}` } : {},
+            credentials: 'include',
+            signal: attemptController.signal,
+          })
+
         const token = await getToken()
         if (stopped()) return
-        const response = await fetch(`${API_BASE}/admin/support/stream`, {
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
-          credentials: 'include',
-          signal: controller.signal,
-        })
+        let response = await openStream(token)
+        if (response.status === 401) {
+          const freshToken = await refreshTokenAfter401(getToken, token)
+          if (stopped()) return
+          if (freshToken) {
+            await response.body?.cancel().catch(() => {})
+            response = await openStream(freshToken)
+          }
+        }
         if (response.status === 401 || response.status === 403) {
           if (response.status === 401 && typeof window !== 'undefined') {
             window.dispatchEvent(new Event(ADMIN_SESSION_EXPIRED))
@@ -888,10 +913,50 @@ export function subscribeToSupportEvents(
         const reader = response.body.getReader()
         const decoder = new TextDecoder()
         let buffer = ''
+        const readWithIdleTimeout = () =>
+          new Promise<ReadableStreamReadResult<Uint8Array>>(
+            (resolve, reject) => {
+              if (attemptController.signal.aborted) {
+                reject(new DOMException('Aborted', 'AbortError'))
+                return
+              }
+              const onAbort = () => {
+                clearTimeout(idleTimer)
+                void reader.cancel().catch(() => {})
+                reject(new DOMException('Aborted', 'AbortError'))
+              }
+              const idleTimer = setTimeout(() => {
+                attemptController.signal.removeEventListener('abort', onAbort)
+                attemptController.abort()
+                void reader.cancel().catch(() => {})
+                reject(new Error('stream idle timeout'))
+              }, STREAM_IDLE_TIMEOUT_MS)
+              attemptController.signal.addEventListener('abort', onAbort, {
+                once: true,
+              })
+              reader.read().then(
+                (result) => {
+                  clearTimeout(idleTimer)
+                  attemptController.signal.removeEventListener('abort', onAbort)
+                  resolve(result)
+                },
+                (err) => {
+                  clearTimeout(idleTimer)
+                  attemptController.signal.removeEventListener('abort', onAbort)
+                  reject(err)
+                },
+              )
+            },
+          )
+
         for (;;) {
-          const { done, value } = await reader.read()
+          const { done, value } = await readWithIdleTimeout()
           if (done) break
           buffer += decoder.decode(value, { stream: true })
+          if (buffer.length > MAX_SSE_BUFFER_CHARS) {
+            await reader.cancel().catch(() => {})
+            throw new Error('stream buffer exceeded')
+          }
           const frames = buffer.split(FRAME_SEPARATOR)
           // The trailing piece is a frame still arriving, not a frame.
           buffer = frames.pop() ?? ''
@@ -911,13 +976,16 @@ export function subscribeToSupportEvents(
         }
       } catch {
         if (stopped()) return
+      } finally {
+        controller.signal.removeEventListener('abort', forwardAbort)
+        attemptController.abort()
       }
       onStatus?.(false)
       if (stopped()) return
       if (connectedAt !== null && Date.now() - connectedAt >= 30_000) {
         backoff = 3000
       }
-      const delay = Math.max(backoff, retryAfter)
+      const delay = Math.max(jitteredBackoff(backoff), retryAfter)
       backoff = Math.min(backoff * 2, 30_000)
       await waitForStreamRetry(delay, controller.signal)
     }

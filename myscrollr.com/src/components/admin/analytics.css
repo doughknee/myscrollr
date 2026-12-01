@@ -649,8 +649,8 @@ html:has(.analytics-drawer[open]) {
 .dark .analytics-report {
   --analytics-ink: #bce9da;
   --analytics-series: #7bd4b6;
-  --analytics-surface: #15191f;
-  --analytics-line: #282e36;
+  --analytics-surface: var(--staff-surface);
+  --analytics-line: var(--staff-line);
 }
 .analytics-sections > [hidden] {
   display: none;

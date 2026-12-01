@@ -58,16 +58,15 @@ const reveal = {
 // defensively anyway, and tables get an overflow-x wrapper so wide
 // notes scroll inside the row instead of breaking the page on mobile.
 function renderNotes(markdown: string): string {
+  // DOMPurify needs a browser DOM; never emit unsanitized HTML during SSR.
+  if (
+    typeof window === 'undefined' ||
+    typeof DOMPurify.sanitize !== 'function'
+  ) {
+    return ''
+  }
   const raw = marked.parse(markdown, { gfm: true, breaks: false, async: false })
-  // Real sanitizer (ship-review follow-up): the regex only stripped
-  // <script> blocks, leaving event-handler attributes and javascript:
-  // URLs. DOMPurify needs a DOM; rendering only happens client-side
-  // (lazy, on row expand), but the module loads during prerender too —
-  // hence the fallback.
-  const html =
-    typeof window !== 'undefined' && typeof DOMPurify.sanitize === 'function'
-      ? DOMPurify.sanitize(raw, { USE_PROFILES: { html: true } })
-      : raw.replace(/<script[\s\S]*?<\/script>/gi, '')
+  const html = DOMPurify.sanitize(raw, { USE_PROFILES: { html: true } })
   return html
     .replace(/<table>/g, '<div class="table-wrap"><table>')
     .replace(/<\/table>/g, '</table></div>')

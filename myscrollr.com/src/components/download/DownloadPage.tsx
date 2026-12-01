@@ -91,7 +91,7 @@ const PLATFORM_GUIDES: Record<
 }
 
 const CTA_BUTTON_CLASS =
-  'inline-flex cursor-pointer items-center gap-3 rounded-[4px] bg-primary px-[34px] py-[17px] text-[17px] font-bold text-[#101018] shadow-[0_0_60px_color-mix(in_srgb,var(--color-primary)_18%,transparent)] transition-colors hover:bg-[#6ee7b7]'
+  'inline-flex cursor-pointer items-center gap-3 rounded-[4px] bg-primary px-[34px] py-[17px] text-[17px] font-bold text-primary-content shadow-[0_0_60px_color-mix(in_srgb,var(--color-primary)_18%,transparent)] transition-[filter] hover:brightness-110'
 
 // ── OS detection ───────────────────────────────────────────────
 

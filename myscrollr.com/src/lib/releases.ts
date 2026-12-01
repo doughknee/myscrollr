@@ -40,7 +40,7 @@ export interface ReleaseEntry {
   prerelease: boolean
 }
 
-/** Canonical API constant — GitHub follows the rename redirect. */
+/** Canonical GitHub Releases API endpoint for Scrollr. */
 export const RELEASES_API_URL =
   'https://api.github.com/repos/doughknee/myscrollr/releases?per_page=50'
 
@@ -64,7 +64,7 @@ export function parseHeadline(name: string, body: string): string {
     const after = name.slice(emDash + 1).trim()
     if (after) return after
   }
-  const heading = /^##\s+(.+?)\s*$/m.exec(body)
+  const heading = /^##(?!#)[ \t]*(.+?)[ \t]*$/m.exec(body)
   return heading ? heading[1].trim() : ''
 }
 
@@ -110,16 +110,23 @@ export function sortReleases(
 export function mapGitHubRelease(raw: unknown): ReleaseEntry | null {
   if (typeof raw !== 'object' || raw === null) return null
   const r = raw as Record<string, unknown>
+  if (r.draft === true) return null
   const tag = typeof r.tag_name === 'string' ? r.tag_name : ''
   if (!tag.startsWith(DESKTOP_TAG_PREFIX)) return null
   const name = typeof r.name === 'string' && r.name !== '' ? r.name : tag
   const body = typeof r.body === 'string' ? r.body : ''
+  const date =
+    typeof r.published_at === 'string' && r.published_at !== ''
+      ? r.published_at
+      : typeof r.created_at === 'string'
+        ? r.created_at
+        : ''
   return {
     tag,
     version: tag.slice(DESKTOP_TAG_PREFIX.length),
     name,
     headline: parseHeadline(name, body),
-    date: typeof r.published_at === 'string' ? r.published_at : '',
+    date,
     body,
     url: typeof r.html_url === 'string' ? r.html_url : RELEASES_PAGE_URL,
     prerelease: r.prerelease === true,

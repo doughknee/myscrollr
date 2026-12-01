@@ -10,6 +10,7 @@ import { EASE, riseIn } from '@/lib/animations'
 import { useScrollrAuth } from '@/hooks/useScrollrAuth'
 import { useGetToken } from '@/hooks/useGetToken'
 import { billingApi } from '@/api/client'
+import { Modal } from '@/components/Modal'
 import { PageHeader, TerminalContainer } from '@/components/terminal'
 
 const CheckoutModal = lazy(() => import('@/components/billing/CheckoutModal'))
@@ -123,9 +124,12 @@ function LifetimePage() {
       {showCheckout && (
         <Suspense
           fallback={
-            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm">
+            <Modal
+              ariaLabel="Loading checkout"
+              onClose={() => setShowCheckout(false)}
+            >
               <Loader2 size={24} className="animate-spin text-primary" />
-            </div>
+            </Modal>
           }
         >
           <CheckoutModal
@@ -270,7 +274,7 @@ function LifetimePage() {
               <div className="relative overflow-hidden rounded-[8px] border border-warning/40 bg-warning/[0.03]">
                 {/* Corner tag */}
                 <div
-                  className="absolute -right-px -top-px z-10 bg-warning px-3 py-[5px] font-mono text-[10px] font-semibold tracking-[0.12em] text-[#101018]"
+                  className="absolute -right-px -top-px z-10 bg-warning px-3 py-[5px] font-mono text-[10px] font-semibold tracking-[0.12em] text-primary-content"
                   style={{ borderRadius: '0 8px 0 6px' }}
                 >
                   LIMITED · FOUNDING MEMBERS
@@ -355,7 +359,7 @@ function LifetimePage() {
                       <button
                         type="button"
                         onClick={handlePurchase}
-                        className="w-full cursor-pointer rounded-[4px] bg-warning py-3.5 text-[15px] font-bold text-[#101018] transition-colors hover:bg-[#fde68a]"
+                        className="w-full cursor-pointer rounded-[4px] bg-warning py-3.5 text-[15px] font-bold text-primary-content transition-[filter] hover:brightness-110"
                       >
                         Purchase lifetime access
                       </button>
@@ -364,7 +368,7 @@ function LifetimePage() {
                     <button
                       type="button"
                       onClick={handlePurchase}
-                      className="w-full cursor-pointer rounded-[4px] bg-warning py-3.5 text-[15px] font-bold text-[#101018] transition-colors hover:bg-[#fde68a]"
+                      className="w-full cursor-pointer rounded-[4px] bg-warning py-3.5 text-[15px] font-bold text-primary-content transition-[filter] hover:brightness-110"
                     >
                       {isAuthenticated
                         ? 'Purchase lifetime access'

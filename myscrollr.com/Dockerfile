@@ -96,8 +96,13 @@ FROM nginx:alpine
 COPY --from=builder /app/myscrollr.com/dist/client /usr/share/nginx/html
 COPY --from=bar /app/desktop/dist-embed /usr/share/nginx/html/bar
 
-# SPA fallback: route dynamic paths to _shell.html for client-side routing
-# Includes security headers, gzip compression, and proper caching
+# SPA fallback: route dynamic paths to _shell.html for client-side routing.
+# Includes security headers, gzip compression, and proper caching.
+# NOTE: script-src retains 'unsafe-inline' because TanStack Start emits inline
+# SSR hydration bootstrap scripts and __root.tsx inlines the pre-paint theme
+# script into static HTML served by nginx (which cannot mint per-request nonces).
+# Private SPA routes (/account, /admin/*, /callback, /invite) use private-headers.conf
+# which locks frame-ancestors to 'none'.
 RUN printf 'server {\n\
     listen 3000;\n\
     server_name www.myscrollr.com;\n\
@@ -149,12 +154,25 @@ server {\n\
 \n\
     # ── Sentry tunnel: same-origin proxy avoids browser blocking ─\n\
     location = /api/sentry-envelope {\n\
+        if ($request_method != POST) { return 405; }\n\
+        resolver 1.1.1.1 8.8.8.8 valid=300s ipv6=off;\n\
         proxy_pass https://o4511384091033600.ingest.us.sentry.io/api/4511384375132160/envelope/;\n\
         proxy_ssl_server_name on;\n\
+        proxy_ssl_name o4511384091033600.ingest.us.sentry.io;\n\
+        proxy_ssl_verify on;\n\
+        proxy_ssl_trusted_certificate /etc/ssl/cert.pem;\n\
         proxy_pass_request_headers off;\n\
         proxy_set_header Host o4511384091033600.ingest.us.sentry.io;\n\
         proxy_set_header Content-Type $content_type;\n\
         proxy_set_header Content-Length $content_length;\n\
+        proxy_hide_header Set-Cookie;\n\
+        proxy_hide_header Cache-Control;\n\
+        proxy_connect_timeout 5s;\n\
+        proxy_read_timeout 10s;\n\
+        client_max_body_size 256k;\n\
+        access_log off;\n\
+        include /etc/nginx/security-headers.conf;\n\
+        add_header Cache-Control "no-store" always;\n\
     }\n\
 \n\
     # Fixed event-only PostHog proxy. Browser credentials and IP headers\n\
@@ -231,8 +249,10 @@ server {\n\
     }\n\
 \n\
     # Only known client-rendered routes receive the SPA shell.\n\
+    # Uses private-headers.conf (frame-ancestors none) so /admin/*, /account,\n\
+    # /callback, and /invite cannot be framed cross-origin.\n\
     location ~ ^/(?:account|callback|invite)/?$|^/admin(?:/.*)?$|^/u/[^/]+/?$ {\n\
-        include /etc/nginx/security-headers.conf;\n\
+        include /etc/nginx/private-headers.conf;\n\
         add_header X-Robots-Tag "noindex, nofollow" always;\n\
         add_header Cache-Control "no-cache";\n\
         try_files /_shell.html =404;\n\
@@ -271,12 +291,20 @@ server {\n\
         add_header Access-Control-Allow-Origin "*";\n\
     }\n\
 }\n' > /etc/nginx/conf.d/default.conf && \
-printf 'add_header X-Content-Type-Options "nosniff" always;\n\
+printf 'add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;\n\
+add_header X-Content-Type-Options "nosniff" always;\n\
 add_header Referrer-Policy "strict-origin-when-cross-origin" always;\n\
 add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;\n\
-add_header Content-Security-Policy "default-src '"'"'self'"'"'; frame-ancestors '"'"'self'"'"' https://relentnet.com; script-src '"'"'self'"'"' '"'"'unsafe-inline'"'"' https://js.stripe.com; style-src '"'"'self'"'"' '"'"'unsafe-inline'"'"'; img-src '"'"'self'"'"' data: https:; font-src '"'"'self'"'"'; connect-src '"'"'self'"'"' https://api.myscrollr.com https://auth.myscrollr.com https://api.stripe.com https://api.github.com https://us.i.posthog.com; frame-src '"'"'self'"'"' https://js.stripe.com https://hooks.stripe.com; base-uri '"'"'self'"'"'; form-action '"'"'self'"'"';" always;\n\
+add_header Content-Security-Policy "default-src '"'"'self'"'"'; frame-ancestors '"'"'self'"'"' https://relentnet.com; script-src '"'"'self'"'"' '"'"'unsafe-inline'"'"' https://js.stripe.com; style-src '"'"'self'"'"' '"'"'unsafe-inline'"'"'; img-src '"'"'self'"'"' data: https:; font-src '"'"'self'"'"'; connect-src '"'"'self'"'"' https://api.myscrollr.com https://auth.myscrollr.com https://api.stripe.com https://api.github.com; frame-src '"'"'self'"'"' https://js.stripe.com https://hooks.stripe.com; base-uri '"'"'self'"'"'; form-action '"'"'self'"'"';" always;\n\
 ' > /etc/nginx/security-headers.conf && \
-printf 'add_header X-Content-Type-Options "nosniff" always;\n\
+printf 'add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;\n\
+add_header X-Content-Type-Options "nosniff" always;\n\
+add_header Referrer-Policy "strict-origin-when-cross-origin" always;\n\
+add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;\n\
+add_header Content-Security-Policy "default-src '"'"'self'"'"'; frame-ancestors '"'"'none'"'"'; script-src '"'"'self'"'"' '"'"'unsafe-inline'"'"' https://js.stripe.com; style-src '"'"'self'"'"' '"'"'unsafe-inline'"'"'; img-src '"'"'self'"'"' data: https:; font-src '"'"'self'"'"'; connect-src '"'"'self'"'"' https://api.myscrollr.com https://auth.myscrollr.com https://api.stripe.com https://api.github.com; frame-src '"'"'self'"'"' https://js.stripe.com https://hooks.stripe.com; base-uri '"'"'self'"'"'; form-action '"'"'self'"'"';" always;\n\
+' > /etc/nginx/private-headers.conf && \
+printf 'add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;\n\
+add_header X-Content-Type-Options "nosniff" always;\n\
 add_header Referrer-Policy "strict-origin-when-cross-origin" always;\n\
 add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;\n\
 add_header X-Robots-Tag "noindex" always;\n\

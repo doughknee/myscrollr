@@ -1,5 +1,8 @@
 // API client for the Scrollr API
 
+import type { TokenGetter } from '@/hooks/useGetToken'
+import { refreshTokenAfter401 } from '@/hooks/useGetToken'
+
 export const API_BASE = import.meta.env.VITE_API_URL || ''
 
 export interface AnalyticsPolicyResponse {
@@ -26,10 +29,14 @@ type RequestOptions = RequestInit
  * fetch() that turns a transport failure ("Failed to fetch") into a
  * sentence a visitor can act on. Every request below routes through it.
  */
-async function send(url: string, init: RequestInit): Promise<Response> {
-  // Same 30 s bound as the staff console's requests: a hung API ends in an
+async function send(
+  url: string,
+  init: RequestInit,
+  timeoutMs = 30_000,
+): Promise<Response> {
+  // Same 30 s default bound as the staff console's requests: a hung API ends in an
   // error the screen can offer a retry for, never in a spinner.
-  const timeout = AbortSignal.timeout(30_000)
+  const timeout = AbortSignal.timeout(timeoutMs)
   const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout
   try {
     return await fetch(url, { ...init, signal })
@@ -91,22 +98,31 @@ export const analyticsPolicyApi = {
 export async function authenticatedFetch<T>(
   path: string,
   options: RequestInit = {},
-  getToken: () => Promise<string | null>,
+  getToken: TokenGetter,
 ): Promise<T> {
+  const attempt = async (token: string | null) => {
+    const headers: HeadersInit = {
+      ...options.headers,
+    }
+    if (token) {
+      ;(headers as Record<string, string>)['Authorization'] = `Bearer ${token}`
+    }
+    return send(`${API_BASE}${path}`, {
+      ...options,
+      headers,
+      credentials: 'include',
+    })
+  }
+
   const token = await getToken()
-  const headers: HeadersInit = {
-    ...options.headers,
-  }
+  let response = await attempt(token)
 
-  if (token) {
-    ;(headers as Record<string, string>)['Authorization'] = `Bearer ${token}`
+  if (response.status === 401) {
+    const freshToken = await refreshTokenAfter401(getToken, token)
+    if (freshToken) {
+      response = await attempt(freshToken)
+    }
   }
-
-  const response = await send(`${API_BASE}${path}`, {
-    ...options,
-    headers,
-    credentials: 'include',
-  })
 
   if (!response.ok) await failFrom(response)
 
@@ -736,19 +752,39 @@ export const gdprApi = {
    * Fetch and trigger browser download of a user-data archive.
    * Resolves once the blob is saved; rejects on network / auth error.
    */
-  exportData: async (getToken: () => Promise<string | null>) => {
+  exportData: async (getToken: TokenGetter) => {
+    const fetchArchive = (token: string | null) =>
+      send(
+        `${API_BASE}/users/me/export`,
+        {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          credentials: 'include',
+        },
+        60_000,
+      )
+
     const token = await getToken()
-    const response = await fetch(`${API_BASE}/users/me/export`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-      credentials: 'include',
-    })
+    let response = await fetchArchive(token)
+    if (response.status === 401) {
+      const freshToken = await refreshTokenAfter401(getToken, token)
+      if (freshToken) {
+        response = await fetchArchive(freshToken)
+      }
+    }
     if (!response.ok) {
       const error = await response
         .json()
         .catch(() => ({ error: 'Export failed' }))
       throw new Error(error.error || 'Export failed')
     }
-    const blob = await response.blob()
+    let blob: Blob
+    try {
+      blob = await response.blob()
+    } catch {
+      throw new Error(
+        'Scrollr is taking too long to prepare your export. Try again in a minute.',
+      )
+    }
     // Infer filename from Content-Disposition; fall back to a sensible default.
     const disposition = response.headers.get('Content-Disposition') || ''
     const match = disposition.match(/filename="?([^";]+)"?/)

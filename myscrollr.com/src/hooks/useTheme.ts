@@ -34,6 +34,8 @@ function getStoredPreference(): Theme | null {
   return null
 }
 
+let themeTransitionTimer: ReturnType<typeof setTimeout> | null = null
+
 function applyTheme(theme: Theme) {
   const root = document.documentElement
 
@@ -53,7 +55,11 @@ function applyTheme(theme: Theme) {
   }
 
   // Remove transition class after animation completes
-  setTimeout(() => {
+  if (themeTransitionTimer !== null) {
+    clearTimeout(themeTransitionTimer)
+  }
+  themeTransitionTimer = setTimeout(() => {
+    themeTransitionTimer = null
     root.classList.remove('theme-transition')
   }, 350)
 }

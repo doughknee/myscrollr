@@ -126,6 +126,10 @@ describe('parseHeadline', () => {
   it('ignores a trailing em-dash with nothing after it', () => {
     expect(parseHeadline('Scrollr v1.0.0 —', '## From Body')).toBe('From Body')
   })
+
+  it('does not cross newlines after an empty ## heading', () => {
+    expect(parseHeadline('Scrollr v1.0.0', '##\nNext line paragraph')).toBe('')
+  })
 })
 
 describe('mapGitHubRelease', () => {
@@ -166,5 +170,15 @@ describe('mapGitHubRelease', () => {
   it('falls back to the tag when the name is missing', () => {
     const mapped = mapGitHubRelease({ ...raw, name: undefined })
     expect(mapped?.name).toBe('desktop-v1.0.20')
+  })
+
+  it('filters out draft releases and falls back to created_at when published_at is absent', () => {
+    expect(mapGitHubRelease({ ...raw, draft: true })).toBeNull()
+    const mapped = mapGitHubRelease({
+      ...raw,
+      published_at: null,
+      created_at: '2026-06-10T00:00:00Z',
+    })
+    expect(mapped?.date).toBe('2026-06-10T00:00:00Z')
   })
 })

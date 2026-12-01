@@ -1,6 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { motion, useInView } from 'motion/react'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Building2 } from 'lucide-react'
 import type { FormEvent } from 'react'
 
@@ -488,6 +488,15 @@ function LeadForm() {
   const [submitted, setSubmitted] = useState(false)
   const [submittedEmail, setSubmittedEmail] = useState('')
   const [emailCopied, setEmailCopied] = useState(false)
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current)
+      }
+    }
+  }, [])
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
@@ -546,7 +555,13 @@ function LeadForm() {
     try {
       await navigator.clipboard.writeText(CONTACT_EMAIL)
       setEmailCopied(true)
-      setTimeout(() => setEmailCopied(false), 2000)
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current)
+      }
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = null
+        setEmailCopied(false)
+      }, 2000)
     } catch {
       // Clipboard blocked — user can still type it manually
     }
@@ -716,7 +731,7 @@ function LeadForm() {
         <button
           type="submit"
           disabled={submitting}
-          className="inline-flex cursor-pointer items-center justify-center rounded-[4px] bg-primary px-6 py-2.5 font-mono text-xs font-bold tracking-[0.08em] text-[#101018] transition-colors hover:bg-[#6ee7b7] disabled:cursor-not-allowed disabled:opacity-60"
+          className="inline-flex cursor-pointer items-center justify-center rounded-[4px] bg-primary px-6 py-2.5 font-mono text-xs font-bold tracking-[0.08em] text-primary-content transition-[filter] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-60"
         >
           {submitting ? 'SENDING…' : 'SEND INQUIRY →'}
         </button>
@@ -813,7 +828,7 @@ function BusinessPage() {
             <button
               type="button"
               onClick={scrollToForm}
-              className="cursor-pointer rounded-[4px] bg-primary px-[30px] py-[15px] font-mono text-[13px] font-bold tracking-[0.08em] text-[#101018] shadow-[0_0_60px_color-mix(in_srgb,var(--color-primary)_18%,transparent)] transition-colors hover:bg-[#6ee7b7]"
+              className="cursor-pointer rounded-[4px] bg-primary px-[30px] py-[15px] font-mono text-[13px] font-bold tracking-[0.08em] text-primary-content shadow-[0_0_60px_color-mix(in_srgb,var(--color-primary)_18%,transparent)] transition-[filter] hover:brightness-110"
             >
               START THE CONVERSATION →
             </button>
