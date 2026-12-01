@@ -133,3 +133,71 @@ func TestHashUserSubEmptyForEmptySub(t *testing.T) {
 		t.Errorf("HashUserSub should return empty for empty sub, got %q", got)
 	}
 }
+
+// TestScrubSentryTransactionEvent verifies BeforeSendTransaction scrubbing
+// strips query-string secrets and sensitive headers from performance
+// transaction events (SCROLLR-499 / SEC-4.2).
+func TestScrubSentryTransactionEvent(t *testing.T) {
+	paths := []string{
+		"/ops/release?key=ops-secret-key",
+		"/support/send?token=hmac-approval-token",
+		"/events?token=jwt-bearer-secret",
+		"/github/callback?code=gh-code&state=gh-state",
+	}
+	for _, path := range paths {
+		t.Run(path, func(t *testing.T) {
+			cleanPath, query, _ := strings.Cut(path, "?")
+			event := &sentry.Event{
+				Type:        "transaction",
+				Transaction: "GET " + path,
+				Request: &sentry.Request{
+					URL:         "https://api.myscrollr.com" + path,
+					QueryString: query,
+					Cookies:     "session=secret",
+					Data:        `{"secret":"value"}`,
+					Headers: map[string]string{
+						"Authorization":            "Bearer leaking-jwt",
+						"X-Scrollr-Webhook-Secret": "webhook-secret-value",
+						"Cookie":                   "session=secret",
+						"User-Agent":               "ScrollrTest/1.0",
+						"Content-Type":             "application/json",
+						"X-Request-Id":             "req-tx-1",
+					},
+					Env: map[string]string{"REMOTE_ADDR": "203.0.113.5"},
+				},
+				User: sentry.User{
+					IPAddress: "203.0.113.5",
+					Email:     "victim@example.com",
+					Username:  "victim",
+				},
+			}
+
+			ScrubSentryEvent(event)
+
+			if event.Transaction != "GET "+cleanPath {
+				t.Errorf("Transaction query not scrubbed: got %q, want %q", event.Transaction, "GET "+cleanPath)
+			}
+			if event.Request.URL != "https://api.myscrollr.com"+cleanPath {
+				t.Errorf("Request.URL query not scrubbed: %q", event.Request.URL)
+			}
+			if event.Request.QueryString != "" {
+				t.Errorf("Request.QueryString not scrubbed: %q", event.Request.QueryString)
+			}
+			if event.Request.Cookies != "" || event.Request.Data != "" || event.Request.Env != nil {
+				t.Errorf("Request secrets survived: cookies=%q data=%q env=%v", event.Request.Cookies, event.Request.Data, event.Request.Env)
+			}
+			if _, ok := event.Request.Headers["Authorization"]; ok {
+				t.Error("Authorization header survived transaction scrubbing")
+			}
+			if _, ok := event.Request.Headers["X-Scrollr-Webhook-Secret"]; ok {
+				t.Error("X-Scrollr-Webhook-Secret header survived transaction scrubbing")
+			}
+			if event.Request.Headers["User-Agent"] != "ScrollrTest/1.0" {
+				t.Errorf("safe header dropped: %+v", event.Request.Headers)
+			}
+			if event.User.IPAddress != "" || event.User.Email != "" || event.User.Username != "" {
+				t.Errorf("User PII survived transaction scrubbing: %+v", event.User)
+			}
+		})
+	}
+}

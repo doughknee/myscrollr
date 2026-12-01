@@ -152,16 +152,48 @@ func streamToClient(c *fiber.Ctx, client *Client, label, sub string, expires tim
 	return nil
 }
 
-var streamAccessInterval = 5 * time.Second
+var (
+	streamAccessInterval = 5 * time.Second
+	staffAccessTTL       = 60 * time.Second
+)
 
-// Check every staff event as well as idle streams; outages fail closed.
+// staffStreamAllowed checks whether sub is still an active staff member.
+// Caches definitive DB answers in Redis for staffAccessTTL (evicted immediately
+// by admin mutations) so active console streams don't query Postgres every 5s
+// or on every emitted event; DB outages fail closed and are never cached.
 func staffStreamAllowed(sub string) bool {
-	if platform.DBPool == nil {
+	if sub == "" || platform.DBPool == nil {
 		return false
+	}
+	cacheKey := platform.RedisAdminAccessPrefix + sub
+	if platform.Rdb != nil && staffAccessTTL > 0 {
+		rctx, rcancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		val, err := platform.Rdb.Get(rctx, cacheKey).Result()
+		rcancel()
+		if err == nil {
+			switch val {
+			case "1":
+				return true
+			case "0":
+				return false
+			}
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	var allowed bool
 	err := platform.DBPool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM admin_users WHERE logto_sub = $1)`, sub).Scan(&allowed)
-	return err == nil && allowed
+	if err != nil {
+		return false
+	}
+	if platform.Rdb != nil && staffAccessTTL > 0 {
+		val := "0"
+		if allowed {
+			val = "1"
+		}
+		wctx, wcancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		_ = platform.Rdb.Set(wctx, cacheKey, val, staffAccessTTL).Err()
+		wcancel()
+	}
+	return allowed
 }

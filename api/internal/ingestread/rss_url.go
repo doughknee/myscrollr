@@ -29,6 +29,9 @@ func validateFeedURL(raw string) error {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.Opaque != "" {
 		return fmt.Errorf("RSS feeds require a public HTTP(S) URL without credentials")
 	}
+	if port := u.Port(); port != "" && port != "80" && port != "443" {
+		return fmt.Errorf("RSS feeds must use default HTTP(S) ports (80 or 443)")
+	}
 	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
 	if ip, err := netip.ParseAddr(host); err == nil {
 		if ip.Zone() != "" || ip.Is4In6() || (ip.Is6() && !netip.MustParsePrefix("2000::/3").Contains(ip)) {

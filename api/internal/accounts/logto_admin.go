@@ -70,6 +70,8 @@ func getM2MConfig() logtoM2MConfig {
 	}
 }
 
+const maxLogtoResponseBytes = 4 << 20 // 4 MiB cap on external HTTP response bodies
+
 // readCachedM2MToken returns the currently-cached token if it's still valid,
 // or the empty string otherwise. Uses a read lock so repeated fast-path
 // lookups don't serialize on the token mutex.
@@ -110,7 +112,7 @@ func refreshM2MToken(ctx context.Context) (string, error) {
 	}
 	defer resp.Body.Close()
 
-	body, _ := io.ReadAll(resp.Body)
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxLogtoResponseBytes))
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("M2M token request returned %d: %s", resp.StatusCode, string(body))
 	}
@@ -144,6 +146,62 @@ func ResetM2MTokenCache() {
 	m2mToken = ""
 	m2mTokenExpiry = time.Time{}
 	m2mMu.Unlock()
+}
+
+// invalidateM2MTokenIfMatches clears the cached M2M token only when it still
+// matches the refused token, preventing a concurrent caller from evicting a
+// freshly rotated token.
+func invalidateM2MTokenIfMatches(refused string) {
+	if refused == "" {
+		return
+	}
+	m2mMu.Lock()
+	if m2mToken == refused {
+		m2mToken = ""
+		m2mTokenExpiry = time.Time{}
+	}
+	m2mMu.Unlock()
+}
+
+// doLogtoManagementRequest executes an authenticated request against the Logto
+// Management API. If Logto rejects the cached M2M token with 401 Unauthorized,
+// the refused token is evicted and the request is retried once with a fresh
+// M2M token.
+func doLogtoManagementRequest(ctx context.Context, method, reqURL string, payload []byte) (*http.Response, error) {
+	client := &http.Client{Timeout: platform.LogtoM2MTokenTimeout}
+	for attempt := 0; attempt < 2; attempt++ {
+		token, err := getM2MTokenContext(ctx)
+		if err != nil {
+			return nil, err
+		}
+
+		var bodyReader io.Reader
+		if payload != nil {
+			bodyReader = bytes.NewReader(payload)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, reqURL, bodyReader)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+			resp.Body.Close()
+			invalidateM2MTokenIfMatches(token)
+			log.Println("[Logto M2M] Management API returned 401; refreshing M2M token and retrying once")
+			continue
+		}
+		return resp, nil
+	}
+	return nil, fmt.Errorf("logto management request exhausted retries")
 }
 
 func getM2MToken() (string, error) {
@@ -190,25 +248,12 @@ func AssignUplinkRole(logtoSub string) error {
 		return fmt.Errorf("LOGTO_UPLINK_ROLE_ID must be set")
 	}
 
-	token, err := getM2MToken()
-	if err != nil {
-		return err
-	}
-
 	payload, _ := json.Marshal(map[string][]string{
 		"roleIds": {cfg.RoleID},
 	})
 
 	reqURL := fmt.Sprintf("%s/api/users/%s/roles", cfg.Endpoint, logtoSub)
-	req, err := http.NewRequest("POST", reqURL, bytes.NewReader(payload))
-	if err != nil {
-		return fmt.Errorf("create assign role request: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", "application/json")
-
-	client := &http.Client{Timeout: platform.LogtoM2MTokenTimeout}
-	resp, err := client.Do(req)
+	resp, err := doLogtoManagementRequest(context.Background(), http.MethodPost, reqURL, payload)
 	if err != nil {
 		return fmt.Errorf("assign role request failed: %w", err)
 	}
@@ -216,7 +261,7 @@ func AssignUplinkRole(logtoSub string) error {
 
 	// 201 = assigned, 422 = already assigned (both are fine)
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusUnprocessableEntity {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxLogtoResponseBytes))
 		return fmt.Errorf("assign role returned %d: %s", resp.StatusCode, string(body))
 	}
 
@@ -231,25 +276,12 @@ func AssignProRole(logtoSub string) error {
 		return fmt.Errorf("LOGTO_PRO_ROLE_ID must be set")
 	}
 
-	token, err := getM2MToken()
-	if err != nil {
-		return err
-	}
-
 	payload, _ := json.Marshal(map[string][]string{
 		"roleIds": {cfg.ProRoleID},
 	})
 
 	reqURL := fmt.Sprintf("%s/api/users/%s/roles", cfg.Endpoint, logtoSub)
-	req, err := http.NewRequest("POST", reqURL, bytes.NewReader(payload))
-	if err != nil {
-		return fmt.Errorf("create assign pro role request: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", "application/json")
-
-	client := &http.Client{Timeout: platform.LogtoM2MTokenTimeout}
-	resp, err := client.Do(req)
+	resp, err := doLogtoManagementRequest(context.Background(), http.MethodPost, reqURL, payload)
 	if err != nil {
 		return fmt.Errorf("assign pro role request failed: %w", err)
 	}
@@ -257,7 +289,7 @@ func AssignProRole(logtoSub string) error {
 
 	// 201 = assigned, 422 = already assigned (both are fine)
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusUnprocessableEntity {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxLogtoResponseBytes))
 		return fmt.Errorf("assign pro role returned %d: %s", resp.StatusCode, string(body))
 	}
 
@@ -272,25 +304,12 @@ func AssignUltimateRole(logtoSub string) error {
 		return fmt.Errorf("LOGTO_ULTIMATE_ROLE_ID must be set")
 	}
 
-	token, err := getM2MToken()
-	if err != nil {
-		return err
-	}
-
 	payload, _ := json.Marshal(map[string][]string{
 		"roleIds": {cfg.UltimateRoleID},
 	})
 
 	reqURL := fmt.Sprintf("%s/api/users/%s/roles", cfg.Endpoint, logtoSub)
-	req, err := http.NewRequest("POST", reqURL, bytes.NewReader(payload))
-	if err != nil {
-		return fmt.Errorf("create assign ultimate role request: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", "application/json")
-
-	client := &http.Client{Timeout: platform.LogtoM2MTokenTimeout}
-	resp, err := client.Do(req)
+	resp, err := doLogtoManagementRequest(context.Background(), http.MethodPost, reqURL, payload)
 	if err != nil {
 		return fmt.Errorf("assign ultimate role request failed: %w", err)
 	}
@@ -298,7 +317,7 @@ func AssignUltimateRole(logtoSub string) error {
 
 	// 201 = assigned, 422 = already assigned (both are fine)
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusUnprocessableEntity {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxLogtoResponseBytes))
 		return fmt.Errorf("assign ultimate role returned %d: %s", resp.StatusCode, string(body))
 	}
 
@@ -313,20 +332,8 @@ func RemoveProRole(logtoSub string) error {
 		return fmt.Errorf("LOGTO_PRO_ROLE_ID must be set")
 	}
 
-	token, err := getM2MToken()
-	if err != nil {
-		return err
-	}
-
 	reqURL := fmt.Sprintf("%s/api/users/%s/roles/%s", cfg.Endpoint, logtoSub, cfg.ProRoleID)
-	req, err := http.NewRequest("DELETE", reqURL, nil)
-	if err != nil {
-		return fmt.Errorf("create remove pro role request: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-
-	client := &http.Client{Timeout: platform.LogtoM2MTokenTimeout}
-	resp, err := client.Do(req)
+	resp, err := doLogtoManagementRequest(context.Background(), http.MethodDelete, reqURL, nil)
 	if err != nil {
 		return fmt.Errorf("remove pro role request failed: %w", err)
 	}
@@ -334,7 +341,7 @@ func RemoveProRole(logtoSub string) error {
 
 	// 204 = removed, 404 = not assigned (both are fine)
 	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusNotFound {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxLogtoResponseBytes))
 		return fmt.Errorf("remove pro role returned %d: %s", resp.StatusCode, string(body))
 	}
 
@@ -349,20 +356,8 @@ func RemoveUltimateRole(logtoSub string) error {
 		return fmt.Errorf("LOGTO_ULTIMATE_ROLE_ID must be set")
 	}
 
-	token, err := getM2MToken()
-	if err != nil {
-		return err
-	}
-
 	reqURL := fmt.Sprintf("%s/api/users/%s/roles/%s", cfg.Endpoint, logtoSub, cfg.UltimateRoleID)
-	req, err := http.NewRequest("DELETE", reqURL, nil)
-	if err != nil {
-		return fmt.Errorf("create remove ultimate role request: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-
-	client := &http.Client{Timeout: platform.LogtoM2MTokenTimeout}
-	resp, err := client.Do(req)
+	resp, err := doLogtoManagementRequest(context.Background(), http.MethodDelete, reqURL, nil)
 	if err != nil {
 		return fmt.Errorf("remove ultimate role request failed: %w", err)
 	}
@@ -370,7 +365,7 @@ func RemoveUltimateRole(logtoSub string) error {
 
 	// 204 = removed, 404 = not assigned (both are fine)
 	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusNotFound {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxLogtoResponseBytes))
 		return fmt.Errorf("remove ultimate role returned %d: %s", resp.StatusCode, string(body))
 	}
 
@@ -385,20 +380,8 @@ func RemoveUplinkRole(logtoSub string) error {
 		return fmt.Errorf("LOGTO_UPLINK_ROLE_ID must be set")
 	}
 
-	token, err := getM2MToken()
-	if err != nil {
-		return err
-	}
-
 	reqURL := fmt.Sprintf("%s/api/users/%s/roles/%s", cfg.Endpoint, logtoSub, cfg.RoleID)
-	req, err := http.NewRequest("DELETE", reqURL, nil)
-	if err != nil {
-		return fmt.Errorf("create remove role request: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-
-	client := &http.Client{Timeout: platform.LogtoM2MTokenTimeout}
-	resp, err := client.Do(req)
+	resp, err := doLogtoManagementRequest(context.Background(), http.MethodDelete, reqURL, nil)
 	if err != nil {
 		return fmt.Errorf("remove role request failed: %w", err)
 	}
@@ -406,7 +389,7 @@ func RemoveUplinkRole(logtoSub string) error {
 
 	// 204 = removed, 404 = not assigned (both are fine)
 	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusNotFound {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxLogtoResponseBytes))
 		return fmt.Errorf("remove role returned %d: %s", resp.StatusCode, string(body))
 	}
 
@@ -422,20 +405,8 @@ func RemoveUplinkRole(logtoSub string) error {
 func DeleteLogtoUser(logtoSub string) error {
 	cfg := getM2MConfig()
 
-	token, err := getM2MToken()
-	if err != nil {
-		return err
-	}
-
 	reqURL := fmt.Sprintf("%s/api/users/%s", cfg.Endpoint, logtoSub)
-	req, err := http.NewRequest("DELETE", reqURL, nil)
-	if err != nil {
-		return fmt.Errorf("create delete user request: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-
-	client := &http.Client{Timeout: platform.LogtoM2MTokenTimeout}
-	resp, err := client.Do(req)
+	resp, err := doLogtoManagementRequest(context.Background(), http.MethodDelete, reqURL, nil)
 	if err != nil {
 		return fmt.Errorf("delete user request failed: %w", err)
 	}
@@ -443,7 +414,7 @@ func DeleteLogtoUser(logtoSub string) error {
 
 	// 204 = deleted, 404 = already gone (idempotent replay is fine).
 	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusNotFound {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxLogtoResponseBytes))
 		return fmt.Errorf("delete user returned %d: %s", resp.StatusCode, string(body))
 	}
 
@@ -462,26 +433,14 @@ func GetLogtoUser(logtoSub string) (*LogtoUser, error) {
 func getLogtoUserContext(ctx context.Context, logtoSub string) (*LogtoUser, error) {
 	cfg := getM2MConfig()
 
-	token, err := getM2MTokenContext(ctx)
-	if err != nil {
-		return nil, err
-	}
-
 	reqURL := fmt.Sprintf("%s/api/users/%s", cfg.Endpoint, url.PathEscape(logtoSub))
-	req, err := http.NewRequestWithContext(ctx, "GET", reqURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("create get user request: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-
-	client := &http.Client{Timeout: platform.LogtoM2MTokenTimeout}
-	resp, err := client.Do(req)
+	resp, err := doLogtoManagementRequest(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("get user request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
-	body, _ := io.ReadAll(resp.Body)
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxLogtoResponseBytes))
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, nil
 	}
@@ -567,11 +526,6 @@ func ListLogtoUsers(page, pageSize int, search string) ([]LogtoUser, int, error)
 		return nil, 0, fmt.Errorf("LOGTO_ENDPOINT not set")
 	}
 
-	token, err := getM2MToken()
-	if err != nil {
-		return nil, 0, err
-	}
-
 	if page < 1 {
 		page = 1
 	}
@@ -593,20 +547,13 @@ func ListLogtoUsers(page, pageSize int, search string) ([]LogtoUser, int, error)
 		q.Set("searchMode", "or")
 	}
 
-	req, err := http.NewRequest("GET", cfg.Endpoint+"/api/users?"+q.Encode(), nil)
-	if err != nil {
-		return nil, 0, fmt.Errorf("create list users request: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-
-	client := &http.Client{Timeout: platform.LogtoM2MTokenTimeout}
-	resp, err := client.Do(req)
+	resp, err := doLogtoManagementRequest(context.Background(), http.MethodGet, cfg.Endpoint+"/api/users?"+q.Encode(), nil)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list users request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
-	body, _ := io.ReadAll(resp.Body)
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxLogtoResponseBytes))
 	if resp.StatusCode != http.StatusOK {
 		return nil, 0, fmt.Errorf("list users returned %d: %s", resp.StatusCode, string(body))
 	}

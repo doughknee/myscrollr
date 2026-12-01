@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/brandon-relentnet/myscrollr/api/internal/accounts"
 	"github.com/brandon-relentnet/myscrollr/api/internal/platform"
 	"github.com/gofiber/fiber/v2"
+	"github.com/redis/go-redis/v9"
 )
 
 // anonymousTicketEmail stands in when an account has no verified address. Mail
@@ -106,6 +108,13 @@ type osTicketAttachmentEntry struct {
 // seconds. Otherwise a single server-side glitch could silently trap a
 // user behind a cooldown they didn't earn.
 
+const (
+	supportRatePrefix       = "support:user-rate:"
+	supportInFlightPrefix   = "support:user-inflight:"
+	supportInFlightTTL      = 30 * time.Second
+	supportRateRedisTimeout = 200 * time.Millisecond
+)
+
 var (
 	supportRateMu    sync.Mutex
 	supportRateMap   = make(map[string]time.Time)
@@ -116,8 +125,23 @@ var (
 // an accepted ticket within the last `supportRateLimit` window. Does
 // NOT record the submission — the caller must call
 // `recordSupportSubmission(userID)` AFTER the ticket is accepted by OS
-// Ticket.
+// Ticket. Backed by Redis across replicas with a pruned in-memory fallback.
 func allowedBySupportRateLimit(userID string) bool {
+	if platform.Rdb != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), supportRateRedisTimeout)
+		defer cancel()
+		raw, err := platform.Rdb.Get(ctx, supportRatePrefix+userID).Result()
+		if err == redis.Nil {
+			return true
+		}
+		if err == nil {
+			if expNano, perr := strconv.ParseInt(raw, 10, 64); perr == nil {
+				return time.Now().UnixNano() >= expNano
+			}
+			return false
+		}
+	}
+
 	supportRateMu.Lock()
 	defer supportRateMu.Unlock()
 
@@ -125,16 +149,56 @@ func allowedBySupportRateLimit(userID string) bool {
 		if time.Since(last) < supportRateLimit {
 			return false
 		}
+		delete(supportRateMap, userID)
 	}
 	return true
+}
+
+// claimSupportSubmissionInFlight acquires an atomic per-user lock while a
+// submission is in flight to osTicket so concurrent requests cannot race
+// past allowedBySupportRateLimit.
+func claimSupportSubmissionInFlight(userID string) (release func(), claimed bool) {
+	if platform.Rdb == nil {
+		return func() {}, true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), supportRateRedisTimeout)
+	defer cancel()
+	key := supportInFlightPrefix + userID
+	ok, err := platform.Rdb.SetNX(ctx, key, "1", supportInFlightTTL).Result()
+	if err != nil {
+		return func() {}, true
+	}
+	if !ok {
+		return func() {}, false
+	}
+	return func() {
+		dctx, dcancel := context.WithTimeout(context.Background(), supportRateRedisTimeout)
+		defer dcancel()
+		_ = platform.Rdb.Del(dctx, key).Err()
+	}, true
 }
 
 // recordSupportSubmission marks the user's most recent accepted
 // submission, starting the rate-limit window.
 func recordSupportSubmission(userID string) {
+	if platform.Rdb != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), supportRateRedisTimeout)
+		defer cancel()
+		exp := strconv.FormatInt(time.Now().Add(supportRateLimit).UnixNano(), 10)
+		if err := platform.Rdb.Set(ctx, supportRatePrefix+userID, exp, supportRateLimit).Err(); err == nil {
+			return
+		}
+	}
+
 	supportRateMu.Lock()
 	defer supportRateMu.Unlock()
-	supportRateMap[userID] = time.Now()
+	now := time.Now()
+	for k, ts := range supportRateMap {
+		if now.Sub(ts) >= supportRateLimit {
+			delete(supportRateMap, k)
+		}
+	}
+	supportRateMap[userID] = now
 }
 
 // ===== Handler =====
@@ -156,6 +220,14 @@ func HandleSubmitSupportTicket(c *fiber.Ctx) error {
 			Error:  "Please wait a minute before submitting another ticket",
 		})
 	}
+	releaseInFlight, claimed := claimSupportSubmissionInFlight(userID)
+	if !claimed {
+		return c.Status(fiber.StatusTooManyRequests).JSON(platform.ErrorResponse{
+			Status: "error",
+			Error:  "A support ticket submission is already in progress",
+		})
+	}
+	defer releaseInFlight()
 
 	var req SupportTicketRequest
 	if err := c.BodyParser(&req); err != nil {
@@ -266,38 +338,19 @@ func HandleSubmitSupportTicket(c *fiber.Ctx) error {
 		}
 	}
 
-	// Run AI triage BEFORE building the final OS Ticket payload so
-	// high-confidence categorization can override the user's pick (and
-	// thus route to a different osTicket topic). Triage is best-effort:
-	// nil result falls through to the legacy flow.
+	// Submit directly to osTicket without blocking on Anthropic AI triage
+	// (up to 35s), which otherwise exceeds the desktop's 15s HTTP timeout
+	// and causes retries to file duplicate tickets (RES-M10). AI triage,
+	// drafting, and partner notification run asynchronously via the bounded
+	// triage worker queue once osTicket accepts the ticket.
 	originalBody := body.String()
-	triage := triageTicket(c.Context(), TriageInput{
-		UserCategory: req.Category,
-		UserEmail:    email,
-		UserName:     name,
-		Subject:      subject,
-		Body:         originalBody,
-		Widget:       req.Widget,
-		Context: buildTicketContext(c.Context(), userID,
-			platform.TierFromRoles(platform.GetUserRoles(c)), req.Diagnostics),
-	})
-
-	// Resolve effective category — use AI's pick only on high confidence.
 	effectiveCategory := req.Category
-	if triage != nil && strings.EqualFold(triage.Confidence, "high") && triage.Category != "" {
-		effectiveCategory = triage.Category
-	}
-
 	topicID := resolveOSTicketTopicID(effectiveCategory)
 
 	// Post the user's CLEAN body to osTicket. AI metadata (summary,
 	// drafted reply, confidence, etc.) lives in the support_drafts row
 	// and the partner-notification email — never in the user-visible
-	// thread. Earlier versions decorated the body with an "AI summary"
-	// banner + a <details> block containing the drafted reply, but
-	// that was visible to users when they viewed the ticket via the
-	// portal. Cleaner architecture: thread is what the user wrote and
-	// what the agent answered, nothing else.
+	// thread.
 	payload := OSTicketPayload{
 		Name:    name,
 		Email:   email,
@@ -307,11 +360,6 @@ func HandleSubmitSupportTicket(c *fiber.Ctx) error {
 
 	if topicID != "" {
 		payload.TopicID = topicID
-	}
-	if triage != nil {
-		if pid := mapTriagePriorityToOSTicket(triage.Priority); pid != "" {
-			payload.PriorityID = pid
-		}
 	}
 
 	// Forward attachments
@@ -353,6 +401,7 @@ func HandleSubmitSupportTicket(c *fiber.Ctx) error {
 
 	// Case DB: the ticket row plus the user's opening message. Before the
 	// triage side effects so the draft has a case to attach to.
+	tier := platform.TierFromRoles(platform.GetUserRoles(c))
 	appVersion, osName := caseFieldsFromDiagnostics(req.Diagnostics)
 	recordTicketOpened(c.Context(), SupportCase{
 		TicketNumber:  ticketNumber,
@@ -365,16 +414,25 @@ func HandleSubmitSupportTicket(c *fiber.Ctx) error {
 		Category:      effectiveCategory,
 		AppVersion:    appVersion,
 		OS:            osName,
-		TierAtOpen:    platform.TierFromRoles(platform.GetUserRoles(c)),
+		TierAtOpen:    tier,
 	}, originalBody)
 
-	// Side effects after successful ticket creation: persist the AI
-	// draft for partner approval, push to the recent-tickets sliding
-	// window, and notify the partner. All best-effort — failures here
-	// must not surface to the user, who has already gotten their
-	// success response logically.
+	// Run AI triage + draft persistence + partner notification asynchronously
+	// in the bounded worker queue so the user's HTTP response returns promptly.
 	if ticketNumber != "" {
-		persistTriageSideEffects(ticketNumber, email, name, subject, originalBody, triage)
+		enqueueAsyncTicketTriage(asyncTriageJob{
+			ticketNumber: ticketNumber,
+			userEmail:    email,
+			userName:     name,
+			subject:      subject,
+			originalBody: originalBody,
+			userCategory: req.Category,
+			widget:       req.Widget,
+			userID:       userID,
+			tier:         tier,
+			diagnostics:  req.Diagnostics,
+			buildContext: true,
+		})
 	}
 
 	return c.JSON(fiber.Map{
@@ -416,62 +474,127 @@ func resolveOSTicketTopicID(category string) string {
 	return topicID
 }
 
-// persistTriageSideEffects fans out the post-submit AI bookkeeping:
-// persists the draft, pushes a recent-summary entry to the sliding
-// window, and (in Phase 1D) fires the partner notification email.
-// Each step is logged on failure but never surfaced to the user.
-//
-// Runs in a background goroutine so it doesn't block the user's
-// response — the user has already had their ticket accepted by
-// osTicket at this point.
-func persistTriageSideEffects(ticketNumber, userEmail, userName, subject, originalBody string, triage *TriageResult) {
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
+type asyncTriageJob struct {
+	ticketNumber string
+	userEmail    string
+	userName     string
+	subject      string
+	originalBody string
+	triageBody   string
+	userCategory string
+	widget       string
+	userID       string
+	tier         string
+	diagnostics  map[string]interface{}
+	buildContext bool
+}
 
-		// A failed triage call used to be silence: no draft row, no
-		// notification, a ticket nobody was told about. Under REL-249 that
-		// is an escalation like any other — the reply still has to be
-		// written, just by hand.
-		if triage == nil || strings.TrimSpace(triage.DraftReplyHTML) == "" {
-			escalateWithoutDraft(ctx, ticketNumber, subject, "The triage call did not produce a reply.")
-			return
+const (
+	asyncTriageWorkers   = 4
+	asyncTriageQueueSize = 64
+)
+
+var (
+	asyncTriageOnce  sync.Once
+	asyncTriageQueue chan asyncTriageJob
+)
+
+func initAsyncTriageWorkers() {
+	asyncTriageOnce.Do(func() {
+		asyncTriageQueue = make(chan asyncTriageJob, asyncTriageQueueSize)
+		for i := 0; i < asyncTriageWorkers; i++ {
+			go func() {
+				for job := range asyncTriageQueue {
+					runAsyncTicketTriage(job)
+				}
+			}()
 		}
+	})
+}
 
-		note, ask, grounded, unknowns := triage.groundingFields()
+func enqueueAsyncTicketTriage(job asyncTriageJob) {
+	initAsyncTriageWorkers()
+	select {
+	case asyncTriageQueue <- job:
+	default:
+		log.Printf("[Support] Async triage queue full; escalating ticket %s without draft", job.ticketNumber)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			escalateWithoutDraft(ctx, job.ticketNumber, job.subject, "The triage queue was full when this ticket arrived.")
+		}()
+	}
+}
 
-		// Save the draft (even if we don't end up notifying — useful for audit).
-		draft, err := createSupportDraft(ctx, &SupportDraft{
-			TicketNumber:    ticketNumber,
-			UserEmail:       userEmail,
-			UserName:        userName,
-			OriginalSubject: subject,
-			UserMessageHTML: originalBody,
-			DraftBodyHTML:   triage.DraftReplyHTML,
-			AISummary:       triage.Summary,
-			AICategory:      triage.Category,
-			AIPriority:      triage.Priority,
-			AIWidget:        triage.Widget,
-			AIDuplicateOf:   triage.DuplicateOf,
-			AIConfidence:    triage.Confidence,
-			ShouldClose:     triage.ShouldClose,
-			NeedsInfo:       triage.NeedsInfo,
-			Sentiment:       triage.Sentiment,
-			DrafterCategory: triage.DrafterCategory,
-			InternalNote:    note,
-			AskUserFor:      ask,
-			GroundedIn:      grounded,
-			Unknowns:        unknowns,
-		})
-		if err != nil {
-			log.Printf("[Support] createSupportDraft failed for ticket %s: %v", ticketNumber, err)
-		}
+func runAsyncTicketTriage(job asyncTriageJob) {
+	ctx, cancel := context.WithTimeout(context.Background(), classifyTimeout+draftTimeout+30*time.Second)
+	defer cancel()
 
-		// Partner notification — wired in Phase 1D once SendPartnerNotification exists.
-		if draft != nil {
-			notifyPartnerAfterDraft(ctx, draft)
-		}
-	}()
+	triageBody := job.triageBody
+	if triageBody == "" {
+		triageBody = job.originalBody
+	}
+	tctx := TicketContext{Tier: "unknown"}
+	if job.buildContext {
+		tctx = buildTicketContext(ctx, job.userID, job.tier, job.diagnostics)
+	}
+	triage := triageTicket(ctx, TriageInput{
+		UserCategory: job.userCategory,
+		UserEmail:    job.userEmail,
+		UserName:     job.userName,
+		Subject:      job.subject,
+		Body:         triageBody,
+		Widget:       job.widget,
+		Context:      tctx,
+	})
+	persistTriageResult(ctx, job.ticketNumber, job.userEmail, job.userName, job.subject, job.originalBody, triage)
+}
+
+// persistTriageResult persists the AI draft for partner approval and notifies
+// the partner. Runs on the async triage worker goroutine.
+func persistTriageResult(ctx context.Context, ticketNumber, userEmail, userName, subject, originalBody string, triage *TriageResult) {
+	// A failed triage call used to be silence: no draft row, no
+	// notification, a ticket nobody was told about. Under REL-249 that
+	// is an escalation like any other — the reply still has to be
+	// written, just by hand.
+	if triage == nil || strings.TrimSpace(triage.DraftReplyHTML) == "" {
+		escalateWithoutDraft(ctx, ticketNumber, subject, "The triage call did not produce a reply.")
+		return
+	}
+
+	note, ask, grounded, unknowns := triage.groundingFields()
+
+	// Save the draft (even if we don't end up notifying — useful for audit).
+	draft, err := createSupportDraft(ctx, &SupportDraft{
+		TicketNumber:    ticketNumber,
+		UserEmail:       userEmail,
+		UserName:        userName,
+		OriginalSubject: subject,
+		UserMessageHTML: originalBody,
+		DraftBodyHTML:   triage.DraftReplyHTML,
+		AISummary:       triage.Summary,
+		AICategory:      triage.Category,
+		AIPriority:      triage.Priority,
+		AIWidget:        triage.Widget,
+		AIDuplicateOf:   triage.DuplicateOf,
+		AIConfidence:    triage.Confidence,
+		ShouldClose:     triage.ShouldClose,
+		NeedsInfo:       triage.NeedsInfo,
+		Sentiment:       triage.Sentiment,
+		DrafterCategory: triage.DrafterCategory,
+		InternalNote:    note,
+		AskUserFor:      ask,
+		GroundedIn:      grounded,
+		Unknowns:        unknowns,
+	})
+	if err != nil {
+		log.Printf("[Support] createSupportDraft failed for ticket %s: %v", ticketNumber, err)
+	}
+
+	// Partner notification — wired in Phase 1D once SendPartnerNotification exists.
+	if draft != nil {
+		notifyPartnerAfterDraft(ctx, draft)
+	}
 }
 
 // recordTicketOpened writes the case row and the user's opening message
@@ -599,7 +722,7 @@ func osTicketRequest(ctx context.Context, method, path string, payloadBytes []by
 			log.Printf("[Support] OS Ticket request failed (key %d): %v", i+1, err)
 			continue
 		}
-		respBody, _ := io.ReadAll(resp.Body)
+		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 		resp.Body.Close()
 
 		lastStatus = resp.StatusCode

@@ -111,6 +111,7 @@ const (
 const (
 	RedisEventsUserPrefix     = "events:user:"
 	RedisDashboardCachePrefix = "cache:dashboard:"
+	RedisAdminAccessPrefix    = "auth:admin-access:"
 )
 
 // =============================================================================

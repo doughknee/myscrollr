@@ -9,26 +9,33 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/brandon-relentnet/myscrollr/api/internal/platform"
 	"github.com/gofiber/fiber/v2"
+	"github.com/redis/go-redis/v9"
 )
 
 // ─────────────────────────────────────────────────────────────────────
 //  Per-user password-reset rate limit
 //
-//  Mirrors the supportRateMap pattern from support.go. Cap one reset
-//  request per user per hour. Resend is paid-per-send and these emails
-//  are user-triggered — without a cap, a malicious or buggy client
-//  could rack up bills and spam an inbox. The window starts on every
-//  successful send (recorded inside the handler after the email goes
-//  out) so a transient Resend failure doesn't trap the user.
+//  Cap one reset request per user per hour, shared across replicas in
+//  Redis (with a pruned in-memory fallback when Redis is unavailable).
+//  The cooldown window starts only after Resend accepts the message so
+//  a transient email failure doesn't trap the user; an atomic in-flight
+//  lock prevents concurrent duplicate sends.
 // ─────────────────────────────────────────────────────────────────────
 
-const passwordResetRateLimitWindow = time.Hour
+const (
+	passwordResetRateLimitWindow = time.Hour
+	passwordResetRatePrefix      = "account:pw-reset-rate:"
+	passwordResetInFlightPrefix  = "account:pw-reset-inflight:"
+	passwordResetInFlightTTL     = 15 * time.Second
+	passwordResetRedisTimeout    = 200 * time.Millisecond
+)
 
 var (
 	passwordResetRateMu  sync.Mutex
@@ -39,6 +46,24 @@ var (
 // new password-reset email. If they may not, retryAfter is the
 // remaining time on the cooldown window for the Retry-After header.
 func allowedByPasswordResetLimit(userID string) (allowed bool, retryAfter time.Duration) {
+	if platform.Rdb != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), passwordResetRedisTimeout)
+		defer cancel()
+		raw, err := platform.Rdb.Get(ctx, passwordResetRatePrefix+userID).Result()
+		if err == redis.Nil {
+			return true, 0
+		}
+		if err == nil {
+			if expNano, perr := strconv.ParseInt(raw, 10, 64); perr == nil {
+				if rem := time.Until(time.Unix(0, expNano)); rem > 0 {
+					return false, rem
+				}
+				return true, 0
+			}
+			return false, passwordResetRateLimitWindow
+		}
+	}
+
 	passwordResetRateMu.Lock()
 	defer passwordResetRateMu.Unlock()
 
@@ -47,17 +72,57 @@ func allowedByPasswordResetLimit(userID string) (allowed bool, retryAfter time.D
 		if elapsed < passwordResetRateLimitWindow {
 			return false, passwordResetRateLimitWindow - elapsed
 		}
+		delete(passwordResetRateMap, userID)
 	}
 	return true, 0
+}
+
+// claimPasswordResetInFlight prevents concurrent requests for the same
+// user from racing past allowedByPasswordResetLimit before Resend responds.
+func claimPasswordResetInFlight(userID string) (release func(), claimed bool) {
+	if platform.Rdb == nil {
+		return func() {}, true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), passwordResetRedisTimeout)
+	defer cancel()
+	key := passwordResetInFlightPrefix + userID
+	ok, err := platform.Rdb.SetNX(ctx, key, "1", passwordResetInFlightTTL).Result()
+	if err != nil {
+		// Fail open on Redis error; rate check above still applies.
+		return func() {}, true
+	}
+	if !ok {
+		return func() {}, false
+	}
+	return func() {
+		dctx, dcancel := context.WithTimeout(context.Background(), passwordResetRedisTimeout)
+		defer dcancel()
+		_ = platform.Rdb.Del(dctx, key).Err()
+	}, true
 }
 
 // recordPasswordResetSent marks the user's most recent reset email,
 // starting the cooldown window. Called only after the Resend API
 // accepts the message.
 func recordPasswordResetSent(userID string) {
+	if platform.Rdb != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), passwordResetRedisTimeout)
+		defer cancel()
+		exp := strconv.FormatInt(time.Now().Add(passwordResetRateLimitWindow).UnixNano(), 10)
+		if err := platform.Rdb.Set(ctx, passwordResetRatePrefix+userID, exp, passwordResetRateLimitWindow).Err(); err == nil {
+			return
+		}
+	}
+
 	passwordResetRateMu.Lock()
 	defer passwordResetRateMu.Unlock()
-	passwordResetRateMap[userID] = time.Now()
+	now := time.Now()
+	for k, ts := range passwordResetRateMap {
+		if now.Sub(ts) >= passwordResetRateLimitWindow {
+			delete(passwordResetRateMap, k)
+		}
+	}
+	passwordResetRateMap[userID] = now
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -214,7 +279,7 @@ func updateUserName(endpoint, token, userID, name string) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxLogtoResponseBytes))
 		return fmt.Errorf("name update returned %d: %s", resp.StatusCode, string(body))
 	}
 	return nil
@@ -261,6 +326,15 @@ func HandleRequestPasswordReset(c *fiber.Ctx) error {
 			Error:  "Password reset already requested. Please try again later.",
 		})
 	}
+	releaseInFlight, claimed := claimPasswordResetInFlight(userID)
+	if !claimed {
+		c.Set("Retry-After", fmt.Sprintf("%d", int(passwordResetInFlightTTL.Seconds())))
+		return c.Status(fiber.StatusTooManyRequests).JSON(platform.ErrorResponse{
+			Status: "error",
+			Error:  "Password reset already in progress. Please try again later.",
+		})
+	}
+	defer releaseInFlight()
 
 	signInURL := strings.TrimRight(os.Getenv("LOGTO_ENDPOINT"), "/")
 	if signInURL == "" {
@@ -338,7 +412,7 @@ func sendPasswordResetEmail(toEmail, signInURL string) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 400 {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxLogtoResponseBytes))
 		return fmt.Errorf("resend returned %d: %s", resp.StatusCode, string(body))
 	}
 	return nil

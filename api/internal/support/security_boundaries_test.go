@@ -35,6 +35,17 @@ func TestApprovalVerifierRejectsEmptyKeyAndMissingExpiry(t *testing.T) {
 	if _, err := verifyApprovalToken(encoded + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))); err == nil {
 		t.Fatal("empty-key forgery accepted")
 	}
+	// SEC-4.3: must NOT fall back to LOGTO_M2M_APP_SECRET when SUPPORT_APPROVAL_HMAC_SECRET is unset.
+	t.Setenv("LOGTO_M2M_APP_SECRET", "master-logto-m2m-secret")
+	if _, err := signApprovalToken(SupportApprovalToken{DraftID: 1, Action: "send", Exp: time.Now().Add(time.Hour).Unix()}); err == nil {
+		t.Fatal("signApprovalToken fell back to LOGTO_M2M_APP_SECRET")
+	}
+	m2mMAC := hmac.New(sha256.New, []byte("master-logto-m2m-secret"))
+	m2mMAC.Write([]byte(encoded))
+	if _, err := verifyApprovalToken(encoded + "." + base64.RawURLEncoding.EncodeToString(m2mMAC.Sum(nil))); err == nil {
+		t.Fatal("verifyApprovalToken accepted token signed with LOGTO_M2M_APP_SECRET")
+	}
+
 	t.Setenv("SUPPORT_APPROVAL_HMAC_SECRET", "test-key")
 	token, err := signApprovalToken(SupportApprovalToken{DraftID: 1, Action: "send"})
 	if err != nil {
@@ -42,6 +53,115 @@ func TestApprovalVerifierRejectsEmptyKeyAndMissingExpiry(t *testing.T) {
 	}
 	if _, err := verifyApprovalToken(token); err == nil {
 		t.Fatal("nonexpiring token accepted")
+	}
+}
+
+// SEC-3.1: external UserMessageHTML embedded in partner approval emails must
+// pass through sanitizeReplyHTML so scripts, javascript: links, and spoofed
+// styled buttons are stripped before rendering above the real Send/Edit/Skip controls.
+func TestPartnerNotificationEmailSanitizesUserMessageHTML(t *testing.T) {
+	draft := &SupportDraft{
+		ID:              42,
+		TicketNumber:    "10042",
+		UserEmail:       "attacker@example.com",
+		OriginalSubject: "Help needed",
+		AISummary:       "User asked a question",
+		AICategory:      "bug",
+		AIPriority:      "normal",
+		AIConfidence:    "high",
+		UserMessageHTML: `<p>Hello support</p><script>alert(1)</script><style>.evil{color:red}</style><a href="javascript:alert(2)">Bad JS Link</a><a href="https://evil.example/phish" style="background:#10b981;padding:12px;">Fake Send Button</a>`,
+		DraftBodyHTML:   `<p>Safe draft reply</p>`,
+	}
+
+	rendered := renderPartnerNotificationHTML(
+		draft,
+		"https://api.myscrollr.com/support/send?token=send-tok",
+		"https://api.myscrollr.com/support/edit?token=edit-tok",
+		"https://api.myscrollr.com/support/skip?token=skip-tok",
+	)
+
+	for _, forbidden := range []string{
+		"<script",
+		"alert(1)",
+		"<style",
+		".evil",
+		"javascript:",
+		"https://evil.example/phish",
+	} {
+		if strings.Contains(rendered, forbidden) {
+			t.Errorf("rendered partner notification retained unsafe content %q", forbidden)
+		}
+	}
+	if !strings.Contains(rendered, "Hello support") {
+		t.Error("safe user message text was unexpectedly dropped")
+	}
+}
+
+// SEC-3.3: /support/edit sets no-store, no-referrer, strict CSP, and embeds a
+// skip-scoped token on the "Skip instead" link instead of reusing the edit token.
+func TestSupportEditSetsSecurityHeadersAndSkipToken(t *testing.T) {
+	if !testsupport.DBAvailable(t) {
+		return
+	}
+	resetCases(t)
+	t.Setenv("SUPPORT_APPROVAL_HMAC_SECRET", "edit-header-secret")
+	draft := seedPendingDraft(t, "edit-headers-1", "edit-header-secret")
+	editTok, err := signApprovalToken(SupportApprovalToken{
+		DraftID: draft.ID,
+		Action:  "edit",
+		Exp:     time.Now().Add(time.Hour).Unix(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	app := fiber.New()
+	app.Get("/support/edit", HandleSupportEdit)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go app.Listener(listener)
+	defer app.Shutdown()
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get("http://" + listener.Addr().String() + "/support/edit?token=" + editTok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+
+	if resp.StatusCode != 200 {
+		t.Fatalf("GET /support/edit status = %d, want 200 (body: %s)", resp.StatusCode, body)
+	}
+	if got := resp.Header.Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", got)
+	}
+	if got := resp.Header.Get("Referrer-Policy"); got != "no-referrer" {
+		t.Errorf("Referrer-Policy = %q, want no-referrer", got)
+	}
+	csp := resp.Header.Get("Content-Security-Policy")
+	for _, directive := range []string{"default-src 'none'", "style-src 'unsafe-inline'", "form-action 'self'", "frame-ancestors 'none'"} {
+		if !strings.Contains(csp, directive) {
+			t.Errorf("CSP %q missing %q", csp, directive)
+		}
+	}
+	if strings.Contains(string(body), "/support/skip?token="+editTok) {
+		t.Fatal("skip link reused the edit-scoped token")
+	}
+	const prefix = `/support/skip?token=`
+	idx := strings.Index(string(body), prefix)
+	if idx < 0 {
+		t.Fatal("skip link missing from edit page")
+	}
+	rest := string(body)[idx+len(prefix):]
+	skipTok, _, _ := strings.Cut(rest, `"`)
+	parsed, err := verifyApprovalToken(skipTok)
+	if err != nil {
+		t.Fatalf("skip token invalid: %v", err)
+	}
+	if parsed.Action != "skip" || parsed.DraftID != draft.ID {
+		t.Fatalf("skip token claims = %+v, want action=skip draft=%d", parsed, draft.ID)
 	}
 }
 

@@ -178,7 +178,7 @@ func proxyLogtoToken(c *fiber.Ctx, formData url.Values) error {
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		log.Printf("[ExtAuth] Failed to read Logto response: %v", err)
 		return c.Status(fiber.StatusBadGateway).JSON(platform.ErrorResponse{

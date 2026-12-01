@@ -36,7 +36,14 @@ var (
 	limiterLogLast time.Time
 )
 
-const limiterLogInterval = 60 * time.Second
+const (
+	limiterLogInterval = 60 * time.Second
+	// limiterOpTimeout bounds Redis limiter operations so a stalled Redis
+	// connection fails open rapidly instead of stalling HTTP requests for
+	// go-redis's multi-second default read/write timeout + retries.
+	limiterOpTimeout    = 200 * time.Millisecond
+	limiterResetTimeout = 5 * time.Second
+)
 
 func logLimiterStorageError(op string, err error) {
 	limiterLogMu.Lock()
@@ -49,7 +56,12 @@ func logLimiterStorageError(op string, err error) {
 }
 
 func (s *redisLimiterStorage) Get(key string) ([]byte, error) {
-	val, err := Rdb.Get(context.Background(), s.prefix+key).Bytes()
+	if Rdb == nil {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), limiterOpTimeout)
+	defer cancel()
+	val, err := Rdb.Get(ctx, s.prefix+key).Bytes()
 	if err == redis.Nil {
 		return nil, nil
 	}
@@ -61,14 +73,24 @@ func (s *redisLimiterStorage) Get(key string) ([]byte, error) {
 }
 
 func (s *redisLimiterStorage) Set(key string, val []byte, exp time.Duration) error {
-	if err := Rdb.Set(context.Background(), s.prefix+key, val, exp).Err(); err != nil {
+	if Rdb == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), limiterOpTimeout)
+	defer cancel()
+	if err := Rdb.Set(ctx, s.prefix+key, val, exp).Err(); err != nil {
 		logLimiterStorageError("SET", err)
 	}
 	return nil
 }
 
 func (s *redisLimiterStorage) Delete(key string) error {
-	if err := Rdb.Del(context.Background(), s.prefix+key).Err(); err != nil {
+	if Rdb == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), limiterOpTimeout)
+	defer cancel()
+	if err := Rdb.Del(ctx, s.prefix+key).Err(); err != nil {
 		logLimiterStorageError("DEL", err)
 	}
 	return nil
@@ -78,7 +100,11 @@ func (s *redisLimiterStorage) Delete(key string) error {
 // never calls this on the request path; it exists to satisfy the
 // Storage interface.
 func (s *redisLimiterStorage) Reset() error {
-	ctx := context.Background()
+	if Rdb == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), limiterResetTimeout)
+	defer cancel()
 	iter := Rdb.Scan(ctx, 0, s.prefix+"*", 100).Iterator()
 	for iter.Next(ctx) {
 		if err := Rdb.Del(ctx, iter.Val()).Err(); err != nil {

@@ -11,12 +11,13 @@ func TestRSSFeedURLSafety(t *testing.T) {
 		"http://168.63.129.16/", "http://core-api:8080/health", "http://LOCALHOST./",
 		"http://metadata.google.internal/", "http://kubernetes.default.svc/", "http://user:pass@example.com/",
 		"http://[2001:db8::1]/", "http://[2002:7f00:1::]/", "http://[3fff::1]/", "http://224.0.0.1/",
+		"http://example.com:25/feed", "https://example.com:8443/rss", "http://8.8.8.8:6379/feed",
 	} {
 		if validateFeedURL(raw) == nil {
 			t.Errorf("accepted %q", raw)
 		}
 	}
-	for _, raw := range []string{"https://feeds.npr.org/1001/rss.xml", "https://example.com./feed", "http://8.8.8.8/feed", "https://[2606:4700:4700::1111]/rss"} {
+	for _, raw := range []string{"https://feeds.npr.org/1001/rss.xml", "https://example.com./feed", "http://8.8.8.8/feed", "https://[2606:4700:4700::1111]/rss", "http://example.com:80/feed", "https://example.com:443/feed"} {
 		if err := validateFeedURL(raw); err != nil {
 			t.Errorf("rejected %q: %v", raw, err)
 		}

@@ -217,3 +217,29 @@ func TestInvalidateIdempotent(t *testing.T) {
 		t.Errorf("Redis ping failed after no-op invalidate: %v", err)
 	}
 }
+
+func TestQueueCacheInvalidationDropsWhenFullWithoutSpawning(t *testing.T) {
+	mr, cleanup := testsupport.MiniRedis(t)
+	defer cleanup()
+
+	h := &Hub{
+		registry:   &topicRegistry{},
+		dispatchCh: make(chan dispatchJob, 1),
+		invalCh:    make(chan string, 1),
+	}
+	// Fill the bounded invalidation channel with no consumer running.
+	h.queueCacheInvalidation("user-1")
+	mr.Set(platform.RedisDashboardCachePrefix+"user-2", `{"stale":true}`)
+
+	// Second distinct user hits the full queue and must drop without spawning
+	// an unbounded fallback goroutine that mutates Redis behind the pool's back.
+	h.queueCacheInvalidation("user-2")
+	time.Sleep(30 * time.Millisecond)
+
+	if !mr.Exists(platform.RedisDashboardCachePrefix + "user-2") {
+		t.Fatal("full invalCh spawned a fallback invalidation goroutine instead of dropping")
+	}
+	if _, pending := h.invalPending.Load("user-2"); pending {
+		t.Fatal("dropped user remained stuck in invalPending")
+	}
+}

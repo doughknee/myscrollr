@@ -26,6 +26,15 @@ type AdminRow struct {
 	Self       bool    `json:"self"`
 }
 
+func invalidateAdminAccessCache(sub string) {
+	if sub == "" || platform.Rdb == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_ = platform.Rdb.Del(ctx, platform.RedisAdminAccessPrefix+sub).Err()
+}
+
 func rfc3339(t *time.Time) *string {
 	if t == nil {
 		return nil
@@ -173,9 +182,9 @@ func HandleRemoveAdmin(c *fiber.Ctx) error {
 		})
 	}
 
-	var email string
+	var email, removedSub string
 	if err := tx.QueryRow(ctx,
-		`SELECT email FROM admin_users WHERE id = $1`, id).Scan(&email); err != nil {
+		`SELECT email, coalesce(logto_sub, '') FROM admin_users WHERE id = $1`, id).Scan(&email, &removedSub); err != nil {
 		if err == pgx.ErrNoRows {
 			return c.Status(fiber.StatusNotFound).JSON(platform.ErrorResponse{
 				Status: "error", Error: "No such admin",
@@ -204,6 +213,7 @@ func HandleRemoveAdmin(c *fiber.Ctx) error {
 	if err := tx.Commit(ctx); err != nil {
 		return c.SendStatus(fiber.StatusServiceUnavailable)
 	}
+	invalidateAdminAccessCache(removedSub)
 	log.Printf("[Admin] REVOKE %s removed by %s", email, me)
 	return c.JSON(fiber.Map{"status": "ok"})
 }

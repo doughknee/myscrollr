@@ -72,7 +72,7 @@ func linearGraphQL(ctx context.Context, query string, vars map[string]interface{
 		return fmt.Errorf("linear request: %w", err)
 	}
 	defer resp.Body.Close()
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		return fmt.Errorf("read response: %w", err)
 	}

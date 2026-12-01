@@ -2,6 +2,7 @@ package accounts
 
 import (
 	"bytes"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -274,7 +275,7 @@ func findActiveOneTimeToken(endpoint, m2mToken, email, ott string) error {
 	}
 	defer resp.Body.Close()
 
-	body, _ := io.ReadAll(resp.Body)
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxLogtoResponseBytes))
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("list returned %d: %s", resp.StatusCode, string(body))
 	}
@@ -292,7 +293,7 @@ func findActiveOneTimeToken(endpoint, m2mToken, email, ott string) error {
 
 	now := time.Now().UnixMilli()
 	for _, t := range tokens {
-		if t.Token != ott {
+		if subtle.ConstantTimeCompare([]byte(t.Token), []byte(ott)) != 1 {
 			continue
 		}
 		// Logto returned this filtered to status=active, but defense-
@@ -328,7 +329,7 @@ func findUserByEmail(endpoint, token, email string) (string, string, error) {
 	}
 	defer resp.Body.Close()
 
-	body, _ := io.ReadAll(resp.Body)
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxLogtoResponseBytes))
 	if resp.StatusCode != http.StatusOK {
 		return "", "", fmt.Errorf("search returned %d: %s", resp.StatusCode, string(body))
 	}
@@ -368,7 +369,7 @@ func userHasRole(endpoint, token, userID, roleID string) (bool, error) {
 	}
 	defer resp.Body.Close()
 
-	body, _ := io.ReadAll(resp.Body)
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxLogtoResponseBytes))
 	if resp.StatusCode != http.StatusOK {
 		return false, fmt.Errorf("roles returned %d: %s", resp.StatusCode, string(body))
 	}
@@ -405,7 +406,7 @@ func checkUsernameAvailable(endpoint, token, username string) (bool, error) {
 	}
 	defer resp.Body.Close()
 
-	body, _ := io.ReadAll(resp.Body)
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxLogtoResponseBytes))
 	if resp.StatusCode != http.StatusOK {
 		return false, fmt.Errorf("username search returned %d: %s", resp.StatusCode, string(body))
 	}
@@ -446,7 +447,7 @@ func updateUserPassword(endpoint, token, userID, password string) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxLogtoResponseBytes))
 		return fmt.Errorf("password update returned %d: %s", resp.StatusCode, string(body))
 	}
 
@@ -480,7 +481,7 @@ func updateUserIdentity(endpoint, token, userID, username, name string) error {
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxLogtoResponseBytes))
 		return fmt.Errorf("identity update returned %d: %s", resp.StatusCode, string(body))
 	}
 
@@ -519,7 +520,7 @@ func updateUserProfile(endpoint, token, userID, gender, birthdate, givenName, fa
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxLogtoResponseBytes))
 		return fmt.Errorf("profile update returned %d: %s", resp.StatusCode, string(body))
 	}
 

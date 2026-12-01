@@ -657,3 +657,89 @@ func TestReposMarksBrokenWhenGitHubRefuses(t *testing.T) {
 		t.Errorf("status = %q, want broken", status)
 	}
 }
+
+func TestConcurrentRefreshRotatesOnceAndSkipsMarkBrokenWhenAlreadyRotated(t *testing.T) {
+	f, _, app := setupDB(t)
+	f.refreshOK = true
+	seedConnection(t, "sub_concurrent", "ghu_first", 120) // inside 5m refreshSkew
+
+	// Fire two concurrent requests that both see the expiring token.
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			resp := do(t, app, "GET", fmt.Sprintf("/github/runs?repos=o/r%d", idx), "sub_concurrent")
+			out := decode[RunsResponse](t, resp)
+			if !out.Connected {
+				errs <- fmt.Errorf("request %d not connected: %+v", idx, out)
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+
+	f.mu.Lock()
+	refreshCalls := 0
+	for _, g := range f.tokenGrants {
+		if g == "refresh_token" {
+			refreshCalls++
+		}
+	}
+	f.mu.Unlock()
+	if refreshCalls != 1 {
+		t.Fatalf("refresh_token calls = %d, want 1", refreshCalls)
+	}
+	if status, _ := rowStatus(t, "sub_concurrent"); status != "ok" {
+		t.Fatalf("status after concurrent refresh = %q, want ok", status)
+	}
+
+	// Simulate a second replica that still held the pre-rotation connection
+	// struct and got errRefreshRefused after the winner saved ghr_refreshed:
+	// markBrokenIfUnchanged must detect the DB rotation and refuse to break it.
+	staleConn := &connection{
+		Sub:          "sub_concurrent",
+		AccessToken:  "ghu_first",
+		RefreshToken: "ghr_first",
+		Status:       "ok",
+	}
+	if marked := markBrokenIfUnchanged(context.Background(), staleConn, "refresh refused: bad_refresh_token"); marked {
+		t.Fatal("markBrokenIfUnchanged marked a rotated connection broken")
+	}
+	if status, _ := rowStatus(t, "sub_concurrent"); status != "ok" {
+		t.Fatalf("status after stale markBrokenIfUnchanged = %q, want ok", status)
+	}
+}
+
+func TestCallbackUpdateByInstallationIsRateLimited(t *testing.T) {
+	_, mr, app := setupDB(t)
+	state := connectState(t, app, "sub_inst_rl")
+	resp := do(t, app, "GET", "/github/callback?code=good-code&installation_id=9898&setup_action=install&state="+state, "")
+	if loc := resp.Header.Get("Location"); loc != "https://web.test/account?github=connected" {
+		t.Fatalf("install redirect = %q", loc)
+	}
+
+	// First unauthenticated update by installation_id succeeds and busts cache.
+	_ = mr.Set(keyRepos+userNS("sub_inst_rl"), `[]`)
+	resp = do(t, app, "GET", "/github/callback?installation_id=9898&setup_action=update", "")
+	if resp.StatusCode != fiber.StatusFound {
+		t.Fatalf("first update status = %d, want 302", resp.StatusCode)
+	}
+	if mr.Exists(keyRepos + userNS("sub_inst_rl")) {
+		t.Fatal("first update did not bust cache")
+	}
+
+	// Second immediate unauthenticated update for the same installation_id is rate-limited.
+	_ = mr.Set(keyRepos+userNS("sub_inst_rl"), `[]`)
+	resp = do(t, app, "GET", "/github/callback?installation_id=9898&setup_action=update", "")
+	if resp.StatusCode != fiber.StatusTooManyRequests {
+		t.Fatalf("second immediate update status = %d, want 429", resp.StatusCode)
+	}
+	if !mr.Exists(keyRepos + userNS("sub_inst_rl")) {
+		t.Fatal("rate-limited update still flushed cache")
+	}
+}

@@ -1,14 +1,13 @@
 package accounts
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 
 	"golang.org/x/sync/errgroup"
-
-	"github.com/brandon-relentnet/myscrollr/api/internal/platform"
 )
 
 // =============================================================================
@@ -104,25 +103,13 @@ func logtoGetJSON(path string, out any) error {
 		return fmt.Errorf("LOGTO_ENDPOINT not set")
 	}
 
-	token, err := getM2MToken()
-	if err != nil {
-		return err
-	}
-
-	req, err := http.NewRequest("GET", cfg.Endpoint+path, nil)
-	if err != nil {
-		return fmt.Errorf("create %s request: %w", path, err)
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-
-	client := &http.Client{Timeout: platform.LogtoM2MTokenTimeout}
-	resp, err := client.Do(req)
+	resp, err := doLogtoManagementRequest(context.Background(), http.MethodGet, cfg.Endpoint+path, nil)
 	if err != nil {
 		return fmt.Errorf("%s request failed: %w", path, err)
 	}
 	defer resp.Body.Close()
 
-	body, _ := io.ReadAll(resp.Body)
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxLogtoResponseBytes))
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("%s returned %d: %s", path, resp.StatusCode, string(body))
 	}

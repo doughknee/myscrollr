@@ -223,6 +223,11 @@ func HandleSubscriptionUpdated(event stripe.Event) error {
 		return nil
 	}
 
+	if sub.Customer == nil || sub.Customer.ID == "" {
+		log.Printf("[Stripe Webhook] Ignoring subscription.updated %s: missing customer", sub.ID)
+		return nil
+	}
+
 	// Look up user by Stripe customer ID
 	logtoSub, err := lookupLogtoSub(sub.Customer.ID)
 	if err != nil {
@@ -268,14 +273,14 @@ func HandleSubscriptionUpdated(event stripe.Event) error {
 	status := string(sub.Status)
 	// In stripe-go v82, CurrentPeriodEnd moved to SubscriptionItem
 	var periodEndUnix int64
-	if sub.Items != nil && len(sub.Items.Data) > 0 {
+	if sub.Items != nil && len(sub.Items.Data) > 0 && sub.Items.Data[0] != nil {
 		periodEndUnix = sub.Items.Data[0].CurrentPeriodEnd
 	}
 	periodEnd := time.Unix(periodEndUnix, 0)
 
 	// Determine plan from the first line item
 	plan := "unknown"
-	if sub.Items != nil && len(sub.Items.Data) > 0 {
+	if sub.Items != nil && len(sub.Items.Data) > 0 && sub.Items.Data[0] != nil && sub.Items.Data[0].Price != nil {
 		plan = planFromPriceID(sub.Items.Data[0].Price.ID)
 	}
 
@@ -332,6 +337,11 @@ func HandleSubscriptionDeleted(event stripe.Event) error {
 	var sub stripe.Subscription
 	if err := json.Unmarshal(event.Data.Raw, &sub); err != nil {
 		log.Printf("[Stripe Webhook] Failed to parse subscription.deleted: %v", err)
+		return nil
+	}
+
+	if sub.Customer == nil || sub.Customer.ID == "" {
+		log.Printf("[Stripe Webhook] Ignoring subscription.deleted %s: missing customer", sub.ID)
 		return nil
 	}
 
@@ -478,6 +488,11 @@ func handleTrialWillEnd(event stripe.Event) {
 	var sub stripe.Subscription
 	if err := json.Unmarshal(event.Data.Raw, &sub); err != nil {
 		log.Printf("[Stripe Webhook] Failed to parse trial_will_end: %v", err)
+		return
+	}
+
+	if sub.Customer == nil || sub.Customer.ID == "" {
+		log.Printf("[Stripe Webhook] Ignoring trial_will_end %s: missing customer", sub.ID)
 		return
 	}
 
