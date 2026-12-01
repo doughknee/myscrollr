@@ -4,11 +4,9 @@
 
 This is the authoritative product reference for support replies. Anything stated here is ground truth; the Policies section says what may and may not be repeated to a user.
 
-Current desktop version: **1.7.3**.
+Current desktop version: **1.8.0**.
 
-Current Beta version: **1.8.0-beta.4** (opt-in Beta channel, newer than Stable).
-
-<!-- source: github.com/doughknee/myscrollr/releases (newest published desktop release per channel) @ desktop-v1.7.3 -->
+<!-- source: github.com/doughknee/myscrollr/releases (newest published desktop release per channel) @ desktop-v1.8.0 -->
 
 ## Policies
 
@@ -781,8 +779,41 @@ Order matters here. Today the page opens with *Scroll mode*, which is the fourth
 
 ## Recent release notes
 
-<!-- source: github.com/doughknee/myscrollr/releases @ desktop-v1.7.3 -->
+<!-- source: github.com/doughknee/myscrollr/releases @ desktop-v1.8.0 -->
 The last 8 published releases, newest first, as users read them.
+
+### Scrollr 1.8.0 — Fill your display (`desktop-v1.8.0`, 2026-12-01)
+
+Scrollr 1.8.0 brings Fill this display to everyone, tells you plainly when something is wrong, and costs less to run.
+
+**Fill this display**
+- Turn a spare monitor into a full-screen Scrollr display. Choose **Page grid** or **Ticker strip**, adjust the reading size, and keep pinned items in the header. Layouts adapt to wide, short and portrait displays.
+- Move between pages with the arrows, keyboard or mouse wheel. Press **Escape** while the ticker is focused to return to docking.
+
+**When something goes wrong**
+- **Your bar keeps its data through an outage.** If Scrollr can't reach the service, the bar and the app keep showing your last dashboard. Loading, failed and empty are now three different screens, and a failed load has a Try again button.
+- **No more dead ends.** The update-required screen, a widget that fails to load, the Status page and Profile & plan all say what went wrong and offer a retry.
+- **A clear first step on a new account.** A new or empty account is told what to do next, on the bar itself.
+- **A bar that could not be placed is visible.** Settings → Ticker shows which display failed and has Try again.
+
+**Steadier**
+- **Live updates notice a dead connection.** After sleep or a network change, a connection that has gone quiet is dropped and reopened within about 45 seconds, instead of saying "live" while nothing arrives.
+- **Sign-in behaves.** Cancel on the sign-in screen really cancels. Signing out can no longer be undone by a refresh that was still in flight. A brief hiccup from the sign-in service no longer signs you out.
+- **Switching accounts leaves nothing behind.** The previous account's dashboard, profile and GitHub items are cleared in every window.
+- **Widget changes land in order.** Quick toggles are saved in the order you made them. Removing a widget removes its pins, and Undo brings them back.
+
+**Lighter**
+- **Much less work while idle.** The bar does roughly half the processor work it did when nothing is changing.
+
+**Updates, support and privacy**
+- **Clearer update status.** Settings → Updates labels the installed, newest and approved versions separately, and Stable and Beta release histories have their own tabs. An app left running for days rechecks for updates every six hours.
+- **Support form works for everyone.** You can send a message while signed out, and attachments show a running total against the real size limit.
+- **Safer and more private.** Links from the app open only http and https addresses. Crash reports no longer include your computer's name or your home folder path.
+- **Windows: screen space after an update.** With the bar docked, updating from this version onward releases the bar's reserved screen space before the installer runs.
+
+Known limits: when the bar shows a saved dashboard during an outage, it does not yet mark that data as old. The account chip says Offline in that case.
+
+Supported packages: Windows x64, macOS Apple Silicon and Linux x64. Linux AppImage is the qualified automatic-update format.
 
 ### Scrollr 1.7.3 — Update controls and reliability (`desktop-v1.7.3`, 2026-11-03)
 
@@ -844,11 +875,3 @@ Account data exports now include your saved custom feeds, with their names, cate
 When an account is permanently deleted after the existing undo period, its saved-feed associations and creator attribution are removed too. Shared feeds, articles, and other users' settings remain intact.
 
 This is a server update; no desktop download is required.
-
-### Server update - Account and feed abuse protection (`server-2026.10.22.2`, 2026-10-23)
-
-Scrollr now applies account suspensions to API requests and live updates, including sessions that were already connected.
-
-Custom RSS changes have account-level limits to curb automated abuse. Existing saved feeds, curated news sources, and ticker visibility controls continue to work; rejected changes leave the saved widget intact.
-
-Bot protection is also enabled on sign-in and signup. This is a server update; no desktop download is required.
