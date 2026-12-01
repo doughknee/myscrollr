@@ -57,7 +57,6 @@ tauri-plugin-single-instance = "2"
 tauri-plugin-log = "2"
 log = "0.4"
 sysinfo = "0.33"
-anyhow = "1"
 
 # Sentry — error monitoring for the native (Rust) process.
 # DSN is read at COMPILE TIME via option_env!("SENTRY_DSN_RUST"). The
@@ -109,6 +108,7 @@ objc2-foundation = { version = "0.3", features = [
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+anyhow = "1"
 keyring = { version = "3", features = ["sync-secret-service"] }
 # presence_linux.rs: logind + screensaver over D-Bus (SCROLLR-211). One
 # crate, on the tokio runtime Tauri already runs.

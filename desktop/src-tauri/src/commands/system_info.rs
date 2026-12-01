@@ -313,13 +313,25 @@ pub async fn get_system_info(
 /// All the actual work — runs inside `spawn_blocking`.
 fn get_system_info_blocking(inner: &SysInfoInner) -> Result<serde_json::Value, String> {
     let mut sys = inner.sys.lock().unwrap_or_else(|p| p.into_inner());
-    let mut components = inner.components.lock().unwrap_or_else(|p| p.into_inner());
-    let mut networks = inner.networks.lock().unwrap_or_else(|p| p.into_inner());
+    let mut components_guard = inner.components.lock().unwrap_or_else(|p| p.into_inner());
+    let mut networks_guard = inner.networks.lock().unwrap_or_else(|p| p.into_inner());
 
     sys.refresh_cpu_usage();
     sys.refresh_memory();
-    components.refresh(false);
-    networks.refresh(false);
+    let components = match components_guard.as_mut() {
+        Some(c) => {
+            c.refresh(false);
+            c
+        }
+        None => components_guard.insert(sysinfo::Components::new_with_refreshed_list()),
+    };
+    let networks = match networks_guard.as_mut() {
+        Some(n) => {
+            n.refresh(false);
+            n
+        }
+        None => networks_guard.insert(sysinfo::Networks::new_with_refreshed_list()),
+    };
 
     // ── Static info (cached after first poll) ────────────────────
     let mut static_guard = inner.static_info.lock().unwrap_or_else(|p| p.into_inner());

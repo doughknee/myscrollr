@@ -75,8 +75,8 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self' https://*; img-src 'self' data: blob: https://*; worker-src 'self' blob:",
-      "devCsp": "default-src 'self'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self' https://*; img-src 'self' data: blob: https://*; worker-src 'self' blob:",
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self' https://api.myscrollr.com https://auth.myscrollr.com https://api.open-meteo.com https://geocoding-api.open-meteo.com https://ipwho.is https://api.github.com https://*.ingest.us.sentry.io https://*.ingest.sentry.io; img-src 'self' data: blob: https://*; worker-src 'self' blob:",
+      "devCsp": "default-src 'self'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self' http://localhost:* http://127.0.0.1:* ws://localhost:* https://api.myscrollr.com https://auth.myscrollr.com https://api.open-meteo.com https://geocoding-api.open-meteo.com https://ipwho.is https://api.github.com https://*.ingest.us.sentry.io https://*.ingest.sentry.io; img-src 'self' data: blob: https://*; worker-src 'self' blob:",
       "capabilities": ["main-capability", "ticker-capability"]
     }
   }

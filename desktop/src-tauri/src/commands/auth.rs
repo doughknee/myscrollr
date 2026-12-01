@@ -5,6 +5,8 @@ use tauri::{Emitter, Manager};
 const AUTH_SERVER_ADDR: &str = "127.0.0.1:19284";
 const AUTH_SERVER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 const AUTH_SERVER_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+const MAX_CALLBACK_REQUEST_BYTES: usize = 16 * 1024;
+const CONNECTION_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 // HTML served back to the user's browser after the OAuth redirect lands
 // on our localhost callback. The page is what the user sees in the
@@ -279,6 +281,26 @@ fn run_auth_server<F>(
 ) where
     F: Fn(serde_json::Value),
 {
+    run_auth_server_with_conn_timeout(
+        listener,
+        running_handle,
+        stop_requested,
+        expected_state,
+        CONNECTION_READ_TIMEOUT,
+        emit_callback,
+    );
+}
+
+fn run_auth_server_with_conn_timeout<F>(
+    listener: std::net::TcpListener,
+    running_handle: AuthServerRunning,
+    stop_requested: AuthServerStop,
+    expected_state: Option<String>,
+    conn_timeout: std::time::Duration,
+    emit_callback: F,
+) where
+    F: Fn(serde_json::Value),
+{
     use std::io::{ErrorKind, Write};
 
     if let Err(err) = listener.set_nonblocking(true) {
@@ -302,23 +324,27 @@ fn run_auth_server<F>(
             Ok((mut stream, _)) => {
                 stream.set_nonblocking(true).ok();
 
-                let request = match read_callback_request(&mut stream, &stop_requested, started_at)
-                {
+                let request = match read_callback_request(
+                    &mut stream,
+                    &stop_requested,
+                    started_at,
+                    conn_timeout,
+                ) {
                     Some(r) => r,
                     None => {
-                        // Connection closed before a full HTTP request arrived
-                        // (preflight, dropped connection, etc.) — keep listening
+                        // Connection closed, timed out, or exceeded header cap
+                        // (preflight, dropped/stalled connection, etc.) — keep listening
                         continue;
                     }
                 };
 
-                // Only process requests to /callback — ignore favicon, prefetch,
-                // and other spurious requests the browser sends.
+                // Only process strict `GET /callback[?...]` requests — ignore
+                // favicon, prefetch, non-GET, and other spurious requests.
                 let first_line = request.lines().next().unwrap_or("");
                 // A callback for another attempt, or from another local page
                 // (D2-12), is not ours: keep waiting for the real one.
                 let state = extract_query_param(&request, "state");
-                if !first_line.contains("/callback")
+                if !is_valid_callback_request_line(first_line)
                     || (expected_state.is_some() && state != expected_state)
                 {
                     let _ =
@@ -373,17 +399,43 @@ fn run_auth_server<F>(
     finish_auth_server(&running_handle, &stop_requested);
 }
 
+/// Strict HTTP request-line validation (`SEC-2.4`): require method `GET`,
+/// exact `/callback` path (with optional `?query`), and `HTTP/1.x` version.
+fn is_valid_callback_request_line(first_line: &str) -> bool {
+    let mut parts = first_line.split_whitespace();
+    let Some(method) = parts.next() else {
+        return false;
+    };
+    let Some(target) = parts.next() else {
+        return false;
+    };
+    let Some(version) = parts.next() else {
+        return false;
+    };
+    if parts.next().is_some() {
+        return false;
+    }
+    method == "GET"
+        && (target == "/callback" || target.starts_with("/callback?"))
+        && version.starts_with("HTTP/1.")
+}
+
 fn read_callback_request(
     stream: &mut std::net::TcpStream,
     stop_requested: &AuthServerStop,
     started_at: std::time::Instant,
+    conn_timeout: std::time::Duration,
 ) -> Option<String> {
     use std::io::{ErrorKind, Read};
 
     let mut request = Vec::with_capacity(4096);
+    let conn_started = std::time::Instant::now();
 
     loop {
-        if stop_requested.0.load(Ordering::SeqCst) || started_at.elapsed() >= AUTH_SERVER_TIMEOUT {
+        if stop_requested.0.load(Ordering::SeqCst)
+            || started_at.elapsed() >= AUTH_SERVER_TIMEOUT
+            || conn_started.elapsed() >= conn_timeout
+        {
             return None;
         }
 
@@ -391,6 +443,12 @@ fn read_callback_request(
         match stream.read(&mut buf) {
             Ok(0) => return None,
             Ok(n) => {
+                if request.len().saturating_add(n) > MAX_CALLBACK_REQUEST_BYTES {
+                    log::warn!(
+                        "Auth server dropped oversized callback request (>{MAX_CALLBACK_REQUEST_BYTES} bytes)"
+                    );
+                    return None;
+                }
                 request.extend_from_slice(&buf[..n]);
                 if request.windows(4).any(|window| window == b"\r\n\r\n") {
                     return Some(String::from_utf8_lossy(&request).into_owned());
@@ -637,5 +695,95 @@ mod tests {
 
         assert!(!*running_handle.0.lock().expect("lock running flag"));
         assert!(!stop_requested.0.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn strict_callback_request_line_validation() {
+        assert!(is_valid_callback_request_line("GET /callback HTTP/1.1"));
+        assert!(is_valid_callback_request_line(
+            "GET /callback?code=a&state=b HTTP/1.1"
+        ));
+        assert!(is_valid_callback_request_line("GET /callback HTTP/1.0"));
+
+        for bad in [
+            "POST /callback?code=a&state=b HTTP/1.1",
+            "GET /evil/callback?code=a HTTP/1.1",
+            "GET /callback2?code=a HTTP/1.1",
+            "GET /foo?next=/callback HTTP/1.1",
+            "GET /callback HTTP/1.1 extra",
+            "GET /callback",
+            "",
+        ] {
+            assert!(
+                !is_valid_callback_request_line(bad),
+                "expected rejection for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn auth_server_drops_oversized_and_stalled_connections_then_accepts_real_callback() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test listener");
+        let addr = listener.local_addr().expect("read listener addr");
+        let running_handle = AuthServerRunning(Arc::new(Mutex::new(true)));
+        let stop_requested = AuthServerStop(Arc::new(AtomicBool::new(false)));
+        let payloads = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+
+        let running_for_thread = running_handle.clone();
+        let stop_for_thread = stop_requested.clone();
+        let payloads_for_thread = payloads.clone();
+        let thread = thread::spawn(move || {
+            run_auth_server_with_conn_timeout(
+                listener,
+                running_for_thread,
+                stop_for_thread,
+                Some("good-state".to_string()),
+                Duration::from_millis(150),
+                move |payload| {
+                    payloads_for_thread
+                        .lock()
+                        .expect("lock payload store")
+                        .push(payload);
+                },
+            );
+        });
+
+        // 1. Oversized (> 16 KiB) header flood is dropped safely.
+        {
+            let mut flood = TcpStream::connect(addr).expect("connect flood");
+            let junk = vec![b'A'; MAX_CALLBACK_REQUEST_BYTES + 2048];
+            let _ = flood.write_all(&junk);
+        }
+        thread::sleep(Duration::from_millis(50));
+
+        // 2. Stalled silent client times out at conn_timeout (150ms) and does not block the real redirect.
+        let _stalled = TcpStream::connect(addr).expect("connect stalled");
+        thread::sleep(Duration::from_millis(250));
+
+        // 3. Non-GET method on /callback is ignored (204).
+        {
+            let mut post_req = TcpStream::connect(addr).expect("connect post");
+            post_req
+                .write_all(b"POST /callback?code=bad&state=good-state HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                .expect("write post");
+            let mut buf = [0u8; 256];
+            let _ = std::io::Read::read(&mut post_req, &mut buf);
+        }
+        thread::sleep(Duration::from_millis(50));
+
+        // 4. Real GET /callback succeeds.
+        {
+            let mut ok_stream = TcpStream::connect(addr).expect("connect real callback");
+            ok_stream
+                .write_all(b"GET /callback?code=real&state=good-state HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                .expect("write real callback");
+        }
+
+        thread.join().expect("join auth server thread");
+
+        let payloads = payloads.lock().expect("lock payload store");
+        assert_eq!(payloads.len(), 1);
+        assert_eq!(payloads[0]["code"], "real");
+        assert_eq!(payloads[0]["state"], "good-state");
     }
 }

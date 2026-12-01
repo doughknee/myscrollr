@@ -42,8 +42,12 @@
     {
       "identifier": "http:default",
       "allow": [
-        { "url": "https://*/*" },
-        { "url": "http://localhost:*/*" }
+        { "url": "https://api.myscrollr.com/*" },
+        { "url": "https://auth.myscrollr.com/*" },
+        { "url": "https://api.open-meteo.com/*" },
+        { "url": "https://geocoding-api.open-meteo.com/*" },
+        { "url": "https://ipwho.is/*" },
+        { "url": "https://api.github.com/*" }
       ]
     }
   ]

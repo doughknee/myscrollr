@@ -1,3 +1,5 @@
+mod api_origin;
+mod auth_store;
 mod commands;
 mod compositor;
 mod presence;
@@ -113,6 +115,10 @@ fn before_send(
             }
         }
     }
+    // Automatic breadcrumbs and HTTP requests can carry credentials or URLs
+    // (SCROLLR-499 / SEC-4.2); mirror desktop/src/sentry.tsx.
+    event.breadcrumbs = Default::default();
+    event.request = None;
     event.user = None;
     // SCROLLR-449 (SC-2): the `contexts` integration fills this with the
     // computer's hostname, which often holds the user's real name.
@@ -148,9 +154,9 @@ fn init_sentry() -> sentry::ClientInitGuard {
 
         send_default_pii: false,
         attach_stacktrace: true,
-        max_breadcrumbs: 50,
+        max_breadcrumbs: 0,
 
-        traces_sample_rate: 0.1,
+        traces_sample_rate: 0.0,
 
         before_send: Some(Arc::new(before_send)),
 
@@ -173,7 +179,10 @@ pub fn run() {
         scope.set_tag("platform", std::env::consts::OS);
     });
 
-    purge_legacy_market_credential();
+    // PERF-23: run the 9 legacy keychain deletes off the main startup thread.
+    let _ = std::thread::Builder::new()
+        .name("purge-legacy-cred".into())
+        .spawn(purge_legacy_market_credential);
 
     // Windows: claim the main thread for STA (Single-Threaded Apartment)
     // mode before any plugin can initialize COM in MTA mode. Plugins like
@@ -239,19 +248,21 @@ pub fn run() {
 
     let app = builder
         .manage(presence::PresenceState::new())
+        .manage(auth_store::AuthTokenStore::new())
         .manage(state::SseHandle(Mutex::new(None)))
         .manage(state::AuthServerRunning(Arc::new(Mutex::new(false))))
         .manage(state::AuthServerStop(Arc::new(AtomicBool::new(false))))
         .manage(state::AuthServerAttempt(Mutex::new(None)))
         .manage(state::SysInfoState(Arc::new(state::SysInfoInner {
             sys: Mutex::new(sysinfo::System::new()),
-            components: Mutex::new(sysinfo::Components::new_with_refreshed_list()),
-            networks: Mutex::new(sysinfo::Networks::new_with_refreshed_list()),
+            components: Mutex::new(None),
+            networks: Mutex::new(None),
             static_info: Mutex::new(None),
         })))
         .invoke_handler(tauri::generate_handler![
             commands::updates::check_update_channel,
             commands::updates::prepare_stable_recovery,
+            commands::uptime::fetch_uptime_kuma,
             commands::window::position_ticker,
             commands::window::ticker_display,
             commands::window::list_monitors,
@@ -262,6 +273,10 @@ pub fn run() {
             commands::window::set_ticker_visible,
             commands::auth::start_auth_server,
             commands::auth::stop_auth_server,
+            auth_store::auth_save_tokens,
+            auth_store::auth_clear_tokens,
+            auth_store::auth_get_session,
+            auth_store::auth_refresh_tokens,
             commands::open_external::open_external,
             commands::sse::start_sse,
             commands::sse::stop_sse,
@@ -360,18 +375,52 @@ pub fn run() {
                 let _ = commands::window::show_app_window(app.handle().clone());
             }
 
+            // SEC-1.1: local dev HTTP scopes live only in debug builds so
+            // production capabilities never permit http://localhost:*/*.
+            #[cfg(debug_assertions)]
+            {
+                let dev_http = tauri::ipc::CapabilityBuilder::new("dev-localhost-http")
+                    .windows(["main", "ticker", "ticker-*"])
+                    .permission_scoped(
+                        "http:default",
+                        vec![
+                            serde_json::json!({ "url": "http://localhost:*/*" }),
+                            serde_json::json!({ "url": "http://127.0.0.1:*/*" }),
+                        ],
+                        Vec::<serde_json::Value>::new(),
+                    );
+                if let Err(err) = app.add_capability(dev_http) {
+                    log::warn!("could not register dev localhost HTTP capability: {err}");
+                }
+            }
+
+            // SEC-4.1: hydrate OS keyring / migrate any legacy plaintext tokens
+            // out of scrollr.json in the background on startup.
+            {
+                let app_handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Some(store) = app_handle.try_state::<auth_store::AuthTokenStore>() {
+                        store.ensure_loaded(Some(&app_handle)).await;
+                    }
+                });
+            }
+
             // An autostart entry written by an older build has no
             // `--autostart`, so it would keep opening the main window at
             // login. Writing it again (the plugin stamps the current args)
             // upgrades it; with launch at login off there is nothing to do.
+            // PERF-23: run off the main setup thread so startup doesn't block.
             {
-                use tauri_plugin_autostart::ManagerExt;
-                let launcher = app.autolaunch();
-                if launcher.is_enabled().unwrap_or(false) {
-                    if let Err(err) = launcher.enable() {
-                        log::warn!("could not refresh the autostart entry: {err}");
+                let app_handle = app.handle().clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    use tauri_plugin_autostart::ManagerExt;
+                    let launcher = app_handle.autolaunch();
+                    if launcher.is_enabled().unwrap_or(false) {
+                        if let Err(err) = launcher.enable() {
+                            log::warn!("could not refresh the autostart entry: {err}");
+                        }
                     }
-                }
+                });
             }
 
             Ok(())
@@ -515,6 +564,25 @@ mod crash_reports_tests {
             let s = s.as_deref().unwrap();
             assert!(!s.contains(&home) && s.contains('~'), "{s}");
         }
+    }
+
+    #[test]
+    fn before_send_clears_breadcrumbs_and_request() {
+        let _switch = hold_switch();
+        let mut event = sentry::protocol::Event::default();
+        event.breadcrumbs = vec![sentry::Breadcrumb {
+            message: Some("GET /events?token=secret".into()),
+            ..Default::default()
+        }]
+        .into();
+        event.request = Some(sentry::protocol::Request {
+            url: Some("https://api.myscrollr.com/events?token=secret".parse().unwrap()),
+            ..Default::default()
+        });
+        set_crash_reports(true);
+        let sent = before_send(event).unwrap();
+        assert!(sent.breadcrumbs.is_empty());
+        assert!(sent.request.is_none());
     }
 }
 
