@@ -120,7 +120,7 @@ export default function FinanceFeedTab({ mode: callerMode, feedContext, widgetId
   // Symbol → category lookup from the (full) catalog.
   const categoryMap = useMemo(() => {
     const map = new Map<string, string>();
-    if (catalog) {
+    if (Array.isArray(catalog)) {
       for (const sym of catalog) {
         if (sym.category) {
           map.set(sym.symbol, sym.category);

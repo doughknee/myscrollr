@@ -10,9 +10,6 @@ WORKDIR /app/desktop
 ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 COPY desktop/package.json desktop/package-lock.json ./
 RUN npm ci
-COPY myscrollr.com/scripts/ensure-motion-plus.mjs /app/myscrollr.com/scripts/ensure-motion-plus.mjs
-RUN --mount=type=secret,id=MOTION_PLUS_TOKEN,required=true \
-    MOTION_PLUS_TOKEN="$(cat /run/secrets/MOTION_PLUS_TOKEN)" npm run prebuild
 COPY desktop/embed.html desktop/vite.config.ts desktop/tsconfig.json ./
 COPY desktop/public ./public
 COPY desktop/scripts ./scripts

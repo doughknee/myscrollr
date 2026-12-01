@@ -186,14 +186,22 @@ func staffStreamAllowed(sub string) bool {
 	if err != nil {
 		return false
 	}
-	if platform.Rdb != nil && staffAccessTTL > 0 {
-		val := "0"
-		if allowed {
-			val = "1"
-		}
-		wctx, wcancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-		_ = platform.Rdb.Set(wctx, cacheKey, val, staffAccessTTL).Err()
-		wcancel()
-	}
+	cacheStaffVerdict(cacheKey, allowed)
 	return allowed
+}
+
+// cacheStaffVerdict stores a definitive DB answer. A positive answer uses SetNX
+// so it can never overwrite the "0" tombstone a concurrent admin removal wrote
+// after this check read the database; a negative answer always wins.
+func cacheStaffVerdict(cacheKey string, allowed bool) {
+	if platform.Rdb == nil || staffAccessTTL <= 0 {
+		return
+	}
+	wctx, wcancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer wcancel()
+	if allowed {
+		_ = platform.Rdb.SetNX(wctx, cacheKey, "1", staffAccessTTL).Err()
+		return
+	}
+	_ = platform.Rdb.Set(wctx, cacheKey, "0", staffAccessTTL).Err()
 }

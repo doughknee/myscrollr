@@ -26,6 +26,24 @@ type AdminRow struct {
 	Self       bool    `json:"self"`
 }
 
+// adminRevocationTTL matches events.staffAccessTTL: how long a revocation
+// tombstone outlives the removal, covering any in-flight cache fill.
+const adminRevocationTTL = 60 * time.Second
+
+// revokeAdminAccessCache writes a "0" tombstone instead of deleting the key, so
+// a staff-stream check that read "allowed" from the DB before the removal can
+// never repopulate the cache with "1" (events uses SetNX for that).
+func revokeAdminAccessCache(sub string) {
+	if sub == "" || platform.Rdb == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_ = platform.Rdb.Set(ctx, platform.RedisAdminAccessPrefix+sub, "0", adminRevocationTTL).Err()
+}
+
+// invalidateAdminAccessCache drops any cached verdict (including a revocation
+// tombstone) when access is granted, so it takes effect immediately.
 func invalidateAdminAccessCache(sub string) {
 	if sub == "" || platform.Rdb == nil {
 		return
@@ -213,7 +231,7 @@ func HandleRemoveAdmin(c *fiber.Ctx) error {
 	if err := tx.Commit(ctx); err != nil {
 		return c.SendStatus(fiber.StatusServiceUnavailable)
 	}
-	invalidateAdminAccessCache(removedSub)
+	revokeAdminAccessCache(removedSub)
 	log.Printf("[Admin] REVOKE %s removed by %s", email, me)
 	return c.JSON(fiber.Map{"status": "ok"})
 }

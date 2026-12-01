@@ -378,7 +378,7 @@ function SysmonFeedBody({ mode: feedMode }: FeedTabProps) {
                           {iface.name}
                         </div>
                         <div className="flex items-center gap-2">
-                          <span className="text-xs font-mono text-emerald-400/90 tabular-nums">
+                          <span className="text-xs font-mono text-up/90 tabular-nums">
                             {"↑"} {formatRate(iface.txBytes, POLL_INTERVAL)}
                           </span>
                           <span className="text-[10px] font-mono text-fg-3">

@@ -336,6 +336,16 @@ func HandleRequestPasswordReset(c *fiber.Ctx) error {
 	}
 	defer releaseInFlight()
 
+	// A concurrent request may have sent (and recorded) between the first check
+	// and our claim; check again now that we hold the in-flight lock.
+	if allowed, retryAfter := allowedByPasswordResetLimit(userID); !allowed {
+		c.Set("Retry-After", fmt.Sprintf("%d", int(retryAfter.Seconds())))
+		return c.Status(fiber.StatusTooManyRequests).JSON(platform.ErrorResponse{
+			Status: "error",
+			Error:  "Password reset already requested. Please try again later.",
+		})
+	}
+
 	signInURL := strings.TrimRight(os.Getenv("LOGTO_ENDPOINT"), "/")
 	if signInURL == "" {
 		signInURL = "https://auth.myscrollr.com"

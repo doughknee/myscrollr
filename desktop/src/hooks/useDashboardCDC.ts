@@ -42,8 +42,10 @@ interface SSEPayload {
 // exact same event locally (SCROLLR-493).
 const cdcMergedDashboards = new WeakSet<DashboardResponse>();
 
-export function isCDCMergedDashboard(dashboard: DashboardResponse): boolean {
-  return cdcMergedDashboards.has(dashboard);
+export function isCDCMergedDashboard(
+  dashboard: DashboardResponse | undefined,
+): boolean {
+  return !!dashboard && cdcMergedDashboards.has(dashboard);
 }
 
 // ── Merge helpers ────────────────────────────────────────────────
@@ -144,11 +146,18 @@ export function useDashboardCDC(): void {
   useTauriListener<SSEPayload>(
     "sse-event",
     (event) => {
-      const records = event.payload?.data;
-      if (!Array.isArray(records) || records.length === 0) return;
+      const raw = event.payload?.data;
+      if (!Array.isArray(raw)) return;
+      const records = raw.filter((r): r is CDCRecord =>
+        Boolean(r && typeof r === "object"),
+      );
+      if (records.length === 0) return;
 
       // ── Merge into dashboard cache ──────────────────────────
-      queryClient.setQueryData<DashboardResponse>(
+      // structuralSharing (replaceEqualDeep) may store a different reference
+      // than the one the updater returned, so track the stored object.
+      let didChange = false;
+      const stored = queryClient.setQueryData<DashboardResponse>(
         queryKeys.dashboard,
         (old) => {
           if (!old) return old;
@@ -188,10 +197,11 @@ export function useDashboardCDC(): void {
             data: nextData,
             widgets: nextWidgets,
           };
-          cdcMergedDashboards.add(merged);
+          didChange = true;
           return merged;
         },
       );
+      if (didChange && stored) cdcMergedDashboards.add(stored);
 
       // ── Safety-net refetch ──────────────────────────────────
       // A full dashboard re-fetch after a short delay ensures the

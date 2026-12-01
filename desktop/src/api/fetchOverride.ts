@@ -9,8 +9,6 @@ import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
 import { API_HOST } from "../config";
 import { CLIENT_USER_AGENT } from "./userAgent";
 
-export { CLIENT_USER_AGENT };
-
 const nativeFetch = window.fetch.bind(window);
 
 window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {

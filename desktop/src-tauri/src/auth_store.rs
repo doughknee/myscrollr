@@ -3,8 +3,12 @@
 //!
 //! Design:
 //! - Logto `access_token` and `refresh_token` are persisted in the OS secure
-//!   credential store (`keyring`, service `"com.scrollr.desktop"`, entry
-//!   `"oauth_tokens"`) and cached in a Rust `tokio::sync::RwLock`.
+//!   credential store (`keyring`, service `"com.scrollr.desktop"`) and cached in
+//!   a Rust `tokio::sync::RwLock`. Windows Credential Manager caps a secret at
+//!   2,560 bytes, so they live in two entries: `"oauth_refresh"` (refresh token
+//!   + metadata, always tiny) and `"oauth_access"` (the raw access token, kept
+//!   in memory only when it is too big). The old single `"oauth_tokens"` entry
+//!   is read as a fallback and removed on the next write.
 //! - Plaintext tokens are never written to `scrollr.json`. On first load, any
 //!   legacy `scrollr:auth` entry containing `accessToken`/`refreshToken` is
 //!   migrated into the keyring and scrubbed down to non-secret session metadata
@@ -26,7 +30,11 @@ use tauri::{AppHandle, Manager};
 use tokio::sync::{Mutex, RwLock};
 
 const KEYRING_SERVICE: &str = "com.scrollr.desktop";
-const KEYRING_ENTRY: &str = "oauth_tokens";
+const ENTRY_REFRESH: &str = "oauth_refresh";
+const ENTRY_ACCESS: &str = "oauth_access";
+const ENTRY_LEGACY: &str = "oauth_tokens";
+/// Longest access token written to its own entry (Windows: 2,560 bytes of UTF-16).
+const MAX_ACCESS_CHARS: usize = 1200;
 const REFRESH_BUFFER_MS: i64 = 60_000;
 const MIN_REFRESH_INTERVAL_MS: i64 = 5 * 60_000;
 const FORCED_REFRESH_FLOOR_MS: i64 = 60_000;
@@ -85,37 +93,123 @@ trait TokenBackend: Send + Sync {
     fn delete(&self) -> Result<(), BackendError>;
 }
 
-struct KeyringBackend;
+/// Named secret slots; `OsSlots` is the OS keyring, tests use a map.
+trait Slots: Send + Sync {
+    fn get(&self, name: &str) -> Result<Option<String>, String>;
+    fn set(&self, name: &str, value: &str) -> Result<(), String>;
+    fn remove(&self, name: &str) -> Result<(), String>;
+}
 
-impl TokenBackend for KeyringBackend {
-    fn read(&self) -> Result<StoredTokens, BackendError> {
-        let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ENTRY)
-            .map_err(|e| BackendError::Unavailable(e.to_string()))?;
-        match entry.get_password() {
-            Ok(raw) => serde_json::from_str(&raw)
-                .map_err(|e| BackendError::Unavailable(format!("corrupt keyring payload: {e}"))),
-            Err(keyring::Error::NoEntry) => Err(BackendError::NotFound),
-            Err(e) => Err(BackendError::Unavailable(e.to_string())),
+struct OsSlots;
+
+impl OsSlots {
+    fn entry(name: &str) -> Result<keyring::Entry, String> {
+        keyring::Entry::new(KEYRING_SERVICE, name).map_err(|e| e.to_string())
+    }
+}
+
+impl Slots for OsSlots {
+    fn get(&self, name: &str) -> Result<Option<String>, String> {
+        match Self::entry(name)?.get_password() {
+            Ok(v) => Ok(Some(v)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(e.to_string()),
         }
+    }
+
+    fn set(&self, name: &str, value: &str) -> Result<(), String> {
+        Self::entry(name)?.set_password(value).map_err(|e| e.to_string())
+    }
+
+    fn remove(&self, name: &str) -> Result<(), String> {
+        match Self::entry(name)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+}
+
+/// The small half of the session: everything except the access token.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RefreshBlob {
+    refresh_token: Option<String>,
+    user_sub: Option<String>,
+    expires_at: i64,
+    refreshed_at: Option<i64>,
+}
+
+struct SplitBackend<S: Slots> {
+    slots: S,
+}
+
+type KeyringBackend = SplitBackend<OsSlots>;
+
+impl<S: Slots> SplitBackend<S> {
+    fn unavailable(e: impl std::fmt::Display) -> BackendError {
+        BackendError::Unavailable(e.to_string())
+    }
+}
+
+impl<S: Slots> TokenBackend for SplitBackend<S> {
+    fn read(&self) -> Result<StoredTokens, BackendError> {
+        let Some(raw) = self.slots.get(ENTRY_REFRESH).map_err(Self::unavailable)? else {
+            // Fall back to the single-entry layout and migrate it.
+            let Some(raw) = self.slots.get(ENTRY_LEGACY).map_err(Self::unavailable)? else {
+                return Err(BackendError::NotFound);
+            };
+            let tokens: StoredTokens = serde_json::from_str(&raw)
+                .map_err(|e| Self::unavailable(format!("corrupt keyring payload: {e}")))?;
+            let _ = self.write(&tokens); // write() drops the legacy entry on success
+            return Ok(tokens);
+        };
+        let blob: RefreshBlob = serde_json::from_str(&raw)
+            .map_err(|e| Self::unavailable(format!("corrupt keyring payload: {e}")))?;
+        let access = self
+            .slots
+            .get(ENTRY_ACCESS)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        // No stored access token: report it expired so the first caller refreshes.
+        let have_access = !access.is_empty();
+        Ok(StoredTokens {
+            access_token: access,
+            refresh_token: blob.refresh_token,
+            expires_at: if have_access { blob.expires_at } else { 0 },
+            user_sub: blob.user_sub,
+            refreshed_at: if have_access { blob.refreshed_at } else { None },
+        })
     }
 
     fn write(&self, tokens: &StoredTokens) -> Result<(), BackendError> {
-        let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ENTRY)
-            .map_err(|e| BackendError::Unavailable(e.to_string()))?;
-        let raw = serde_json::to_string(tokens)
-            .map_err(|e| BackendError::Unavailable(format!("serialize tokens: {e}")))?;
-        entry
-            .set_password(&raw)
-            .map_err(|e| BackendError::Unavailable(e.to_string()))
+        let blob = serde_json::to_string(&RefreshBlob {
+            refresh_token: tokens.refresh_token.clone(),
+            user_sub: tokens.user_sub.clone(),
+            expires_at: tokens.expires_at,
+            refreshed_at: tokens.refreshed_at,
+        })
+        .map_err(|e| Self::unavailable(format!("serialize tokens: {e}")))?;
+        self.slots.set(ENTRY_REFRESH, &blob).map_err(Self::unavailable)?;
+        // An oversized or unwritable access token stays in memory only; the
+        // refresh token above is what keeps the user signed in across restarts.
+        let stored = tokens.access_token.chars().count() <= MAX_ACCESS_CHARS
+            && self.slots.set(ENTRY_ACCESS, &tokens.access_token).is_ok();
+        if !stored {
+            let _ = self.slots.remove(ENTRY_ACCESS);
+        }
+        let _ = self.slots.remove(ENTRY_LEGACY);
+        Ok(())
     }
 
     fn delete(&self) -> Result<(), BackendError> {
-        let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ENTRY)
-            .map_err(|e| BackendError::Unavailable(e.to_string()))?;
-        match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(BackendError::Unavailable(e.to_string())),
+        let mut result = Ok(());
+        for name in [ENTRY_REFRESH, ENTRY_ACCESS, ENTRY_LEGACY] {
+            if let Err(e) = self.slots.remove(name) {
+                result = Err(Self::unavailable(e));
+            }
         }
+        result
     }
 }
 
@@ -124,6 +218,9 @@ pub struct AuthTokenStore {
     tokens: RwLock<Option<StoredTokens>>,
     loaded: Mutex<bool>,
     refresh_lock: Mutex<()>,
+    /// Serializes every write to the keyring and `tokens`. Lock order is
+    /// always `refresh_lock` -> `mutation_lock`.
+    mutation_lock: Mutex<()>,
     generation: AtomicU64,
     keyring_warned: AtomicBool,
     backend: Arc<dyn TokenBackend>,
@@ -131,7 +228,7 @@ pub struct AuthTokenStore {
 
 impl AuthTokenStore {
     pub fn new() -> Self {
-        Self::with_backend(Arc::new(KeyringBackend))
+        Self::with_backend(Arc::new(KeyringBackend { slots: OsSlots }))
     }
 
     fn with_backend(backend: Arc<dyn TokenBackend>) -> Self {
@@ -139,6 +236,7 @@ impl AuthTokenStore {
             tokens: RwLock::new(None),
             loaded: Mutex::new(false),
             refresh_lock: Mutex::new(()),
+            mutation_lock: Mutex::new(()),
             generation: AtomicU64::new(0),
             keyring_warned: AtomicBool::new(false),
             backend,
@@ -179,6 +277,7 @@ impl AuthTokenStore {
                         {
                             Ok(Ok(())) => {
                                 log::info!("[auth] migrated legacy OAuth tokens to OS keyring");
+                                scrub_legacy_store_secrets(app);
                             }
                             Ok(Err(BackendError::Unavailable(e))) => {
                                 self.warn_keyring_once("migration", &e);
@@ -205,28 +304,36 @@ impl AuthTokenStore {
         *loaded = true;
     }
 
-    pub async fn save(&self, tokens: StoredTokens) {
+    pub async fn save(&self, tokens: StoredTokens, app: Option<&AppHandle>) {
         let mut loaded = self.loaded.lock().await;
         *loaded = true;
         drop(loaded);
 
+        let _m = self.mutation_lock.lock().await;
         self.generation.fetch_add(1, Ordering::SeqCst);
-        let backend = self.backend.clone();
-        let to_store = tokens.clone();
-        match tokio::task::spawn_blocking(move || backend.write(&to_store)).await {
-            Ok(Ok(())) => {}
-            Ok(Err(BackendError::Unavailable(e))) => self.warn_keyring_once("save", &e),
-            Ok(Err(BackendError::NotFound)) => {}
-            Err(e) => self.warn_keyring_once("save", &e.to_string()),
-        }
+        self.persist_locked(&tokens, app, "save").await;
         *self.tokens.write().await = Some(tokens);
     }
 
-    pub async fn clear(&self) {
+    pub async fn clear(&self, app: Option<&AppHandle>) {
         let mut loaded = self.loaded.lock().await;
         *loaded = true;
         drop(loaded);
 
+        let _m = self.mutation_lock.lock().await;
+        self.clear_locked(app).await;
+    }
+
+    /// Clear only if no sign-in/out happened since `gen` was read.
+    async fn clear_if_generation(&self, gen: u64, app: Option<&AppHandle>) {
+        let _m = self.mutation_lock.lock().await;
+        if self.generation.load(Ordering::SeqCst) == gen {
+            self.clear_locked(app).await;
+        }
+    }
+
+    /// Caller holds `mutation_lock`.
+    async fn clear_locked(&self, app: Option<&AppHandle>) {
         self.generation.fetch_add(1, Ordering::SeqCst);
         *self.tokens.write().await = None;
         let backend = self.backend.clone();
@@ -235,6 +342,26 @@ impl AuthTokenStore {
             Ok(Err(BackendError::Unavailable(e))) => self.warn_keyring_once("clear", &e),
             Ok(Err(BackendError::NotFound)) => {}
             Err(e) => self.warn_keyring_once("clear", &e.to_string()),
+        }
+        if let Some(app) = app {
+            scrub_legacy_store_secrets(app);
+        }
+    }
+
+    /// Write to the backend; scrub legacy plaintext only if that succeeded.
+    /// Caller holds `mutation_lock`.
+    async fn persist_locked(&self, tokens: &StoredTokens, app: Option<&AppHandle>, action: &str) {
+        let backend = self.backend.clone();
+        let to_store = tokens.clone();
+        match tokio::task::spawn_blocking(move || backend.write(&to_store)).await {
+            Ok(Ok(())) => {
+                if let Some(app) = app {
+                    scrub_legacy_store_secrets(app);
+                }
+            }
+            Ok(Err(BackendError::Unavailable(e))) => self.warn_keyring_once(action, &e),
+            Ok(Err(BackendError::NotFound)) => {}
+            Err(e) => self.warn_keyring_once(action, &e.to_string()),
         }
     }
 
@@ -293,13 +420,14 @@ impl AuthTokenStore {
             .filter(|s| !s.is_empty())
             .map(String::from)
         else {
-            self.clear().await;
+            self.clear_if_generation(gen, app).await;
             return AuthRefreshResult::InvalidGrant;
         };
 
         let client = match reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
         {
             Ok(c) => c,
@@ -353,9 +481,7 @@ impl AuthTokenStore {
                 text
             };
             if matches!(status.as_u16(), 400 | 401) && capped.contains("invalid_grant") {
-                if self.generation.load(Ordering::SeqCst) == gen {
-                    self.clear().await;
-                }
+                self.clear_if_generation(gen, app).await;
                 return AuthRefreshResult::InvalidGrant;
             }
             return AuthRefreshResult::TransientError {
@@ -392,11 +518,6 @@ impl AuthTokenStore {
             }
         };
 
-        // Final generation check before persisting rotated tokens.
-        if self.generation.load(Ordering::SeqCst) != gen {
-            return AuthRefreshResult::SignedOut;
-        }
-
         let refreshed_at = now_ms();
         let claims = decode_jwt_payload(&token_res.access_token);
         let expires_at = claims
@@ -411,20 +532,20 @@ impl AuthTokenStore {
 
         let updated = StoredTokens {
             access_token: token_res.access_token,
-            refresh_token: token_res.refresh_token,
+            // Keep the old refresh token when the server does not rotate it.
+            refresh_token: token_res.refresh_token.or_else(|| current.refresh_token.clone()),
             expires_at,
             user_sub,
             refreshed_at: Some(refreshed_at),
         };
 
-        let backend = self.backend.clone();
-        let to_store = updated.clone();
-        match tokio::task::spawn_blocking(move || backend.write(&to_store)).await {
-            Ok(Ok(())) => {}
-            Ok(Err(BackendError::Unavailable(e))) => self.warn_keyring_once("refresh save", &e),
-            Ok(Err(BackendError::NotFound)) => {}
-            Err(e) => self.warn_keyring_once("refresh save", &e.to_string()),
+        // Commit under `mutation_lock` and re-check the generation INSIDE it, so a
+        // completed clear() or newer save() can never be undone by this refresh.
+        let _m = self.mutation_lock.lock().await;
+        if self.generation.load(Ordering::SeqCst) != gen {
+            return AuthRefreshResult::SignedOut;
         }
+        self.persist_locked(&updated, app, "refresh save").await;
         *self.tokens.write().await = Some(updated.clone());
 
         AuthRefreshResult::Ok {
@@ -469,6 +590,7 @@ pub(crate) async fn get_internal_session(app: &AppHandle) -> Option<SessionView>
     None
 }
 
+#[cfg(test)]
 /// Extract non-secret tier string from JWT `roles` claim for metadata hydration.
 fn extract_tier_from_jwt(jwt: &str) -> &'static str {
     let Some(payload) = decode_jwt_payload(jwt) else {
@@ -491,8 +613,9 @@ fn extract_tier_from_jwt(jwt: &str) -> &'static str {
     }
 }
 
+#[cfg(test)]
 /// Build the token-free metadata JSON kept in `scrollr.json` under `scrollr:auth`.
-pub(crate) fn metadata_json(tokens: &StoredTokens) -> serde_json::Value {
+fn metadata_json(tokens: &StoredTokens) -> serde_json::Value {
     let mut obj = serde_json::Map::new();
     obj.insert("userSub".into(), serde_json::json!(tokens.user_sub));
     obj.insert("expiresAt".into(), serde_json::json!(tokens.expires_at));
@@ -514,8 +637,8 @@ pub(crate) fn metadata_json(tokens: &StoredTokens) -> serde_json::Value {
     serde_json::Value::Object(obj)
 }
 
-/// Migrate legacy plaintext `scrollr:auth` tokens from `scrollr.json`, replacing
-/// the store entry with token-free session metadata.
+/// Read legacy plaintext `scrollr:auth` tokens from `scrollr.json`. Does not
+/// scrub them: callers do that only once the keyring write succeeded.
 fn migrate_legacy_store_tokens(app: &AppHandle) -> Option<StoredTokens> {
     use tauri_plugin_store::StoreExt;
     let store = app.store("scrollr.json").ok()?;
@@ -545,9 +668,6 @@ fn migrate_legacy_store_tokens(app: &AppHandle) -> Option<StoredTokens> {
         refreshed_at,
     };
 
-    // Scrub plaintext secrets from scrollr.json while preserving non-secret metadata.
-    store.set("scrollr:auth", metadata_json(&tokens));
-    let _ = store.save();
     Some(tokens)
 }
 
@@ -619,13 +739,16 @@ pub async fn auth_save_tokens(
     if tokens.access_token.is_empty() {
         return Err("access_token must not be empty".into());
     }
-    state.save(tokens).await;
+    state.save(tokens, Some(window.app_handle())).await;
     Ok(())
 }
 
 #[tauri::command]
-pub async fn auth_clear_tokens(state: tauri::State<'_, AuthTokenStore>) -> Result<(), String> {
-    state.clear().await;
+pub async fn auth_clear_tokens(
+    app: AppHandle,
+    state: tauri::State<'_, AuthTokenStore>,
+) -> Result<(), String> {
+    state.clear(Some(&app)).await;
     Ok(())
 }
 
@@ -775,12 +898,12 @@ mod tests {
                 user_sub: Some("u-1".into()),
                 refreshed_at: Some(now_ms()),
             };
-            store.save(tokens).await;
+            store.save(tokens, None).await;
             let session = store.get_session(None).await.unwrap();
             assert_eq!(session.access_token, "tok-1");
             assert!(session.has_refresh_token);
 
-            store.clear().await;
+            store.clear(None).await;
             assert!(store.get_session(None).await.is_none());
         });
     }
@@ -827,7 +950,7 @@ mod tests {
                     expires_at: now_ms() - 10_000,
                     user_sub: Some("u-1".into()),
                     refreshed_at: None,
-                })
+                }, None)
                 .await;
 
             let base = format!("http://{addr}");
@@ -885,7 +1008,7 @@ mod tests {
                     expires_at: now_ms() - 10_000,
                     user_sub: Some("u-1".into()),
                     refreshed_at: None,
-                })
+                }, None)
                 .await;
 
             // 429 must keep tokens intact
@@ -917,7 +1040,7 @@ mod tests {
                     expires_at: now_ms() + 3_600_000,
                     user_sub: Some("u-1".into()),
                     refreshed_at: Some(now_ms()),
-                })
+                }, None)
                 .await;
 
             // Unreachable URL proves no HTTP call is attempted when within the 60s floor.
@@ -931,5 +1054,140 @@ mod tests {
                 other => panic!("expected floor short-circuit, got {other:?}"),
             }
         });
+    }
+
+    /// Slots that reject anything over the Windows Credential Manager limit
+    /// (2,560 bytes = 1,280 UTF-16 units).
+    struct CappedSlots(std::sync::Mutex<std::collections::HashMap<String, String>>);
+
+    impl Slots for CappedSlots {
+        fn get(&self, name: &str) -> Result<Option<String>, String> {
+            Ok(self.0.lock().unwrap().get(name).cloned())
+        }
+        fn set(&self, name: &str, value: &str) -> Result<(), String> {
+            if value.encode_utf16().count() > 1280 {
+                return Err("credential too large".into());
+            }
+            self.0.lock().unwrap().insert(name.into(), value.into());
+            Ok(())
+        }
+        fn remove(&self, name: &str) -> Result<(), String> {
+            self.0.lock().unwrap().remove(name);
+            Ok(())
+        }
+    }
+
+    fn big_tokens(access_len: usize) -> StoredTokens {
+        StoredTokens {
+            access_token: "a".repeat(access_len),
+            refresh_token: Some("r".repeat(500)),
+            expires_at: now_ms() + 3_600_000,
+            user_sub: Some("u-1".into()),
+            refreshed_at: Some(now_ms()),
+        }
+    }
+
+    #[test]
+    fn split_backend_round_trips_within_the_credential_size_limit() {
+        let b = SplitBackend { slots: CappedSlots(Default::default()) };
+        let t = big_tokens(1200);
+        b.write(&t).unwrap();
+        assert_eq!(b.read().unwrap(), t);
+
+        // A 1,500-char JWT does not fit: the refresh token still persists and
+        // the session comes back expired so the first caller refreshes.
+        let t = big_tokens(1500);
+        b.write(&t).unwrap();
+        let back = b.read().unwrap();
+        assert_eq!(back.refresh_token, t.refresh_token);
+        assert_eq!(back.user_sub, t.user_sub);
+        assert!(back.access_token.is_empty());
+        assert_eq!(back.expires_at, 0);
+    }
+
+    #[test]
+    fn split_backend_migrates_and_clears_the_legacy_entry() {
+        let b = SplitBackend { slots: CappedSlots(Default::default()) };
+        let t = big_tokens(300);
+        b.slots.set(ENTRY_LEGACY, &serde_json::to_string(&t).unwrap()).unwrap();
+        assert_eq!(b.read().unwrap(), t);
+        assert!(b.slots.get(ENTRY_LEGACY).unwrap().is_none());
+        assert!(b.slots.get(ENTRY_REFRESH).unwrap().is_some());
+        b.delete().unwrap();
+        assert!(matches!(b.read(), Err(BackendError::NotFound)));
+    }
+
+    fn serve_once(body: String, delay_ms: u64) -> (String, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            std::thread::sleep(Duration::from_millis(delay_ms));
+            let resp = format!(
+                "HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: {}
+Connection: close
+
+{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    fn expired(access: &str, refresh: &str) -> StoredTokens {
+        StoredTokens {
+            access_token: access.into(),
+            refresh_token: Some(refresh.into()),
+            expires_at: now_ms() - 10_000,
+            user_sub: Some("u-1".into()),
+            refreshed_at: None,
+        }
+    }
+
+    #[test]
+    fn refresh_response_without_refresh_token_keeps_the_existing_one() {
+        let (url, srv) = serve_once(r#"{"access_token":"new-tok","expires_in":3600}"#.into(), 0);
+        tauri::async_runtime::block_on(async {
+            let backend = Arc::new(MemoryBackend::new());
+            let store = AuthTokenStore::with_backend(backend.clone());
+            store.save(expired("old-tok", "rt-1"), None).await;
+
+            let res = store.refresh_tokens_inner(None, &url, None, true).await;
+            assert!(matches!(res, AuthRefreshResult::Ok { .. }), "{res:?}");
+            let saved = backend.slot.lock().unwrap().clone().unwrap();
+            assert_eq!(saved.access_token, "new-tok");
+            assert_eq!(saved.refresh_token.as_deref(), Some("rt-1"));
+        });
+        srv.join().unwrap();
+    }
+
+    #[test]
+    fn clear_during_an_in_flight_refresh_is_never_undone() {
+        let (url, srv) = serve_once(
+            r#"{"access_token":"new-tok","refresh_token":"rt-2","expires_in":3600}"#.into(),
+            300,
+        );
+        tauri::async_runtime::block_on(async {
+            let backend = Arc::new(MemoryBackend::new());
+            let store = Arc::new(AuthTokenStore::with_backend(backend.clone()));
+            store.save(expired("old-tok", "rt-1"), None).await;
+
+            let s = store.clone();
+            let refresh =
+                tokio::spawn(async move { s.refresh_tokens_inner(None, &url, None, true).await });
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            store.clear(None).await;
+
+            assert_eq!(refresh.await.unwrap(), AuthRefreshResult::SignedOut);
+            assert!(store.get_session(None).await.is_none());
+            assert!(backend.slot.lock().unwrap().is_none());
+        });
+        srv.join().unwrap();
     }
 }

@@ -17,4 +17,3 @@ export const LS_WEATHER_UNIT = "scrollr:widget:weather:unit";
 export const LS_UPTIME_MONITORS = "scrollr:widget:uptime:monitors";
 /** The GitHub board, one entry per tracked repo (SCROLLR-312; 1.7.0's `…:github:repos` held another shape). */
 export const LS_GITHUB_BOARD = "scrollr:widget:github:board";
-export const LS_SYSMON_DATA = "scrollr:widget:sysmon:data";

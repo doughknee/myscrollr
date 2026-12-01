@@ -219,7 +219,12 @@ function PaymentForm({
 }: PaymentFormProps) {
   const stripe = useStripe()
   const elements = useElements()
-  const [submitting, setSubmitting] = useState(false)
+  const [submitting, setSubmittingState] = useState(false)
+  const submittingRef = useRef(false)
+  const setSubmitting = (v: boolean) => {
+    submittingRef.current = v
+    setSubmittingState(v)
+  }
   const [error, setError] = useState<string | null>(null)
   // Remember a SetupIntent that already succeeded with Stripe so retries after
   // a transient confirmSubscription error skip stripe.confirmSetup().
@@ -238,6 +243,8 @@ function PaymentForm({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (submittingRef.current) return
+    submittingRef.current = true
 
     setSubmitting(true)
     setError(null)

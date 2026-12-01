@@ -154,9 +154,9 @@ function GroupHeader({
 function getZoneColor(description?: string): string | null {
   if (!description) return null;
   const lower = description.toLowerCase();
-  if (lower.includes("champions league")) return "border-l-green-500";
-  if (lower.includes("europa")) return "border-l-blue-500";
-  if (lower.includes("relegation")) return "border-l-red-500";
+  if (lower.includes("champions league")) return "border-l-up";
+  if (lower.includes("europa")) return "border-l-info";
+  if (lower.includes("relegation")) return "border-l-down";
   return null;
 }
 
@@ -372,15 +372,15 @@ export function StandingsTab({ leagues, favoriteTeams, widgetId }: StandingsTabP
           {hasZones && (
             <div className="flex items-center gap-4 px-3 py-2 border-t border-edge/30 text-[10px] text-fg-3">
               <div className="flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-green-500" />
+                <span className="w-2 h-2 rounded-full bg-up" />
                 Champions League
               </div>
               <div className="flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-blue-500" />
+                <span className="w-2 h-2 rounded-full bg-info" />
                 Europa League
               </div>
               <div className="flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-red-500" />
+                <span className="w-2 h-2 rounded-full bg-down" />
                 Relegation
               </div>
             </div>

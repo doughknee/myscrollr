@@ -48,7 +48,6 @@ env:
   # tauri-action@v0 still uses Node 20 internally
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
-  MOTION_PLUS_TOKEN: ${{ secrets.MOTION_PLUS_TOKEN }}
 
 jobs:
   # Backend publications must not steal the legacy desktop updater URL.
