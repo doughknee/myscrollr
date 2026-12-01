@@ -1,4 +1,4 @@
-import { Link, Outlet, useLocation } from '@tanstack/react-router'
+import { Link, Outlet, useLocation, useRouter } from '@tanstack/react-router'
 import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import { ChevronDown, Loader2, Lock, Moon, Sun } from 'lucide-react'
 import { AdminQuickSearch } from './AdminQuickSearch'
@@ -78,9 +78,10 @@ function Centered({ children }: { children: React.ReactNode }) {
 }
 
 export default function AdminShell() {
-  const location = useLocation()
+  const router = useRouter()
   const { isAuthenticated, isLoading, signIn, getIdTokenClaims } =
     useScrollrAuth()
+  const currentHref = () => router.state.location.href
   const getToken = useGetToken()
   const [gate, setGate] = useState<GateState>({ kind: 'checking' })
   const [attempt, setAttempt] = useState(0)
@@ -184,7 +185,7 @@ export default function AdminShell() {
         </p>
         <button
           type="button"
-          onClick={() => signIn(location.href)}
+          onClick={() => signIn(currentHref())}
           className="mt-6 cursor-pointer rounded-lg bg-primary px-5 py-2.5 text-sm font-semibold text-primary-content transition-[filter] hover:brightness-110"
         >
           Sign in
@@ -244,7 +245,7 @@ export default function AdminShell() {
           <button
             type="button"
             className="cursor-pointer rounded-lg bg-primary px-3 py-2 font-semibold text-primary-content"
-            onClick={() => signIn(location.href)}
+            onClick={() => signIn(currentHref())}
           >
             Sign in again
           </button>

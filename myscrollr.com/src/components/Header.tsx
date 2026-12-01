@@ -54,11 +54,26 @@ export default function Header({
       : `top-0 ${barBottomInset}`
   const drawerRef = useRef<HTMLElement>(null)
   const menuButtonRef = useRef<HTMLButtonElement>(null)
+  const closeFocusFrameRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (closeFocusFrameRef.current !== null) {
+        cancelAnimationFrame(closeFocusFrameRef.current)
+      }
+    }
+  }, [])
 
   // Close drawer on Escape and return focus to the menu button
   const closeDrawer = useCallback(() => {
     setIsOpen(false)
-    requestAnimationFrame(() => menuButtonRef.current?.focus())
+    if (closeFocusFrameRef.current !== null) {
+      cancelAnimationFrame(closeFocusFrameRef.current)
+    }
+    closeFocusFrameRef.current = requestAnimationFrame(() => {
+      closeFocusFrameRef.current = null
+      menuButtonRef.current?.focus()
+    })
   }, [])
 
   useEffect(() => {
@@ -94,9 +109,9 @@ export default function Header({
   }, [isOpen, closeDrawer])
 
   useEffect(() => {
-    if (isOpen) {
-      requestAnimationFrame(() => drawerRef.current?.focus())
-    }
+    if (!isOpen) return
+    const frameId = requestAnimationFrame(() => drawerRef.current?.focus())
+    return () => cancelAnimationFrame(frameId)
   }, [isOpen])
 
   return (
@@ -120,7 +135,7 @@ export default function Header({
           {/* Download owns the corner */}
           <Link
             to="/download"
-            className="rounded-[4px] bg-primary px-[18px] py-2 font-semibold text-primary-content transition-colors hover:bg-[#6ee7b7] hover:text-primary-content hover:opacity-100"
+            className="rounded-[4px] bg-primary px-[18px] py-2 font-semibold text-primary-content transition-[filter] hover:brightness-110 hover:text-primary-content hover:opacity-100"
           >
             DOWNLOAD ↓
           </Link>

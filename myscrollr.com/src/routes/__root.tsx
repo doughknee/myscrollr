@@ -143,8 +143,8 @@ function RootDocument({
           crossOrigin="anonymous"
         />
         <link rel="stylesheet" href={appCss} />
-        <HeadContent />
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
+        <HeadContent />
       </head>
       <body>
         <div id="app">{children}</div>
@@ -232,9 +232,10 @@ function RootLayout() {
       return
     }
     // Slight delay so the new route content is rendered
-    requestAnimationFrame(() => {
+    const frameId = requestAnimationFrame(() => {
       mainRef.current?.focus({ preventScroll: false })
     })
+    return () => cancelAnimationFrame(frameId)
   }, [pathname])
 
   const hasBar = showsDemoBar(pathname)
@@ -306,7 +307,9 @@ function RootLayout() {
             {!isConsole && <Footer />}
             {!isConsole && (
               <ClientOnly>
-                <AnalyticsConsent />
+                <AnalyticsConsent
+                  offsetForBottomBar={hasBar && pos === 'bottom'}
+                />
               </ClientOnly>
             )}
 

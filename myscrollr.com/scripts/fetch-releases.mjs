@@ -30,8 +30,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-// Canonical repo path — GitHub 301-redirects to the renamed repo
-// (doughknee/myscrollr) and fetch follows redirects by default.
+// Canonical GitHub Releases API endpoint for Scrollr.
 const RELEASES_API_URL =
   'https://api.github.com/repos/doughknee/myscrollr/releases?per_page=50'
 const OUTPUT_PATH = fileURLToPath(
@@ -50,23 +49,30 @@ function parseHeadline(name, body) {
     const after = name.slice(emDash + 1).trim()
     if (after) return after
   }
-  const heading = /^##\s+(.+?)\s*$/m.exec(body)
+  const heading = /^##(?!#)[ \t]*(.+?)[ \t]*$/m.exec(body)
   return heading ? heading[1].trim() : ''
 }
 
 /** Mirror of `mapGitHubRelease` in `src/lib/releases.ts` — keep in sync. */
 function mapGitHubRelease(raw) {
   if (typeof raw !== 'object' || raw === null) return null
+  if (raw.draft === true) return null
   const tag = typeof raw.tag_name === 'string' ? raw.tag_name : ''
   if (!tag.startsWith(DESKTOP_TAG_PREFIX)) return null
   const name = typeof raw.name === 'string' && raw.name !== '' ? raw.name : tag
   const body = typeof raw.body === 'string' ? raw.body : ''
+  const date =
+    typeof raw.published_at === 'string' && raw.published_at !== ''
+      ? raw.published_at
+      : typeof raw.created_at === 'string'
+        ? raw.created_at
+        : ''
   return {
     tag,
     version: tag.slice(DESKTOP_TAG_PREFIX.length),
     name,
     headline: parseHeadline(name, body),
-    date: typeof raw.published_at === 'string' ? raw.published_at : '',
+    date,
     body,
     url:
       typeof raw.html_url === 'string'

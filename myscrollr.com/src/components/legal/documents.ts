@@ -155,9 +155,9 @@ export const LEGAL_DOCUMENTS: Array<LegalDocument> = [
       {
         heading: 'Information We Collect',
         content: [
-          'Account Information: When you create an account, our authentication provider (Logto) collects your email address, username, and display name. We store a unique identifier (Logto sub) to associate your account with your preferences and data channels.',
+          'Account Information: When you create an account, our authentication provider (Logto) collects your email address, username, and display name. We store a unique identifier (Logto sub) to associate your account with your preferences and widgets.',
           'User Preferences: We store your feed display preferences (position, mode, behavior, enabled/disabled sites) in our PostgreSQL database, associated with your account identifier.',
-          'Channel Configuration: We store which data channels you have enabled (finance, sports, RSS) and their configuration settings.',
+          'Widget Configuration: We store which widgets you have enabled (finance, sports, RSS, and utilities) and their configuration settings.',
           'Operational Data: We keep anonymous totals for API requests, app versions, operating systems, failures, and active SSE connections. These totals carry no account identifier, IP address, or ticker contents. Separately, PostHog receives only the fixed public-page or desktop events described below and provides an opt-out control.',
           'Usage Analytics: The desktop app has one "Share usage analytics" setting for signed-in accounts, on by default unless a saved decision says otherwise. While enabled, we record one daily fact after a native ticker is actually visible with at least one enabled widget for 30 continuous seconds. The fact may include only broad categories — sports, markets, news, and utilities — that were enabled during that qualifying activity. We do not receive symbols, teams, feed URLs, titles, content, browsing data, or an install fingerprint. Multiple windows, monitors, and devices deduplicate to the same account and UTC day. This measures qualifying ticker use, not attention. While the same setting is enabled, the desktop app also checks in about every 30 seconds to say that it is running, whether the computer is locked, its display asleep, or its input idle, whether each ticker screen is shown, and which widget types each screen is showing, under a random identifier created at each launch rather than a device identifier. Ending the app or sleeping the computer ends that session.',
           'PostHog Analytics: Website analytics default on only when Scrollr locally resolves a fresh country lookup to the US; elsewhere or when location cannot be resolved, the site asks first. The lookup IP never leaves our API and is not stored. While analytics are enabled, a first-party browser identifier links public-page paths without query strings, standard campaign attribution, verified signup, and platform download steps across visits. When a visitor signs in, the browser identifier is linked to a server-generated HMAC pseudonym, never the raw account ID or email. Limited desktop analytics are on by default and can be turned off anytime; they send app opened, app running, and broad configured-feature categories through our API under the same kind of pseudonym. PostHog IP and location enrichment, private routes, ticker contents, symbols, teams, feeds, support text, session replay, and unrelated device activity are excluded.',
@@ -174,7 +174,7 @@ export const LEGAL_DOCUMENTS: Array<LegalDocument> = [
       {
         heading: 'Data Storage and Security',
         content: [
-          'Your data is stored in a PostgreSQL database hosted on our self-hosted infrastructure (Coolify). Sensitive tokens are encrypted at rest using AES-256-GCM encryption.',
+          'Your data is stored in a PostgreSQL database hosted on DigitalOcean Kubernetes (DOKS). Sensitive tokens are encrypted at rest using AES-256-GCM encryption.',
           'Real-time data routing uses Redis for per-user pub/sub channels and caching. Redis data is ephemeral and not persisted long-term.',
           'We implement reasonable security measures to protect your information, but no method of transmission or storage is 100% secure.',
         ],
@@ -183,8 +183,8 @@ export const LEGAL_DOCUMENTS: Array<LegalDocument> = [
         heading: 'Third-Party Services',
         content: [
           'The Platform integrates with several third-party services. Each has its own privacy policy that we encourage you to review:',
-          'Logto (authentication) handles your login credentials and identity verification. TwelveData provides financial market data. api-sports.io provides sports scores and game data (MLB games are also checked against the public MLB Stats API). RSS feed publishers provide news content through their public feeds. PostHog receives only the limited analytics described above; website analytics default on only in the US and can be turned off in the footer, while other locations are asked first. The desktop also provides an opt-out control.',
-          'We send your user identifier to our channel APIs via internal HTTP headers (X-User-Sub) to route data to your account. Third-party data providers do not receive your personal information directly from us.',
+          'Logto (authentication) handles your login credentials and identity verification. TwelveData provides financial market data. api-sports.io provides sports scores and game data (MLB games are also checked against the public MLB Stats API). RSS feed publishers provide news content through their public feeds. Open-Meteo provides weather forecasts and city search for the Weather widget, and ipwho.is is contacted directly from the desktop app only when you choose the optional location lookup in the Weather widget. PostHog receives only the limited analytics described above; website analytics default on only in the US and can be turned off in the footer, while other locations are asked first. The desktop also provides an opt-out control.',
+          'Our Core API serves all widget reads in-process using your authenticated account identifier. Third-party data providers do not receive your personal information directly from us.',
         ],
       },
       {
@@ -246,7 +246,7 @@ export const LEGAL_DOCUMENTS: Array<LegalDocument> = [
         content: [
           'The Scrollr desktop application stores the following data on your device:',
           'Authentication tokens: Your access token and refresh token for authenticating with our API servers. These are stored in the application data directory and are not shared with any third party.',
-          'Channel and widget configurations: Your selected data sources (stock symbols, RSS feeds, sports leagues), ticker layout preferences, and per-channel display settings.',
+          'Widget configurations: Your selected widgets (stock symbols, RSS feeds, sports leagues, utilities), ticker layout preferences, and per-widget display settings.',
           'Feed preferences: Display settings including ticker position, mode, behavior, visibility, scroll speed, and appearance customizations.',
           'Dashboard state: Cached dashboard data for faster loading between sessions.',
           'Application logs: Diagnostic log files are written to a local logs directory within the application data folder. These logs contain operational information (connection status, errors, data sync events) and do not contain personal data, browsing activity, or content from other applications.',
@@ -276,7 +276,7 @@ export const LEGAL_DOCUMENTS: Array<LegalDocument> = [
       {
         heading: 'Third-Party Services',
         content: [
-          'Scrollr includes no advertising frameworks or data sales. PostHog analytics are separate from crash reports. Website analytics default on only in the US after a local country check; elsewhere the site asks first, and every visitor can turn them off in the footer. Limited desktop analytics are on by default and can be turned off anytime. Public-site analytics exclude private routes and page contents. Desktop analytics use a pseudonymous account identifier and fixed broad events only; they never include ticker contents, symbols, teams, feeds, support text, or unrelated device activity. The independent "Send crash reports" setting controls Sentry.',
+          'Scrollr includes no advertising frameworks or data sales. The Weather widget contacts Open-Meteo for forecasts and city search, and contacts ipwho.is only when you trigger the optional location lookup. PostHog analytics are separate from crash reports. Website analytics default on only in the US after a local country check; elsewhere the site asks first, and every visitor can turn them off in the footer. Limited desktop analytics are on by default and can be turned off anytime. Public-site analytics exclude private routes and page contents. Desktop analytics use a pseudonymous account identifier and fixed broad events only; they never include ticker contents, symbols, teams, feeds, support text, or unrelated device activity. The independent "Send crash reports" setting controls Sentry.',
         ],
       },
       {
@@ -317,15 +317,15 @@ export const LEGAL_DOCUMENTS: Array<LegalDocument> = [
         heading: 'Desktop Application Storage',
         content: [
           'The Scrollr desktop application uses local storage to store the following data on your device:',
-          'Authentication tokens: Your access token and refresh token for communicating with our API. Feed preferences: Your display settings (position, mode, behavior, visibility). Channel and widget configurations: Your selected data sources, ticker layout, and per-channel settings. Dashboard state: Cached dashboard data for faster loading. Connection state: SSE connection status and subscription information. Application logs: Diagnostic log files written locally for troubleshooting. Window state: Window position, size, and display information used to manage the ticker and main windows.',
+          'Authentication tokens: Your access token and refresh token for communicating with our API. Feed preferences: Your display settings (position, mode, behavior, visibility). Widget configurations: Your selected widgets, ticker layout, and per-widget settings. Dashboard state: Cached dashboard data for faster loading. Connection state: SSE connection status and subscription information. Application logs: Diagnostic log files written locally for troubleshooting. Window state: Window position, size, and display information used to manage the ticker and main windows.',
           "Authentication, preferences, and widget data are sent only to Scrollr's API servers to authenticate requests and retrieve your personalized data. Limited PostHog app analytics are on by default and can be turned off in Data & privacy. Scrollr's API sends a pseudonymous identifier and fixed content-free activity categories to PostHog; ticker contents are never included.",
         ],
       },
       {
         heading: 'Server-Side Storage',
         content: [
-          "Redis: We use Redis for ephemeral data including per-user pub/sub channels for real-time event routing, cached channel data, session state tokens for OAuth flows (10-minute TTL), channel self-registration with 30-second TTL heartbeats, and, while Share usage analytics is enabled, the desktop app's live presence under its per-launch session identifier (90-second TTL). Redis data is not persisted to disk and is lost on service restart.",
-          'PostgreSQL: Persistent data including your account preferences, channel configurations, and encrypted third-party tokens is stored in PostgreSQL. See our Privacy Policy for full details on data retention.',
+          "Redis: We use Redis for ephemeral data including per-user pub/sub channels for real-time event routing, cached widget data, session state tokens for OAuth flows (10-minute TTL), and, while Share usage analytics is enabled, the desktop app's live presence under its per-launch session identifier (90-second TTL). Redis data is not persisted to disk and is lost on service restart.",
+          'PostgreSQL: Persistent data including your account preferences, widget configurations, and encrypted third-party tokens is stored in PostgreSQL. See our Privacy Policy for full details on data retention.',
           'Analytics export mirror: While PostHog analytics are enabled, Scrollr keeps the fixed desktop event name, broad feature category, app version, timestamp, and delivery status so your account export includes the account-linked events sent to PostHog. On desktop opt-out, this mirror remains only until PostHog accepts the deletion request. Account purge removes it immediately and keeps only the minimal deletion tombstone needed to retry the vendor request.',
         ],
       },
@@ -649,10 +649,10 @@ export const LEGAL_DOCUMENTS: Array<LegalDocument> = [
         ],
       },
       {
-        heading: 'Community Channels',
+        heading: 'Community Widgets',
         content: [
-          'Scrollr\'s architecture supports community-built channels. Channels submitted to the project will be reviewed for security, quality, and compatibility before being accepted. Accepted channels may be classified as "community" tier in the channel registry.',
-          'Submitting a channel does not guarantee its acceptance. The project maintainers reserve the right to reject, modify, or remove any contribution at their discretion.',
+          "Scrollr's architecture supports community-built widgets. Widgets submitted to the project will be reviewed for security, quality, and compatibility before being accepted. Accepted widgets may be listed in the widget catalog.",
+          'Submitting a widget does not guarantee its acceptance. The project maintainers reserve the right to reject, modify, or remove any contribution at their discretion.',
         ],
       },
       {

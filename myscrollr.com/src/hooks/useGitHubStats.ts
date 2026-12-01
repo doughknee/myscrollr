@@ -25,8 +25,15 @@ function readCache(repo: string): GitHubStats | null {
     if (!raw) return null
     const parsed = JSON.parse(raw) as CachedEntry
     if (Date.now() - parsed.ts > CACHE_TTL_MS) return null
-    // Entries written before `daysSincePush` existed are stale — refetch.
-    if (typeof parsed.daysSincePush !== 'number') return null
+    // Entries written before `daysSincePush` existed or with partial shapes are stale — refetch.
+    if (
+      typeof parsed.stars !== 'number' ||
+      typeof parsed.forks !== 'number' ||
+      typeof parsed.issues !== 'number' ||
+      typeof parsed.daysSincePush !== 'number'
+    ) {
+      return null
+    }
     return {
       stars: parsed.stars,
       forks: parsed.forks,
@@ -60,17 +67,29 @@ export function useGitHubStats(repo: string) {
     }
 
     let cancelled = false
-    fetch(`https://api.github.com/repos/${repo}`)
+    const controller = new AbortController()
+    const signal = AbortSignal.any([
+      controller.signal,
+      AbortSignal.timeout(10_000),
+    ])
+    fetch(`https://api.github.com/repos/${repo}`, { signal })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (!cancelled && data?.stargazers_count != null) {
+        if (
+          !cancelled &&
+          typeof data?.stargazers_count === 'number' &&
+          typeof data?.forks_count === 'number'
+        ) {
           const pushedAt = Date.parse(
-            (data.pushed_at as string | undefined) ?? '',
+            typeof data.pushed_at === 'string' ? data.pushed_at : '',
           )
           const next: GitHubStats = {
-            stars: data.stargazers_count as number,
-            forks: data.forks_count as number,
-            issues: data.open_issues_count as number,
+            stars: data.stargazers_count,
+            forks: data.forks_count,
+            issues:
+              typeof data.open_issues_count === 'number'
+                ? data.open_issues_count
+                : 0,
             daysSincePush: Number.isNaN(pushedAt)
               ? 0
               : Math.max(0, Math.round((Date.now() - pushedAt) / 86_400_000)),
@@ -82,6 +101,7 @@ export function useGitHubStats(repo: string) {
       .catch(() => {})
     return () => {
       cancelled = true
+      controller.abort()
     }
   }, [repo])
 

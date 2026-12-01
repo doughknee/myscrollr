@@ -12,7 +12,13 @@ function readAnalytics() {
   }
 }
 
-export default function AnalyticsConsent() {
+interface AnalyticsConsentProps {
+  offsetForBottomBar?: boolean
+}
+
+export default function AnalyticsConsent({
+  offsetForBottomBar = false,
+}: AnalyticsConsentProps) {
   const [analytics, setAnalytics] = useState(readAnalytics)
   const [managing, setManaging] = useState(false)
 
@@ -47,7 +53,9 @@ export default function AnalyticsConsent() {
   return (
     <section
       aria-label="Analytics privacy choice"
-      className="fixed inset-x-4 bottom-4 z-[110] mx-auto max-w-xl rounded-xl border border-base-300 bg-base-100 p-4 shadow-xl"
+      className={`fixed inset-x-4 ${
+        offsetForBottomBar ? 'bottom-20' : 'bottom-4'
+      } z-[110] mx-auto max-w-xl rounded-xl border border-base-300 bg-base-100 p-4 shadow-xl`}
     >
       <h2 className="text-sm font-bold">Analytics</h2>
       <p className="mt-1 text-sm text-base-content/75">

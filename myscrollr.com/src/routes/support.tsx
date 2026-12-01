@@ -60,7 +60,7 @@ function SupportPage() {
             <a
               href="https://discord.gg/85b49TcGJa"
               rel="noopener noreferrer"
-              className="rounded-[4px] bg-primary px-[26px] py-3.5 text-[15px] font-bold text-[#101018] transition-colors hover:bg-[#6ee7b7]"
+              className="rounded-[4px] bg-primary px-[26px] py-3.5 text-[15px] font-bold text-primary-content transition-[filter] hover:brightness-110"
             >
               Ask on Discord
             </a>

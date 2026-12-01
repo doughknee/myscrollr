@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { businessApi, parseCatalog, parseTierLimits } from './client'
+import {
+  authenticatedFetch,
+  businessApi,
+  gdprApi,
+  parseCatalog,
+  parseTierLimits,
+} from './client'
+import type { TokenGetter } from '@/hooks/useGetToken'
 import { FALLBACK_LIMITS } from '@/lib/fallbackTierLimits'
 import { CATALOG_SNAPSHOT } from '@/lib/catalog'
 
@@ -88,6 +95,76 @@ describe('a hung API ends in an error, not a spinner', () => {
     deadline.abort()
     await result
     expect(timeout).toHaveBeenCalledWith(30_000)
+    timeout.mockRestore()
+  })
+})
+
+describe('authenticatedFetch 401 retry & gdprApi.exportData timeout', () => {
+  it('invalidates cache and retries once with a fresh token on 401', async () => {
+    const invalidate = vi.fn()
+    const getToken: TokenGetter = Object.assign(
+      vi.fn(() => Promise.resolve('stale-token')),
+      {
+        invalidate,
+        forceRefresh: vi.fn(() => Promise.resolve('fresh-token')),
+      },
+    )
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: 'Unauthorized' }), {
+          status: 401,
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: true }), { status: 200 }),
+      )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await authenticatedFetch<{ ok: boolean }>(
+      '/users/me/preferences',
+      {},
+      getToken,
+    )
+    expect(result).toEqual({ ok: true })
+    expect(invalidate).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(
+      (fetchMock.mock.calls[0][1].headers as Record<string, string>)
+        .Authorization,
+    ).toBe('Bearer stale-token')
+    expect(
+      (fetchMock.mock.calls[1][1].headers as Record<string, string>)
+        .Authorization,
+    ).toBe('Bearer fresh-token')
+  })
+
+  it('bounds gdprApi.exportData with a 60s timeout', async () => {
+    const deadline = new AbortController()
+    const timeout = vi
+      .spyOn(AbortSignal, 'timeout')
+      .mockReturnValue(deadline.signal)
+    vi.stubGlobal(
+      'fetch',
+      (_u: string, init: RequestInit) =>
+        new Promise((_, reject) => {
+          if (init.signal?.aborted) {
+            reject(new DOMException('Aborted', 'AbortError'))
+            return
+          }
+          init.signal?.addEventListener('abort', () =>
+            reject(new DOMException('Aborted', 'AbortError')),
+          )
+        }),
+    )
+
+    const result = expect(
+      gdprApi.exportData(() => Promise.resolve('token-1')),
+    ).rejects.toThrow('taking too long')
+    await Promise.resolve()
+    deadline.abort()
+    await result
+    expect(timeout).toHaveBeenCalledWith(60_000)
     timeout.mockRestore()
   })
 })

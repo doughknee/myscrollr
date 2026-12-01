@@ -7,78 +7,123 @@ import {
 } from '@stripe/react-stripe-js'
 import { loadStripe } from '@stripe/stripe-js'
 import { AlertTriangle, Loader2, Lock, X } from 'lucide-react'
-import type { Appearance, StripeElementsOptions } from '@stripe/stripe-js'
+import type {
+  Appearance,
+  Stripe,
+  StripeElementsOptions,
+} from '@stripe/stripe-js'
 import type { PaymentIntentResponse, SetupIntentResponse } from '@/api/client'
+import type { TokenGetter } from '@/hooks/useGetToken'
 import { billingApi } from '@/api/client'
 
-const stripePromise = loadStripe(
-  import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY || '',
-)
+const STRIPE_LOAD_TIMEOUT_MS = 15_000
+let cachedStripe: Stripe | null = null
 
-// Stripe Elements appearance. Must branch on the site theme so light-mode
-// users don't get an unreadable dark form embedded in a light modal (or vice
-// versa). Called whenever the theme changes.
-function getStripeAppearance(isDark: boolean): Appearance {
-  if (isDark) {
-    return {
-      theme: 'night',
-      variables: {
-        colorPrimary: '#6366f1',
-        colorBackground: '#1a1a2e',
-        colorText: '#e2e8f0',
-        colorDanger: '#ef4444',
-        fontFamily: 'system-ui, -apple-system, sans-serif',
-        borderRadius: '8px',
-        spacingUnit: '4px',
-      },
-      rules: {
-        '.Input': {
-          border: '1px solid rgba(255, 255, 255, 0.1)',
-          backgroundColor: 'rgba(255, 255, 255, 0.05)',
-        },
-        '.Input:focus': {
-          border: '1px solid #6366f1',
-          boxShadow: '0 0 0 1px #6366f1',
-        },
-        '.Label': {
-          color: '#94a3b8',
-          fontSize: '12px',
-        },
-      },
-    }
+async function loadStripeClient(): Promise<Stripe> {
+  if (cachedStripe) return cachedStripe
+  const key = import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY || ''
+  if (!key) {
+    throw new Error(
+      'Payment checkout is temporarily unavailable. Please try again shortly.',
+    )
   }
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const stripe = await Promise.race([
+      loadStripe(key),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () =>
+            reject(
+              new Error(
+                'Stripe checkout took too long to load. Check your connection or disable script blockers for js.stripe.com and try again.',
+              ),
+            ),
+          STRIPE_LOAD_TIMEOUT_MS,
+        )
+      }),
+    ])
+    if (!stripe) {
+      throw new Error(
+        'Could not load Stripe checkout. Check your connection or disable script blockers for js.stripe.com and try again.',
+      )
+    }
+    cachedStripe = stripe
+    return stripe
+  } catch (err) {
+    if (err instanceof Error && err.message) throw err
+    throw new Error(
+      'Could not load Stripe checkout. Check your connection or disable script blockers for js.stripe.com and try again.',
+    )
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
+function readThemeToken(name: string, fallback: string): string {
+  if (typeof window === 'undefined') return fallback
+  const value = getComputedStyle(document.documentElement)
+    .getPropertyValue(name)
+    .trim()
+  return value || fallback
+}
+
+// Stripe Elements appearance. Reads computed theme tokens so light/dark and
+// theme-family switches render a matching payment form.
+function getStripeAppearance(isDark: boolean): Appearance {
+  const colorPrimary = readThemeToken('--color-primary', '#34d399')
+  const colorBackground = readThemeToken(
+    '--color-base-100',
+    isDark ? '#141420' : '#ffffff',
+  )
+  const colorSurface = readThemeToken(
+    '--color-base-200',
+    isDark ? '#1c1c2a' : '#eef0f6',
+  )
+  const colorText = readThemeToken(
+    '--color-base-content',
+    isDark ? '#e8e8f0' : '#1a1b2e',
+  )
+  const colorDanger = readThemeToken('--color-error', '#ef4444')
+  const borderColor = isDark
+    ? 'rgba(255, 255, 255, 0.12)'
+    : 'rgba(0, 0, 0, 0.12)'
 
   return {
-    theme: 'stripe',
+    theme: isDark ? 'night' : 'stripe',
     variables: {
-      colorPrimary: '#6366f1',
-      colorBackground: '#ffffff',
-      colorText: '#1f2937',
-      colorDanger: '#ef4444',
+      colorPrimary,
+      colorBackground,
+      colorText,
+      colorDanger,
       fontFamily: 'system-ui, -apple-system, sans-serif',
       borderRadius: '8px',
       spacingUnit: '4px',
     },
     rules: {
       '.Input': {
-        border: '1px solid rgba(0, 0, 0, 0.1)',
-        backgroundColor: '#ffffff',
+        border: `1px solid ${borderColor}`,
+        backgroundColor: isDark ? colorSurface : colorBackground,
       },
       '.Input:focus': {
-        border: '1px solid #6366f1',
-        boxShadow: '0 0 0 1px #6366f1',
+        border: `1px solid ${colorPrimary}`,
+        boxShadow: `0 0 0 1px ${colorPrimary}`,
       },
       '.Label': {
-        color: '#6b7280',
+        color: colorText,
+        opacity: '0.65',
         fontSize: '12px',
       },
     },
   }
 }
 
-function detectDarkMode(): boolean {
-  if (typeof document === 'undefined') return true
-  return document.documentElement.classList.contains('dark')
+function detectThemeKey(): { isDark: boolean; key: string } {
+  if (typeof document === 'undefined') return { isDark: true, key: 'dark:' }
+  const root = document.documentElement
+  const isDark = root.classList.contains('dark')
+  const family = root.getAttribute('data-theme-family') ?? ''
+  return { isDark, key: `${isDark ? 'dark' : 'light'}:${family}` }
 }
 
 // ── Types ──────────────────────────────────────────────────────────
@@ -103,7 +148,7 @@ type PlanInfo = SubscriptionPlan | LifetimePlan
 interface CheckoutModalProps {
   plan: PlanInfo
   hasTrial: boolean
-  getToken: () => Promise<string | null>
+  getToken: TokenGetter
   onSuccess: () => void
   onClose: () => void
 }
@@ -114,20 +159,20 @@ type CheckoutState = 'idle' | 'loading' | 'ready' | 'submitting' | 'success'
 
 const TIER_COLORS: Record<string, { badge: string; accent: string }> = {
   uplink: {
-    badge: 'bg-blue-500/15 text-blue-400 border-blue-500/20',
-    accent: 'text-blue-400',
+    badge: 'bg-info/15 text-info border-info/25',
+    accent: 'text-info',
   },
   pro: {
-    badge: 'bg-purple-500/15 text-purple-400 border-purple-500/20',
-    accent: 'text-purple-400',
+    badge: 'bg-accent/15 text-accent border-accent/25',
+    accent: 'text-accent',
   },
   ultimate: {
-    badge: 'bg-amber-500/15 text-amber-400 border-amber-500/20',
-    accent: 'text-amber-400',
+    badge: 'bg-warning/15 text-warning border-warning/25',
+    accent: 'text-warning',
   },
   lifetime: {
-    badge: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/20',
-    accent: 'text-emerald-400',
+    badge: 'bg-primary/15 text-primary border-primary/25',
+    accent: 'text-primary',
   },
 }
 
@@ -157,7 +202,7 @@ interface PaymentFormProps {
   plan: PlanInfo
   hasTrial: boolean
   returnTo: string
-  getToken: () => Promise<string | null>
+  getToken: TokenGetter
   onReady: () => void
   onSuccess: () => void
   onError: (msg: string) => void
@@ -176,22 +221,43 @@ function PaymentForm({
   const elements = useElements()
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // Remember a SetupIntent that already succeeded with Stripe so retries after
+  // a transient confirmSubscription error skip stripe.confirmSetup().
+  const [confirmedSetupIntentId, setConfirmedSetupIntentId] = useState<
+    string | null
+  >(null)
 
   const isLifetime = isLifetimePlan(plan)
   const buttonLabel = isLifetime
     ? `Pay $${plan.price}`
-    : hasTrial
-      ? 'Start free trial'
-      : 'Subscribe'
+    : confirmedSetupIntentId
+      ? 'Retry subscription activation'
+      : hasTrial
+        ? 'Start free trial'
+        : 'Subscribe'
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!stripe || !elements) return
 
     setSubmitting(true)
     setError(null)
 
     try {
+      if (!isLifetime && confirmedSetupIntentId) {
+        await billingApi.confirmSubscription(
+          confirmedSetupIntentId,
+          plan.priceId,
+          getToken,
+        )
+        onSuccess()
+        return
+      }
+
+      if (!stripe || !elements) {
+        setSubmitting(false)
+        return
+      }
+
       // Validate the form
       const { error: submitError } = await elements.submit()
       if (submitError) {
@@ -231,6 +297,8 @@ function PaymentForm({
           return
         }
 
+        setConfirmedSetupIntentId(confirmedSi.id)
+
         // Create the subscription on the backend
         await billingApi.confirmSubscription(
           confirmedSi.id,
@@ -255,14 +323,19 @@ function PaymentForm({
       </h3>
       <PaymentElement options={{ layout: 'tabs' }} onReady={onReady} />
       {error && (
-        <div className="flex items-start gap-2 p-3 bg-error/10 border border-error/20 rounded-lg">
+        <div
+          role="alert"
+          className="flex items-start gap-2 p-3 bg-error/10 border border-error/20 rounded-lg"
+        >
           <AlertTriangle size={14} className="text-error mt-0.5 shrink-0" />
           <p className="text-xs text-error">{error}</p>
         </div>
       )}
       <button
         type="submit"
-        disabled={!stripe || !elements || submitting}
+        disabled={
+          (!confirmedSetupIntentId && (!stripe || !elements)) || submitting
+        }
         className="w-full py-3 px-4 rounded-lg font-semibold text-sm transition-all disabled:opacity-50 disabled:cursor-not-allowed bg-primary text-primary-content hover:bg-primary/90 active:scale-[0.98]"
       >
         {submitting ? (
@@ -377,12 +450,15 @@ export default function CheckoutModal({
 }: CheckoutModalProps) {
   const [state, setState] = useState<CheckoutState>('idle')
   const [error, setError] = useState<string | null>(null)
+  const [stripeInstance, setStripeInstance] = useState<Stripe | null>(
+    () => cachedStripe,
+  )
   const [setupIntent, setSetupIntent] = useState<SetupIntentResponse | null>(
     null,
   )
   const [paymentIntent, setPaymentIntent] =
     useState<PaymentIntentResponse | null>(null)
-  const [isDark, setIsDark] = useState<boolean>(detectDarkMode)
+  const [themeState, setThemeState] = useState(detectThemeKey)
   const dialogRef = useRef<HTMLDivElement>(null)
 
   const isLifetime = isLifetimePlan(plan)
@@ -392,17 +468,17 @@ export default function CheckoutModal({
   const returnTo =
     typeof window !== 'undefined' ? window.location.pathname : '/uplink'
 
-  // Watch the <html> class for dark/light toggles so Stripe Elements
-  // re-mounts with a readable appearance when the user flips theme.
+  // Watch <html> class and data-theme so Stripe Elements re-mounts with a
+  // matching appearance whenever dark/light or theme family changes.
   useEffect(() => {
     if (typeof document === 'undefined') return
     const root = document.documentElement
     const observer = new MutationObserver(() => {
-      setIsDark(root.classList.contains('dark'))
+      setThemeState(detectThemeKey())
     })
     observer.observe(root, {
       attributes: true,
-      attributeFilter: ['class'],
+      attributeFilter: ['class', 'data-theme-family'],
     })
     return () => observer.disconnect()
   }, [])
@@ -416,25 +492,41 @@ export default function CheckoutModal({
       }
     }
     document.addEventListener('keydown', handleKeyDown)
-    requestAnimationFrame(() => dialogRef.current?.focus())
-    return () => document.removeEventListener('keydown', handleKeyDown)
+    const frameId = requestAnimationFrame(() => dialogRef.current?.focus())
+    return () => {
+      cancelAnimationFrame(frameId)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
   }, [onClose])
 
-  // Fetch intent on mount, and again when the visitor presses Try again
+  // Load Stripe.js and create the intent on mount, and again on Try again.
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     let cancelled = false
     setState('loading')
     setError(null)
 
-    const fetchIntent = async () => {
+    const initCheckout = async () => {
       try {
+        const stripeTask = loadStripeClient()
         if (isLifetime) {
-          const res = await billingApi.createPaymentIntent(getToken)
-          if (!cancelled) setPaymentIntent(res)
+          const [stripe, res] = await Promise.all([
+            stripeTask,
+            billingApi.createPaymentIntent(getToken),
+          ])
+          if (!cancelled) {
+            setStripeInstance(stripe)
+            setPaymentIntent(res)
+          }
         } else {
-          const res = await billingApi.createSetupIntent(plan.priceId, getToken)
-          if (!cancelled) setSetupIntent(res)
+          const [stripe, res] = await Promise.all([
+            stripeTask,
+            billingApi.createSetupIntent(plan.priceId, getToken),
+          ])
+          if (!cancelled) {
+            setStripeInstance(stripe)
+            setSetupIntent(res)
+          }
         }
       } catch (err) {
         if (!cancelled) {
@@ -448,14 +540,14 @@ export default function CheckoutModal({
       }
     }
 
-    fetchIntent()
+    void initCheckout()
     return () => {
       cancelled = true
     }
   }, [plan, isLifetime, getToken, attempt])
 
   // Build Elements options — appearance re-derives whenever theme changes.
-  const appearance = getStripeAppearance(isDark)
+  const appearance = getStripeAppearance(themeState.isDark)
   const elementsOptions: StripeElementsOptions | null =
     isLifetime && paymentIntent
       ? {
@@ -561,11 +653,11 @@ export default function CheckoutModal({
 
           {/* Right: Payment Form */}
           <div className="pt-6 md:pt-0">
-            {elementsOptions ? (
+            {stripeInstance && elementsOptions ? (
               <Elements
                 // Re-mount when theme flips so Stripe picks up the new appearance.
-                key={isDark ? 'dark' : 'light'}
-                stripe={stripePromise}
+                key={themeState.key}
+                stripe={stripeInstance}
                 options={elementsOptions}
               >
                 <PaymentForm

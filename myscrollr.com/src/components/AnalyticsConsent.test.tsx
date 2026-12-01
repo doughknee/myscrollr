@@ -28,6 +28,14 @@ describe('AnalyticsConsent', () => {
     expect(html).toContain('>Allow</button>')
     expect(html).toContain('aria-label="Analytics privacy choice"')
     expect(html).not.toContain('role="dialog"')
+    expect(html).toContain('bottom-4')
+  })
+
+  it('offsets above the 64px LiveBar on marketing routes', () => {
+    setWebsiteAnalyticsPolicy('consent-required')
+    const html = renderToStaticMarkup(<AnalyticsConsent offsetForBottomBar />)
+    expect(html).toContain('bottom-20')
+    expect(html).not.toContain('bottom-4')
   })
 
   it('allows an explicit choice with browser signals in consent-required regions', async () => {

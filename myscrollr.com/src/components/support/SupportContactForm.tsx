@@ -236,7 +236,7 @@ export function SupportContactForm() {
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="inline-flex cursor-pointer items-center justify-center rounded-[4px] bg-primary px-6 py-3 font-mono text-xs font-semibold uppercase tracking-[0.1em] text-[#101018] transition-colors hover:bg-[#6ee7b7] disabled:cursor-not-allowed disabled:opacity-50"
+                  className="inline-flex cursor-pointer items-center justify-center rounded-[4px] bg-primary px-6 py-3 font-mono text-xs font-semibold uppercase tracking-[0.1em] text-primary-content transition-[filter] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {submitting ? 'Sending…' : 'Send message'}
                 </button>

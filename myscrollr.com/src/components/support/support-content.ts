@@ -51,7 +51,7 @@ export const FAQ_ITEMS: Array<FAQItem> = [
   {
     question: 'How does live data work?',
     answer:
-      'Game scores, prices, and odds stream over a realtime connection; feeds refresh on a fast poll. No refresh button anywhere.',
+      'Game scores and market prices stream over a realtime connection; news feeds refresh on a fast poll. No refresh button anywhere.',
   },
 ]
 
@@ -65,92 +65,22 @@ export interface TroubleshootingArticle {
 export const TROUBLESHOOTING_ARTICLES: Array<TroubleshootingArticle> = [
   {
     title: 'Sign-in fails or shows "Sign-in failed"',
-    body: 'Sign in happens in your browser and hands back to the app. If it stalls: make sure a default browser is set, then retry from Settings → Account. Corporate VPNs that block auth.myscrollr.com are the usual culprit.',
+    body: 'Sign in happens in your browser and hands back to the app. If it stalls: make sure a default browser is set, then retry from Account. Corporate VPNs that block auth.myscrollr.com are the usual culprit.',
   },
   {
     title: 'Data not loading / bar shows empty',
-    body: 'Check Settings → Connection. A red dot means the stream is down. Scrollr reconnects automatically with backoff. If only one widget is empty, its league or market may simply have nothing live right now.',
+    body: 'Check Status in the sidebar. A red dot means the stream is down. Scrollr reconnects automatically with backoff. If only one widget is empty, its league or market may simply have nothing live right now.',
   },
   {
     title: 'Ticker not visible',
-    body: 'It may be on another monitor or behind a fullscreen app. Use Settings → Position to re-pin it, or toggle "always on top" off and on. On macOS, grant Screen Recording permission if the bar vanishes over fullscreen video.',
+    body: 'It may be on another monitor or behind a fullscreen app. Open Customize → Ticker to choose its monitor and edge, or toggle "Always on top" off and on. On macOS, grant Screen Recording permission if the bar vanishes over fullscreen video.',
   },
   {
     title: 'Finance prices not updating',
-    body: "Quotes pause outside market hours. That's the market, not the app. Crypto streams around the clock; if BTC is frozen too, check Settings → Connection.",
+    body: "Quotes pause outside market hours. That's the market, not the app. Crypto streams around the clock; if BTC is frozen too, check Status in the sidebar.",
   },
   {
     title: 'Subscription not reflecting after purchase',
     body: "Sign out and back in to refresh entitlements. Stripe webhooks land within a minute; if it's been longer, open a ticket with your receipt and we'll sort it same-day.",
-  },
-]
-
-// ── Getting Started Steps ─────────────────────────────────────────
-
-export interface GettingStartedStep {
-  title: string
-  description: string
-}
-
-export const GETTING_STARTED_STEPS: Array<GettingStartedStep> = [
-  {
-    title: 'Download & Install',
-    description:
-      'Pick your platform on the Download page and run the installer. macOS, Windows, and Linux are all supported.',
-  },
-  {
-    title: 'Sign In',
-    description:
-      'Create a free account or sign in to sync your channels and settings. Free accounts get full access to all features with generous limits.',
-  },
-  {
-    title: 'Add Channels',
-    description:
-      'In the desktop app, open the Catalog from the sidebar to browse available data sources. Add Finance for stock prices, Sports for live scores, or News for RSS feeds.',
-  },
-  {
-    title: 'Configure Your Feeds',
-    description:
-      'Each channel has a Configure view where you pick what to track. Open a channel, click Options in the title bar, then Configure source: add stock symbols, select sports leagues, or subscribe to news feeds.',
-  },
-  {
-    title: 'Customize the Ticker',
-    description:
-      'The bar sits at the edge of your screen and shows one widget per page. Open Settings › Ticker to switch between Pages and Continuous, or set the scroll speed in Continuous. To move it to the top or bottom, right-click it.',
-  },
-]
-
-// ── Billing FAQ ───────────────────────────────────────────────────
-
-export const BILLING_FAQ: Array<FAQItem> = [
-  {
-    question: 'How do I upgrade my plan?',
-    answer:
-      'Open the Catalog or go to Settings > Account in the desktop app and click "Upgrade". You\'ll be directed to our website to complete checkout with Stripe.',
-  },
-  {
-    question: 'How do I cancel my subscription?',
-    answer:
-      'Go to Settings > Account in the desktop app and click "Manage Subscription". Paid subscriptions cancel at the end of the billing period so you keep access until then. Trials cancel immediately.',
-  },
-  {
-    question: 'What happens when my trial ends?',
-    answer:
-      'Your card is charged automatically at the plan rate you selected during checkout. During the trial, you get full Uplink Ultimate access regardless of which plan you chose.',
-  },
-  {
-    question: 'Can I change my plan?',
-    answer:
-      'Yes. Upgrades take effect immediately with prorated billing. Downgrades take effect at the end of your current billing period.',
-  },
-  {
-    question: 'How do I update my payment method?',
-    answer:
-      'Click "Manage Subscription" in Settings > Account to open the Stripe billing portal where you can update your card.',
-  },
-  {
-    question: 'I was charged incorrectly',
-    answer:
-      "Use the contact form below with your account email and a description of the issue. We'll investigate and resolve it promptly.",
   },
 ]

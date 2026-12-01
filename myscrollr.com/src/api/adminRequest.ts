@@ -1,4 +1,6 @@
 import { API_BASE } from './client'
+import type { TokenGetter } from '@/hooks/useGetToken'
+import { refreshTokenAfter401 } from '@/hooks/useGetToken'
 
 export const ADMIN_SESSION_EXPIRED = 'scrollr:admin-session-expired'
 
@@ -14,7 +16,7 @@ export class AdminApiError extends Error {
 
 /** Bounds authentication, transport and body reads; writes are never retried. */
 export async function boundedAdminRequest<T>(
-  getToken: () => Promise<string | null>,
+  getToken: TokenGetter,
   path: string,
   fallbackError: string,
   timeoutError: string,
@@ -40,15 +42,13 @@ export async function boundedAdminRequest<T>(
     timedOut = true
     controller.abort()
   }, 30_000)
-  try {
-    const token = await Promise.race([getToken(), aborted])
-    if (controller.signal.aborted) throw abortError()
+  const execute = (token: string | null) => {
     const headers: Record<string, string> = {
       ...((options.headers as Record<string, string> | undefined) ?? {}),
     }
     if (token) headers.Authorization = `Bearer ${token}`
     if (options.body) headers['Content-Type'] = 'application/json'
-    const response = await Promise.race([
+    return Promise.race([
       fetch(`${API_BASE}${path}`, {
         ...options,
         headers,
@@ -57,6 +57,22 @@ export async function boundedAdminRequest<T>(
       }),
       aborted,
     ])
+  }
+  const isAborted = () => controller.signal.aborted
+  try {
+    const token = await Promise.race([getToken(), aborted])
+    if (isAborted()) throw abortError()
+    let response = await execute(token)
+    if (response.status === 401) {
+      const freshToken = await Promise.race([
+        refreshTokenAfter401(getToken, token),
+        aborted,
+      ])
+      if (isAborted()) throw abortError()
+      if (freshToken) {
+        response = await execute(freshToken)
+      }
+    }
     if (response.status === 401 && typeof window !== 'undefined') {
       window.dispatchEvent(new Event(ADMIN_SESSION_EXPIRED))
     }

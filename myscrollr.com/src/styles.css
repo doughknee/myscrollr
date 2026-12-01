@@ -522,60 +522,74 @@
 
 /* ==========================================================================
    UNLIMITED TIER AURA
-   Reusable glow animations for Unlimited-tier UI elements.
-   Primary green (#34d399) is the Unlimited brand color.
+   Compositor-only (opacity) glow animations for Unlimited-tier UI elements.
+   Primary color drives the aura so theme-family switches stay consistent.
    ========================================================================== */
 
-@keyframes unlimited-glow-pulse {
+@keyframes unlimited-aura-opacity {
   0%,
   100% {
-    box-shadow:
-      0 0 8px rgba(52, 211, 153, 0.12),
-      0 0 24px rgba(52, 211, 153, 0.04),
-      inset 0 0 8px rgba(52, 211, 153, 0.02);
+    opacity: 0.35;
   }
   50% {
-    box-shadow:
-      0 0 14px rgba(52, 211, 153, 0.25),
-      0 0 40px rgba(52, 211, 153, 0.08),
-      inset 0 0 14px rgba(52, 211, 153, 0.04);
+    opacity: 1;
   }
 }
 
-@keyframes unlimited-text-glow {
+@keyframes unlimited-text-pulse {
   0%,
   100% {
-    text-shadow: 0 0 6px rgba(52, 211, 153, 0.2);
+    opacity: 0.88;
   }
   50% {
-    text-shadow: 0 0 14px rgba(52, 211, 153, 0.45);
-  }
-}
-
-@keyframes unlimited-dot-glow {
-  0%,
-  100% {
-    box-shadow:
-      0 0 4px rgba(52, 211, 153, 0.3),
-      0 0 10px rgba(52, 211, 153, 0.1);
-  }
-  50% {
-    box-shadow:
-      0 0 7px rgba(52, 211, 153, 0.55),
-      0 0 16px rgba(52, 211, 153, 0.2);
+    opacity: 1;
   }
 }
 
 .unlimited-glow {
-  animation: unlimited-glow-pulse 3s ease-in-out infinite;
+  position: relative;
+  box-shadow:
+    0 0 8px color-mix(in srgb, var(--color-primary) 12%, transparent),
+    0 0 24px color-mix(in srgb, var(--color-primary) 4%, transparent),
+    inset 0 0 8px color-mix(in srgb, var(--color-primary) 2%, transparent);
+}
+
+.unlimited-glow::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow:
+    0 0 14px color-mix(in srgb, var(--color-primary) 25%, transparent),
+    0 0 40px color-mix(in srgb, var(--color-primary) 8%, transparent),
+    inset 0 0 14px color-mix(in srgb, var(--color-primary) 4%, transparent);
+  animation: unlimited-aura-opacity 3s ease-in-out infinite;
 }
 
 .unlimited-text-glow {
-  animation: unlimited-text-glow 3s ease-in-out infinite;
+  text-shadow: 0 0 10px
+    color-mix(in srgb, var(--color-primary) 30%, transparent);
+  animation: unlimited-text-pulse 3s ease-in-out infinite;
 }
 
 .unlimited-dot-glow {
-  animation: unlimited-dot-glow 2s ease-in-out infinite;
+  position: relative;
+  box-shadow:
+    0 0 4px color-mix(in srgb, var(--color-primary) 30%, transparent),
+    0 0 10px color-mix(in srgb, var(--color-primary) 10%, transparent);
+}
+
+.unlimited-dot-glow::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow:
+    0 0 7px color-mix(in srgb, var(--color-primary) 55%, transparent),
+    0 0 16px color-mix(in srgb, var(--color-primary) 20%, transparent);
+  animation: unlimited-aura-opacity 2s ease-in-out infinite;
 }
 
 /* ==========================================================================
@@ -690,13 +704,6 @@ body::before {
   }
 }
 
-/* Monospace Numbers */
-.font-mono-numbers {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-lining;
-  letter-spacing: -0.03em;
-}
-
 /* ==========================================================================
    UTILITIES
    ========================================================================== */
@@ -722,74 +729,6 @@ pre,
   margin-bottom: -0.15em;
 }
 
-.text-gradient-warm {
-  background: linear-gradient(
-    135deg,
-    var(--color-primary) 0%,
-    var(--color-secondary) 100%
-  );
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
-}
-
-.text-rainbow {
-  background: linear-gradient(
-    90deg,
-    #ff6b6b 0%,
-    #feca57 16%,
-    #48dbfb 33%,
-    #1dd1a1 50%,
-    #5f27cd 66%,
-    #ff9ff3 83%,
-    #ff6b6b 100%
-  );
-  background-size: 200% auto;
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
-  animation: rainbow-shift 4s linear infinite;
-}
-
-@keyframes rainbow-shift {
-  0% {
-    background-position: 0% 50%;
-  }
-  100% {
-    background-position: 200% 50%;
-  }
-}
-
-/* Glow Effects — Reserved for key moments */
-.glow-primary-sm {
-  box-shadow: var(--shadow-glow-sm);
-}
-
-.glow-primary-md {
-  box-shadow: var(--shadow-glow-md);
-}
-
-.glow-primary-lg {
-  box-shadow: var(--shadow-glow-lg);
-}
-
-.glow-primary-xl {
-  box-shadow: var(--shadow-glow-xl);
-}
-
-/* Border Glow */
-.border-glow-primary {
-  border-color: var(--color-primary);
-  box-shadow:
-    0 0 15px color-mix(in srgb, var(--color-primary) 20%, transparent),
-    inset 0 0 20px color-mix(in srgb, var(--color-primary) 5%, transparent);
-}
-
-/* Inner Glow */
-.inner-glow {
-  box-shadow: var(--shadow-inner-glow);
-}
-
 /* ==========================================================================
    BUTTONS — Clean System
    ========================================================================== */
@@ -805,10 +744,6 @@ pre,
 
   .btn-sm {
     @apply px-3.5 py-2 text-xs;
-  }
-
-  .btn-xs {
-    @apply px-2.5 py-1.5 text-[10px];
   }
 
   .btn-lg {
@@ -831,15 +766,6 @@ pre,
     transform: translateY(0);
   }
 
-  /* Ghost */
-  .btn-ghost {
-    @apply bg-transparent text-base-content border border-transparent;
-  }
-
-  .btn-ghost:hover:not(:disabled) {
-    @apply bg-base-200;
-  }
-
   /* Outline */
   .btn-outline {
     @apply bg-base-200/50 text-base-content border border-base-300 backdrop-blur-sm;
@@ -848,29 +774,6 @@ pre,
   .btn-outline:hover:not(:disabled) {
     @apply border-primary/40 text-primary bg-primary/5;
     box-shadow: var(--shadow-glow-sm);
-  }
-
-  /* Secondary */
-  .btn-secondary {
-    @apply bg-secondary/10 text-secondary border border-secondary/30;
-  }
-
-  .btn-secondary:hover:not(:disabled) {
-    @apply bg-secondary/20;
-  }
-
-  /* Info */
-  .btn-info {
-    @apply bg-info/10 text-info border border-info/30;
-  }
-
-  .btn-info:hover:not(:disabled) {
-    @apply bg-info/20;
-  }
-
-  /* Success */
-  .btn-success {
-    @apply bg-success/10 text-success border border-success/30;
   }
 
   /* Signature CTA Button */
@@ -901,41 +804,9 @@ pre,
     @apply inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold;
   }
 
-  .badge-primary {
-    @apply bg-primary/20 text-primary border border-primary/30 backdrop-blur-md;
-  }
-
-  .badge-secondary {
-    @apply bg-secondary/20 text-secondary border border-secondary/30 backdrop-blur-md;
-  }
-
-  .badge-info {
-    @apply bg-info/20 text-info border border-info/30 backdrop-blur-md;
-  }
-
-  .badge-success {
-    @apply bg-success/20 text-success border border-success/30 backdrop-blur-md;
-  }
-
-  .badge-warning {
-    @apply bg-warning/20 text-warning border border-warning/30 backdrop-blur-md;
-  }
-
-  .badge-error {
-    @apply bg-error/20 text-error border border-error/30 backdrop-blur-md;
-  }
-
   /* Tags */
   .tag {
     @apply inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-base-300/50 border border-base-300/50 text-xs font-medium;
-  }
-
-  .tag-primary {
-    @apply bg-primary/10 text-primary border-primary/20;
-  }
-
-  .tag-info {
-    @apply bg-info/10 text-info border-info/20;
   }
 
   /* ==========================================================================
@@ -956,14 +827,6 @@ pre,
     @apply text-base-content/30;
   }
 
-  .input-sm {
-    @apply h-8 px-3 text-xs;
-  }
-
-  .input-lg {
-    @apply h-12 px-5 text-base;
-  }
-
   /* Select */
   .select {
     @apply h-10 w-full rounded-lg border border-base-300 bg-base-200/80 backdrop-blur-md px-4 py-2 text-sm transition-colors duration-200 appearance-none cursor-pointer;
@@ -977,75 +840,6 @@ pre,
   .select:focus {
     @apply outline-none border-primary/50 ring-1 ring-primary/20;
   }
-
-  /* ==========================================================================
-     CARDS — Clean Elevation System
-     ========================================================================== */
-
-  .card-frame {
-    @apply bg-base-200/60 backdrop-blur-xl border border-base-300/60 rounded-xl duration-300;
-    transition-property: color, background-color, border-color, box-shadow;
-    transition-timing-function: var(--default-transition-timing-function);
-  }
-
-  .card-frame:hover {
-    @apply border-base-300;
-  }
-
-  .card-elevated {
-    @apply bg-base-200/70 backdrop-blur-xl border border-base-300/60 rounded-xl duration-300;
-    transition-property: color, background-color, border-color, box-shadow;
-    transition-timing-function: var(--default-transition-timing-function);
-    box-shadow: var(--shadow-soft-sm);
-  }
-
-  .card-elevated:hover {
-    @apply border-base-300;
-    box-shadow: var(--shadow-soft-md);
-  }
-
-  .card-interactive {
-    @apply bg-base-200/50 backdrop-blur-xl border border-base-300/60 rounded-xl p-6 duration-300;
-    transition-property:
-      color, background-color, border-color, box-shadow, transform;
-    transition-timing-function: var(--default-transition-timing-function);
-  }
-
-  .card-interactive:hover {
-    @apply border-base-300 bg-base-200/70;
-    box-shadow: var(--shadow-soft-sm);
-    transform: translateY(-2px);
-  }
-
-  /* ==========================================================================
-     MODALS & OVERLAYS
-   ========================================================================== */
-
-  .modal-overlay {
-    @apply fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-md;
-  }
-
-  .modal-content {
-    @apply bg-base-100/95 backdrop-blur-2xl border border-base-300 shadow-2xl w-full max-w-2xl relative rounded-2xl;
-    box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.15);
-  }
-
-  .modal-header {
-    @apply flex items-center justify-between p-6 border-b border-base-300;
-  }
-
-  .modal-body {
-    @apply p-6;
-  }
-
-  .modal-footer {
-    @apply flex items-center justify-end gap-4 p-6 border-t border-base-300;
-  }
-}
-
-/* Dark mode modal shadow boost */
-.dark .modal-content {
-  box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5);
 }
 
 /* ==========================================================================
@@ -1096,16 +890,6 @@ pre,
   max-width: 1400px;
 }
 
-.container-sm {
-  @apply mx-auto px-5 sm:px-6 lg:px-8 py-8 sm:py-10 lg:py-16;
-  max-width: 800px;
-}
-
-.container-lg {
-  @apply mx-auto px-5 sm:px-6 lg:px-10 py-12 sm:py-16 lg:py-32;
-  max-width: 1600px;
-}
-
 /* ==========================================================================
    FOCUS STATES — Accessibility
    ========================================================================== */
@@ -1138,10 +922,6 @@ pre,
 
 .divider {
   @apply h-px bg-gradient-to-r from-transparent via-base-300 to-transparent;
-}
-
-.divider-primary {
-  @apply h-px bg-gradient-to-r from-transparent via-primary/30 to-transparent;
 }
 
 /* ==========================================================================
@@ -1181,17 +961,11 @@ html.theme-transition footer,
 html.theme-transition main,
 html.theme-transition nav,
 html.theme-transition aside,
-html.theme-transition .card-frame,
-html.theme-transition .card-elevated,
-html.theme-transition .card-interactive,
 html.theme-transition .btn,
 html.theme-transition .btn-primary,
-html.theme-transition .btn-ghost,
 html.theme-transition .btn-outline,
 html.theme-transition .btn-pulse,
-html.theme-transition .badge,
-html.theme-transition .modal-content,
-html.theme-transition .modal-overlay {
+html.theme-transition .badge {
   transition:
     background-color 300ms ease,
     border-color 300ms ease,

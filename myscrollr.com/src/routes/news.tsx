@@ -62,7 +62,7 @@ function NewsPage() {
         actions={
           <Link
             to="/download"
-            className="rounded-[4px] bg-primary px-7 py-4 font-bold text-[#101018]"
+            className="rounded-[4px] bg-primary px-7 py-4 font-bold text-primary-content"
           >
             Download Scrollr →
           </Link>
@@ -153,7 +153,7 @@ function NewsPage() {
             </Link>
             <Link
               to="/download"
-              className="rounded-[4px] bg-primary px-5 py-3 font-mono text-xs font-bold text-[#101018]"
+              className="rounded-[4px] bg-primary px-5 py-3 font-mono text-xs font-bold text-primary-content"
             >
               DOWNLOAD FREE →
             </Link>

@@ -46,7 +46,13 @@ export function WebsiteAnalyticsGate() {
     const refreshWhenVisible = () => {
       if (document.visibilityState === 'visible') refresh()
     }
-    const timer = window.setInterval(refresh, 15 * 60 * 1000)
+    const timer = window.setInterval(
+      () => {
+        if (document.hidden) return
+        refresh()
+      },
+      15 * 60 * 1000,
+    )
     window.addEventListener('focus', refresh)
     document.addEventListener('visibilitychange', refreshWhenVisible)
     return () => {
