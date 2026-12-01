@@ -22,7 +22,7 @@ export interface MarqueeTrackProps {
   fade?: number;
 }
 
-const MAX_CLONE_SETS = 12;
+const MAX_CLONE_SETS = 48;
 
 function itemKey(item: ReactNode, idx: number): string {
   if (isValidElement(item) && item.key != null) return String(item.key);
@@ -117,15 +117,15 @@ export default function MarqueeTrack({
     if (!track || typeof track.getAnimations !== "function") return;
     const rate = hoveredRef.current ? hoverFactor : 1;
     for (const anim of track.getAnimations()) {
-      if (anim.playbackRate !== rate) {
-        anim.updatePlaybackRate(rate);
-      }
+      // No `playbackRate !== rate` guard: it lags an async commit, so a quick
+      // enter/leave could skip the update and leave the marquee paused.
+      anim.updatePlaybackRate(rate);
     }
   }, [hoverFactor]);
 
   useEffect(() => {
     syncPlaybackRate();
-  }, [syncPlaybackRate, isAnimating, durationSec]);
+  }, [syncPlaybackRate, isAnimating, durationSec, velocity >= 0]);
 
   const maskStyle = useMemo<CSSProperties | undefined>(() => {
     if (fade <= 0) return undefined;

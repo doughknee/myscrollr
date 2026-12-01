@@ -78,7 +78,7 @@ function HeroActions() {
               damping: 16,
               delay: 0.55,
             }}
-            className="absolute -right-2.5 -top-2.5 rounded-[3px] bg-[#101018] px-2 py-0.5 font-mono text-[10px] font-semibold tracking-[0.14em] text-primary shadow-[0_2px_8px_rgba(0,0,0,.35)]"
+            className="absolute -right-2.5 -top-2.5 rounded-[3px] bg-base-100 px-2 py-0.5 font-mono text-[10px] font-semibold tracking-[0.14em] text-primary shadow-[0_2px_8px_rgba(0,0,0,.35)]"
           >
             FREE
           </motion.span>

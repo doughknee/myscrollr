@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::{Emitter, Manager};
 use tokio::sync::{watch, Notify};
+use tokio::sync::watch::error::RecvError;
 
 /// The server sends a `: ping` comment every 15 s
 /// (`api/internal/platform/constants.go`, `SSEHeartbeatInterval`). Three
@@ -12,6 +13,9 @@ use tokio::sync::{watch, Notify};
 const IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const TCP_KEEPALIVE: Duration = Duration::from_secs(30);
+/// A server that accepts TCP/TLS but never sends response headers must not
+/// wedge the loop: the connect timeout alone does not cover that.
+const HEADER_TIMEOUT: Duration = Duration::from_secs(30);
 const RETRY_AFTER_MIN_SECS: u64 = 1;
 const RETRY_AFTER_MAX_SECS: u64 = 300;
 
@@ -59,6 +63,26 @@ pub(crate) fn parse_retry_after(header: Option<&reqwest::header::HeaderValue>) -
     Some(secs.clamp(RETRY_AFTER_MIN_SECS, RETRY_AFTER_MAX_SECS))
 }
 
+/// True when a `cancel_rx.changed()` result means "stop": cancel was sent, or
+/// the sender was dropped (nobody can cancel us any more, so never spin on it).
+fn cancel_requested(changed: Result<(), RecvError>, cancel_rx: &watch::Receiver<bool>) -> bool {
+    changed.is_err() || *cancel_rx.borrow()
+}
+
+/// Install `new_ctrl` as the active control and cancel the one it replaced, in
+/// one critical section, so two concurrent `start_sse` calls can never leave
+/// an uncancelled loop behind.
+fn install_control(handle: &SseHandle, new_ctrl: SseControl) {
+    let old = handle
+        .0
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .replace(new_ctrl);
+    if let Some(old) = old {
+        let _ = old.cancel.send(true);
+    }
+}
+
 /// Notify the active SSE loop to drop its stale half-open stream and reconnect
 /// immediately (called from `presence::resumed` after OS wake-from-sleep).
 pub fn wake_sse(app: &tauri::AppHandle) {
@@ -82,18 +106,15 @@ pub async fn start_sse(
 ) -> Result<(), String> {
     let validated_base = crate::api_origin::validate_api_base(&api_base)?;
 
-    // Cancel any existing connection
-    stop_sse_internal(&app);
-
     let (cancel_tx, cancel_rx) = watch::channel(false);
     let wake = Arc::new(Notify::new());
-    {
-        let state = app.state::<SseHandle>();
-        *state.0.lock().map_err(|e| format!("lock: {e}"))? = Some(SseControl {
+    install_control(
+        &app.state::<SseHandle>(),
+        SseControl {
             cancel: cancel_tx,
             wake: wake.clone(),
-        });
-    }
+        },
+    );
 
     let sse_url = format!("{validated_base}/events");
     tokio::spawn(sse_loop(app, token, sse_url, cancel_rx, wake));
@@ -138,6 +159,7 @@ async fn sse_loop(
     let client = match reqwest::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
         .tcp_keepalive(Some(TCP_KEEPALIVE))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
     {
         Ok(c) => c,
@@ -166,9 +188,19 @@ async fn sse_loop(
         // was started with: that one may have expired while the stream was
         // up, and a 401 for it would spend a refresh (D3-6).
         if !first_attempt {
-            if let Some(session) = crate::auth_store::get_internal_session(&app).await {
-                if !session.access_token.is_empty() {
-                    token = session.access_token;
+            match crate::auth_store::get_internal_session(&app).await {
+                Some(session) => {
+                    if !session.access_token.is_empty() {
+                        token = session.access_token;
+                    }
+                }
+                None => {
+                    // Signed out while the stream was up: do not keep presenting
+                    // the stale token.
+                    log::info!("SSE reconnect with no session, stopping");
+                    app.emit("sse-status", serde_json::json!({ "status": "disconnected" }))
+                        .ok();
+                    break;
                 }
             }
         }
@@ -184,8 +216,8 @@ async fn sse_loop(
 
         let response = tokio::select! {
             biased;
-            _ = cancel_rx.changed() => {
-                if *cancel_rx.borrow() {
+            changed = cancel_rx.changed() => {
+                if cancel_requested(changed, &cancel_rx) {
                     break;
                 }
                 continue;
@@ -195,7 +227,12 @@ async fn sse_loop(
                 backoff_secs = 1;
                 continue;
             }
-            res = req.send() => res,
+            res = async {
+                match tokio::time::timeout(HEADER_TIMEOUT, req.send()).await {
+                    Ok(res) => res.map_err(|e| e.to_string()),
+                    Err(_) => Err("timed out waiting for response headers".to_string()),
+                }
+            } => res,
         };
 
         match response {
@@ -214,8 +251,8 @@ async fn sse_loop(
                 loop {
                     tokio::select! {
                         biased;
-                        _ = cancel_rx.changed() => {
-                            if *cancel_rx.borrow() {
+                        changed = cancel_rx.changed() => {
+                            if cancel_requested(changed, &cancel_rx) {
                                 break;
                             }
                         }
@@ -299,7 +336,7 @@ async fn sse_loop(
                     "sse-status",
                     serde_json::json!({
                         "status": "disconnected",
-                        "error": e.to_string()
+                        "error": e
                     }),
                 )
                 .ok();
@@ -342,15 +379,15 @@ async fn sse_loop(
         // honoring Retry-After on 429/503 responses.
         let (wait, next) = reconnect_wait(backoff_secs, delivered);
         let sleep_dur = if let Some(ra) = retry_after_secs {
-            Duration::from_secs(ra)
+            jittered_wait(ra)
         } else {
             jittered_wait(wait)
         };
 
         tokio::select! {
             biased;
-            _ = cancel_rx.changed() => {
-                if *cancel_rx.borrow() {
+            changed = cancel_rx.changed() => {
+                if cancel_requested(changed, &cancel_rx) {
                     break;
                 }
             }
@@ -402,8 +439,12 @@ fn take_frames(buffer: &mut Vec<u8>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_jitter, jittered_wait, next_or_idle, parse_retry_after, reconnect_wait, take_frames,
+        apply_jitter, cancel_requested, install_control, jittered_wait, next_or_idle,
+        parse_retry_after, reconnect_wait, take_frames,
     };
+    use crate::state::{SseControl, SseHandle};
+    use std::sync::{Arc, Mutex};
+    use tokio::sync::{watch, Notify};
     use reqwest::header::HeaderValue;
     use std::time::Duration;
 
@@ -451,6 +492,49 @@ mod tests {
         assert_eq!(parse_retry_after(Some(&hv("9999"))), Some(300));
         assert_eq!(parse_retry_after(Some(&hv("not-a-number"))), None);
         assert_eq!(parse_retry_after(Some(&hv("-5"))), None);
+    }
+
+    #[test]
+    fn dropped_cancel_sender_ends_the_loop_instead_of_spinning() {
+        tauri::async_runtime::block_on(async {
+            let (tx, mut rx) = watch::channel(false);
+            drop(tx);
+            let changed = rx.changed().await;
+            assert!(changed.is_err());
+            assert!(cancel_requested(changed, &rx));
+
+            // A live sender that has not cancelled is not a stop.
+            let (tx, mut rx) = watch::channel(false);
+            tx.send(false).unwrap();
+            let changed = rx.changed().await;
+            assert!(!cancel_requested(changed, &rx));
+            tx.send(true).unwrap();
+            let changed = rx.changed().await;
+            assert!(cancel_requested(changed, &rx));
+        });
+    }
+
+    #[test]
+    fn install_control_cancels_the_replaced_loop_atomically() {
+        let handle = SseHandle(Mutex::new(None));
+        let ctrl = || {
+            let (tx, rx) = watch::channel(false);
+            (
+                SseControl {
+                    cancel: tx,
+                    wake: Arc::new(Notify::new()),
+                },
+                rx,
+            )
+        };
+        let (c1, rx1) = ctrl();
+        let (c2, rx2) = ctrl();
+        install_control(&handle, c1);
+        assert!(!*rx1.borrow());
+        install_control(&handle, c2);
+        assert!(*rx1.borrow(), "first loop must be cancelled");
+        assert!(!*rx2.borrow(), "newest loop stays live");
+        assert!(handle.0.lock().unwrap().is_some());
     }
 
     #[test]

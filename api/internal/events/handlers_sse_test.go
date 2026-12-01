@@ -199,6 +199,32 @@ func TestStaffStreamStopsBeforeDeliveringAfterRevocation(t *testing.T) {
 	}
 }
 
+func TestStaffVerdictSetNXNeverResurrectsRevocationTombstone(t *testing.T) {
+	mr, cleanup := testsupport.MiniRedis(t)
+	defer cleanup()
+
+	cacheKey := platform.RedisAdminAccessPrefix + "revoked-staff"
+	if err := mr.Set(cacheKey, "0"); err != nil {
+		t.Fatal(err)
+	}
+	// An in-flight check that read "allowed" before the removal lands now.
+	cacheStaffVerdict(cacheKey, true)
+	if got, err := mr.Get(cacheKey); err != nil || got != "0" {
+		t.Fatalf("after late positive fill = (%q, %v), want (\"0\", nil)", got, err)
+	}
+
+	// With no tombstone a positive answer is cached, and a negative one wins.
+	mr.Del(cacheKey)
+	cacheStaffVerdict(cacheKey, true)
+	if got, _ := mr.Get(cacheKey); got != "1" {
+		t.Fatalf("positive fill = %q, want \"1\"", got)
+	}
+	cacheStaffVerdict(cacheKey, false)
+	if got, _ := mr.Get(cacheKey); got != "0" {
+		t.Fatalf("negative fill = %q, want \"0\"", got)
+	}
+}
+
 func TestStaffStreamAccessCachesAndInvalidates(t *testing.T) {
 	if !testsupport.DBAvailable(t) {
 		return
