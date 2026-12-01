@@ -247,7 +247,7 @@ jobs:
 
   # ── Desktop native tests ───────────────────────────────────────
   # desktop/src-tauri is the app's native half — the OAuth loopback
-  # server, the window/tray commands, and the on-device Kalshi signer.
+  # server, SSE/presence workers, and the window/tray commands.
   # It sat outside every matrix until REL-62, so its four auth-server
   # tests ran nowhere: not here, and not on the Windows dev box either,
   # where the test binary aborts with STATUS_ENTRYPOINT_NOT_FOUND before
