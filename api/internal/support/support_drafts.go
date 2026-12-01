@@ -576,42 +576,23 @@ func doSendApprovedReply(ctx context.Context, draft *SupportDraft, body string) 
 	return nil
 }
 
-// SendPartnerNotification emails the support agent (partner) with the
-// AI-drafted reply and three approval links. Sent via Resend.
-//
-// If SUPPORT_AGENT_EMAIL isn't configured, returns nil — the draft is
-// still persisted, the partner just won't get a notification email
-// for this round.
-func SendPartnerNotification(ctx context.Context, draft *SupportDraft) error {
-	agentEmail := os.Getenv("SUPPORT_AGENT_EMAIL")
-	if agentEmail == "" {
-		log.Println("[Drafts] SUPPORT_AGENT_EMAIL not set; skipping partner notification")
-		return nil
-	}
-
-	sendURL, editURL, skipURL, err := buildApprovalURLs(draft.ID)
-	if err != nil {
-		return fmt.Errorf("build approval URLs: %w", err)
-	}
-
-	// Build the "what the user wrote" block. Hidden when we don't have
-	// the body (legacy rows). User-supplied HTML is rendered verbatim
-	// inside a styled container; the upstream Contact Us form already
-	// goes through escapeHTML when triage builds the prompt, so what's
-	// in user_message_html is safe-ish HTML already. We still wrap it
-	// so it's visually distinct from the AI's draft.
+// renderPartnerNotificationHTML renders the partner approval email HTML.
+// Both UserMessageHTML and DraftBodyHTML pass through sanitizeReplyHTML so
+// untrusted external email bodies can never inject scripts, styles, or spoofed
+// action buttons above the HMAC-signed approval controls (SEC-3.1).
+func renderPartnerNotificationHTML(draft *SupportDraft, sendURL, editURL, skipURL string) string {
 	userMessageBlock := ""
-	if draft.UserMessageHTML != "" {
+	if sanitizedUser := sanitizeReplyHTML(draft.UserMessageHTML); sanitizedUser != "" {
 		userMessageBlock = fmt.Sprintf(`<div style="padding:0 24px 20px;">
   <p style="margin:0 0 6px;font-size:11px;color:#888;text-transform:uppercase;letter-spacing:0.5px;">What the user wrote</p>
   <div style="background:#fafafa;padding:12px;border-radius:6px;font-size:13px;color:#444;border-left:3px solid #6b7280;line-height:1.5;">
     %s
   </div>
-</div>`, draft.UserMessageHTML)
+</div>`, sanitizedUser)
 	}
 
 	// Local var name `htmlBody` to avoid shadowing the imported `html` package.
-	htmlBody := fmt.Sprintf(`<!DOCTYPE html>
+	return fmt.Sprintf(`<!DOCTYPE html>
 <html><head><meta charset="utf-8"></head>
 <body style="font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#f5f5f5;padding:24px;">
 <div style="max-width:600px;margin:0 auto;background:white;border-radius:8px;overflow:hidden;border:1px solid #e5e5e5;">
@@ -651,11 +632,32 @@ func SendPartnerNotification(ctx context.Context, draft *SupportDraft) error {
 		html.EscapeString(draft.AICategory),
 		html.EscapeString(draft.AIPriority),
 		html.EscapeString(draft.AIConfidence),
-		userMessageBlock,                       // empty string when no user message available; otherwise the styled block
-		sanitizeReplyHTML(draft.DraftBodyHTML), // saved/model HTML is untrusted
+		userMessageBlock,
+		sanitizeReplyHTML(draft.DraftBodyHTML),
 		sendURL, editURL, skipURL,
 		html.EscapeString(draft.OriginalSubject),
 	)
+}
+
+// SendPartnerNotification emails the support agent (partner) with the
+// AI-drafted reply and three approval links. Sent via Resend.
+//
+// If SUPPORT_AGENT_EMAIL isn't configured, returns nil — the draft is
+// still persisted, the partner just won't get a notification email
+// for this round.
+func SendPartnerNotification(ctx context.Context, draft *SupportDraft) error {
+	agentEmail := os.Getenv("SUPPORT_AGENT_EMAIL")
+	if agentEmail == "" {
+		log.Println("[Drafts] SUPPORT_AGENT_EMAIL not set; skipping partner notification")
+		return nil
+	}
+
+	sendURL, editURL, skipURL, err := buildApprovalURLs(draft.ID)
+	if err != nil {
+		return fmt.Errorf("build approval URLs: %w", err)
+	}
+
+	htmlBody := renderPartnerNotificationHTML(draft, sendURL, editURL, skipURL)
 
 	resendKey := os.Getenv("RESEND_API_KEY")
 	if resendKey == "" {
@@ -697,7 +699,7 @@ func SendPartnerNotification(ctx context.Context, draft *SupportDraft) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		respBody, _ := io.ReadAll(resp.Body)
+		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 		return fmt.Errorf("resend returned %d: %s", resp.StatusCode, string(respBody))
 	}
 	return nil

@@ -62,14 +62,21 @@ const (
 	maxRepos      = 20
 	requestBudget = 20 * time.Second
 
-	keyState   = "github:oauth:state:"
-	keyRuns    = "github:runs:"    // + ns + ":" + owner/repo
-	keyLast    = "github:last:"    // + ns + ":" + owner/repo
-	keyLimited = "github:limited:" // + ns
-	nsPublic   = "public"
+	keyState       = "github:oauth:state:"
+	keyRuns        = "github:runs:"         // + ns + ":" + owner/repo
+	keyLast        = "github:last:"         // + ns + ":" + owner/repo
+	keyLimited     = "github:limited:"      // + ns
+	keyRefreshLock = "github:refresh:lock:" // + sub
+	keyUpdateLimit = "github:update-limit:" // + installation_id
+	nsPublic       = "public"
+
+	refreshLockTTL = 15 * time.Second
+	updateLimitTTL = 30 * time.Second
 
 	brokenReason = "GitHub stopped accepting Scrollr's access. Reconnect GitHub."
 )
+
+var refreshGroup singleflight.Group
 
 func clientID() string     { return os.Getenv("GITHUB_APP_CLIENT_ID") }
 func clientSecret() string { return os.Getenv("GITHUB_APP_CLIENT_SECRET") }
@@ -202,6 +209,69 @@ func markBroken(ctx context.Context, sub, reason string) {
 		UPDATE github_connections SET status = 'broken', broken_reason = $2, updated_at = now()
 		 WHERE logto_sub = $1`, sub, reason); err != nil {
 		log.Printf("[GitHub] mark broken: %v", err)
+	}
+}
+
+// markBrokenIfUnchanged re-reads the DB connection row before marking it
+// broken. If another concurrent request or replica has already rotated the
+// refresh or access token, the connection is healthy and must NOT be marked
+// broken (SCROLLR-501 / RES-M08). Returns true if the row was marked broken.
+func markBrokenIfUnchanged(ctx context.Context, conn *connection, reason string) bool {
+	if conn == nil {
+		return false
+	}
+	if platform.DBPool != nil {
+		fresh, err := loadConnection(ctx, conn.Sub)
+		if err == nil && fresh != nil && fresh.Status == "ok" &&
+			(fresh.RefreshToken != conn.RefreshToken || fresh.AccessToken != conn.AccessToken) {
+			log.Printf("[GitHub] skipping markBroken for %s: token already rotated by another request", platform.HashUserSub(conn.Sub))
+			return false
+		}
+	}
+	markBroken(ctx, conn.Sub, reason)
+	return true
+}
+
+// acquireRefreshLock acquires a short per-user Redis lock so concurrent token
+// refreshes across replicas do not race on GitHub's single-use refresh tokens.
+func acquireRefreshLock(ctx context.Context, sub string) (release func(), ok bool) {
+	if platform.Rdb == nil {
+		return func() {}, true
+	}
+	buf := make([]byte, 16)
+	_, _ = rand.Read(buf)
+	token := hex.EncodeToString(buf)
+	key := keyRefreshLock + sub
+	wait := 25 * time.Millisecond
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		lctx, lcancel := context.WithTimeout(ctx, time.Second)
+		acquired, err := platform.Rdb.SetNX(lctx, key, token, refreshLockTTL).Result()
+		lcancel()
+		if err != nil {
+			// Redis unavailable: fall back to in-process singleflight + DB re-read.
+			return func() {}, false
+		}
+		if acquired {
+			return func() {
+				rctx, rcancel := context.WithTimeout(context.Background(), time.Second)
+				defer rcancel()
+				if cur, gerr := platform.Rdb.Get(rctx, key).Result(); gerr == nil && cur == token {
+					_ = platform.Rdb.Del(rctx, key).Err()
+				}
+			}, true
+		}
+		if time.Now().After(deadline) {
+			return func() {}, false
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return func() {}, false
+		case <-timer.C:
+		}
+		wait = min(wait*2, 200*time.Millisecond)
 	}
 }
 
@@ -564,17 +634,34 @@ func HandleCallback(c *fiber.Ctx) error {
 	defer cancel()
 	if code == "" && c.Query("setup_action") == "update" {
 		sub := ""
+		fromState := false
 		if state != "" {
 			sub, _ = platform.Rdb.GetDel(ctx, keyState+state).Result()
+			fromState = sub != ""
 		}
 		if sub == "" && installation > 0 && platform.DBPool != nil {
+			// Unauthenticated installation_id-only updates are rate-limited per
+			// installation_id so an enumerable integer cannot repeatedly flush
+			// a user's GitHub cache (SEC-5.5).
+			if platform.Rdb != nil {
+				limitKey := fmt.Sprintf("%s%d", keyUpdateLimit, installation)
+				allowed, rerr := platform.Rdb.SetNX(ctx, limitKey, "1", updateLimitTTL).Result()
+				if rerr == nil && !allowed {
+					return c.Status(fiber.StatusTooManyRequests).JSON(platform.ErrorResponse{
+						Status: "error",
+						Error:  "Too many update requests; please try again shortly",
+					})
+				}
+			}
 			_ = platform.DBPool.QueryRow(ctx,
 				`SELECT logto_sub FROM github_connections WHERE installation_id = $1`, installation).Scan(&sub)
 		}
 		if sub == "" {
 			return fail("update with no known state or installation")
 		}
-		saveInstallation(ctx, sub, installation)
+		if fromState || installation > 0 {
+			saveInstallation(ctx, sub, installation)
+		}
 		forgetUser(ctx, sub)
 		return c.Redirect(frontendURL()+"/account?github=connected", fiber.StatusFound)
 	}
@@ -782,8 +869,11 @@ func userRuns(ctx context.Context, conn *connection, repos []string) (runs []Run
 			}
 		}
 		if errors.Is(err, errUnauthorized) || errors.Is(err, errRefreshRefused) {
-			markBroken(ctx, conn.Sub, err.Error())
-			return nil, true
+			if markBrokenIfUnchanged(ctx, conn, err.Error()) {
+				return nil, true
+			}
+			log.Printf("[GitHub] runs: token rotated concurrently for %s", platform.HashUserSub(conn.Sub))
+			return runs, false
 		}
 		if err != nil {
 			log.Printf("[GitHub] runs: %v", err)
@@ -812,23 +902,65 @@ func userTokens(ctx context.Context, conn *connection) (token func() (string, er
 			return errUnauthorized // a fresh token was refused too
 		}
 		refreshed = true
-		if conn.RefreshToken == "" {
-			refreshErr = errRefreshRefused
-			return refreshErr
-		}
-		t, err := postToken(ctx, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {conn.RefreshToken}})
-		if err == nil {
-			err = saveTokens(ctx, conn.Sub, "", 0, t)
-		}
+		staleAccess := conn.AccessToken
+		staleRefresh := conn.RefreshToken
+
+		val, err, _ := refreshGroup.Do(conn.Sub, func() (any, error) {
+			release, _ := acquireRefreshLock(ctx, conn.Sub)
+			defer release()
+
+			refreshToken := staleRefresh
+			if platform.DBPool != nil {
+				if fresh, lerr := loadConnection(ctx, conn.Sub); lerr == nil && fresh != nil {
+					if fresh.Status == "ok" && (fresh.RefreshToken != staleRefresh ||
+						(fresh.AccessToken != staleAccess && (fresh.ExpiresAt == nil || fresh.ExpiresAt.Sub(now()) >= refreshSkew))) {
+						return fresh, nil
+					}
+					if fresh.RefreshToken != "" {
+						refreshToken = fresh.RefreshToken
+					}
+				}
+			}
+
+			if refreshToken == "" {
+				return nil, errRefreshRefused
+			}
+			t, err := postToken(ctx, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refreshToken}})
+			if err != nil {
+				// Re-read DB in case another replica rotated the token without
+				// Redis coordination while our postToken was in flight.
+				if errors.Is(err, errRefreshRefused) && platform.DBPool != nil {
+					if fresh, lerr := loadConnection(ctx, conn.Sub); lerr == nil && fresh != nil && fresh.Status == "ok" &&
+						(fresh.RefreshToken != staleRefresh || fresh.AccessToken != staleAccess) {
+						return fresh, nil
+					}
+				}
+				return nil, err
+			}
+			if err := saveTokens(ctx, conn.Sub, "", 0, t); err != nil {
+				return nil, err
+			}
+			updated := &connection{
+				Sub:          conn.Sub,
+				Login:        conn.Login,
+				AccessToken:  t.AccessToken,
+				RefreshToken: t.RefreshToken,
+				Status:       "ok",
+			}
+			if t.ExpiresIn > 0 {
+				v := now().Add(time.Duration(t.ExpiresIn) * time.Second)
+				updated.ExpiresAt = &v
+			}
+			return updated, nil
+		})
 		if err != nil {
 			refreshErr = err
 			return err
 		}
-		conn.AccessToken, conn.RefreshToken, conn.ExpiresAt = t.AccessToken, t.RefreshToken, nil
-		if t.ExpiresIn > 0 {
-			v := now().Add(time.Duration(t.ExpiresIn) * time.Second)
-			conn.ExpiresAt = &v
-		}
+		updated := val.(*connection)
+		conn.AccessToken = updated.AccessToken
+		conn.RefreshToken = updated.RefreshToken
+		conn.ExpiresAt = updated.ExpiresAt
 		return nil
 	}
 	token = func() (string, error) {
@@ -907,8 +1039,10 @@ func HandleRepos(c *fiber.Ctx) error {
 	repos, stale, err := userRepos(ctx, conn)
 	switch {
 	case errors.Is(err, errUnauthorized) || errors.Is(err, errRefreshRefused):
-		markBroken(ctx, sub, err.Error())
-		return notConnected(brokenReason)
+		if markBrokenIfUnchanged(ctx, conn, err.Error()) {
+			return notConnected(brokenReason)
+		}
+		return c.Status(fiber.StatusBadGateway).JSON(platform.ErrorResponse{Status: "error", Error: "GitHub credentials refreshed concurrently; please retry"})
 	case err != nil:
 		log.Printf("[GitHub] repos: %v", err)
 		return c.Status(fiber.StatusBadGateway).JSON(platform.ErrorResponse{Status: "error", Error: "Could not reach GitHub"})

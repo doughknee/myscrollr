@@ -2,6 +2,7 @@ package platform
 
 import (
 	"bytes"
+	"net"
 	"testing"
 	"time"
 
@@ -112,5 +113,59 @@ func TestRedisLimiterStorage_FailsOpenWhenRedisDown(t *testing.T) {
 	}
 	if err := s.Delete("1.2.3.4"); err != nil {
 		t.Errorf("Delete with Redis down returned error: %v (must fail open)", err)
+	}
+}
+
+func TestRedisLimiterStorage_FailsOpenQuicklyOnStalledRedis(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			// Hold connection open without replying to simulate a Redis stall.
+			go func(c net.Conn) {
+				defer c.Close()
+				buf := make([]byte, 256)
+				for {
+					if _, err := c.Read(buf); err != nil {
+						return
+					}
+				}
+			}(conn)
+		}
+	}()
+
+	previousRdb := Rdb
+	// Mirror ConnectRedis(): go-redis only enforces per-call context deadlines
+	// when ContextTimeoutEnabled is true.
+	Rdb = redis.NewClient(&redis.Options{
+		Addr:                  ln.Addr().String(),
+		MaxRetries:            0,
+		ContextTimeoutEnabled: true,
+	})
+	t.Cleanup(func() {
+		_ = Rdb.Close()
+		Rdb = previousRdb
+	})
+
+	s := NewRedisLimiterStorage("ratelimit:")
+	start := time.Now()
+	if got, err := s.Get("1.2.3.4"); err != nil || got != nil {
+		t.Fatalf("Get on stalled Redis = (%q, %v), want (nil, nil)", got, err)
+	}
+	if err := s.Set("1.2.3.4", []byte("x"), time.Minute); err != nil {
+		t.Fatalf("Set on stalled Redis = %v, want nil", err)
+	}
+	if err := s.Delete("1.2.3.4"); err != nil {
+		t.Fatalf("Delete on stalled Redis = %v, want nil", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("stalled Redis took %v across Get/Set/Delete; want bounded fail-open (<2s)", elapsed)
 	}
 }

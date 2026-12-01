@@ -117,6 +117,7 @@ func RequireAdmin(c *fiber.Ctx) error {
 	}
 
 	log.Printf("[Admin] %s claimed by sub %s", email, platform.HashUserSub(sub))
+	invalidateAdminAccessCache(sub)
 	c.Locals(adminEmailLocal, email)
 	return c.Next()
 }

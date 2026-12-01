@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"log"
+	"math/rand/v2"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +21,9 @@ import (
 var (
 	dispatchDropLogMu   sync.Mutex
 	dispatchDropLogLast time.Time
+
+	invalDropLogMu   sync.Mutex
+	invalDropLogLast time.Time
 )
 
 const dispatchDropLogInterval = 60 * time.Second
@@ -32,6 +36,16 @@ func logDispatchDrop() {
 	}
 	dispatchDropLogLast = time.Now()
 	log.Printf("[CDC] Dispatch queue full, dropped event (rate-limited log)")
+}
+
+func logInvalidationDrop() {
+	invalDropLogMu.Lock()
+	defer invalDropLogMu.Unlock()
+	if time.Since(invalDropLogLast) < dispatchDropLogInterval {
+		return
+	}
+	invalDropLogLast = time.Now()
+	log.Printf("[CDC] Cache invalidation queue full, dropped invalidation (rate-limited log)")
 }
 
 // Client represents a single SSE connection tied to an authenticated user.
@@ -118,10 +132,18 @@ type Hub struct {
 
 // queueCacheInvalidation coalesces per-user cache invalidation requests.
 // Dedup is removed by the worker BEFORE the DEL runs, so an event arriving
-// mid-DEL re-queues and cannot be lost. If the queue of unique users is
-// somehow full, fall back to the old per-event goroutine — correctness
-// (no stale cache) beats strict boundedness in that rare corner.
+// mid-DEL re-queues and cannot be lost. When the bounded queue is full (for
+// example during a Redis stall), the request is dropped with a rate-limited
+// warning instead of spawning unbounded fallback goroutines.
 func (h *Hub) queueCacheInvalidation(userID string) {
+	// Unit tests that construct &Hub{} directly without InitHub have no
+	// invalidation worker pool; run inline so those isolated tests work
+	// without spawning unbounded goroutines in production (where InitHub
+	// always allocates invalCh).
+	if h.invalCh == nil {
+		platform.InvalidateUserCaches(userID)
+		return
+	}
 	if _, alreadyQueued := h.invalPending.LoadOrStore(userID, struct{}{}); alreadyQueued {
 		return
 	}
@@ -129,7 +151,7 @@ func (h *Hub) queueCacheInvalidation(userID string) {
 	case h.invalCh <- userID:
 	default:
 		h.invalPending.Delete(userID)
-		go platform.InvalidateUserCaches(userID)
+		logInvalidationDrop()
 	}
 }
 
@@ -209,8 +231,45 @@ func (h *Hub) dispatchWorker(ctx context.Context) {
 
 // listenToTopics subscribes to all CDC topic patterns plus the SSE
 // control channel and dispatches to registered clients based on the
-// topic subscription registry.
+// topic subscription registry. If the Redis PubSub channel closes
+// unexpectedly, it reconnects with jittered exponential backoff until
+// ctx is cancelled instead of leaving the replica permanently deaf.
 func (h *Hub) listenToTopics(ctx context.Context) {
+	const (
+		baseDelay = 500 * time.Millisecond
+		maxDelay  = 30 * time.Second
+	)
+	delay := baseDelay
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		received := h.runTopicSubscription(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		if received {
+			delay = baseDelay
+		}
+		// Apply ±25% jitter to avoid synchronized reconnect storms across pods.
+		jitterRange := int64(delay / 2)
+		wait := delay
+		if jitterRange > 0 {
+			wait = delay - delay/4 + time.Duration(rand.Int64N(jitterRange))
+		}
+		log.Printf("[EventHub] Redis pub/sub channel closed; reconnecting in %s", wait)
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		delay = min(delay*2, maxDelay)
+	}
+}
+
+func (h *Hub) runTopicSubscription(ctx context.Context) bool {
 	pubsub := platform.PSubscribe(ctx,
 		platform.TopicPrefixFinance+"*",
 		platform.TopicPrefixSports+"*",
@@ -227,14 +286,16 @@ func (h *Hub) listenToTopics(ctx context.Context) {
 		platform.TopicPrefixFinance, platform.TopicPrefixSports, platform.TopicPrefixRSS,
 		platform.TopicPrefixCore, platform.TopicSSEControlResubscribe)
 
+	received := false
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return received
 		case msg, ok := <-ch:
 			if !ok {
-				return
+				return received
 			}
+			received = true
 			h.handleTopicMessage(msg.Channel, []byte(msg.Payload))
 		}
 	}

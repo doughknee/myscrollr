@@ -37,15 +37,10 @@ type SupportApprovalToken struct {
 }
 
 // supportApprovalSecret returns the HMAC key used to sign approval
-// tokens. Falls back to LOGTO_M2M_APP_SECRET so dev environments work
-// without an extra env var, but production should set
-// SUPPORT_APPROVAL_HMAC_SECRET to a high-entropy random value.
+// tokens. Fails closed when SUPPORT_APPROVAL_HMAC_SECRET is unset so
+// email approval tokens never reuse LOGTO_M2M_APP_SECRET across domains.
 func supportApprovalSecret() []byte {
-	s := os.Getenv("SUPPORT_APPROVAL_HMAC_SECRET")
-	if s == "" {
-		s = os.Getenv("LOGTO_M2M_APP_SECRET")
-	}
-	return []byte(s)
+	return []byte(os.Getenv("SUPPORT_APPROVAL_HMAC_SECRET"))
 }
 
 // signApprovalToken produces a base64url-encoded payload + signature
@@ -145,12 +140,21 @@ func HandleSupportSkip(c *fiber.Ctx) error {
 // /support/edit/submit, which falls into the Send path with the
 // edited body.
 func HandleSupportEdit(c *fiber.Ctx) error {
-	_, draft, err := loadAndVerifyApprovalToken(c, "edit")
+	tok, draft, err := loadAndVerifyApprovalToken(c, "edit")
 	if err != nil {
 		return errorHTMLResponse(c, fiber.StatusBadRequest, err.Error())
 	}
 
 	tokenRaw := c.Query("token")
+	skipLink := ""
+	if skipToken, serr := signApprovalToken(SupportApprovalToken{
+		DraftID: draft.ID,
+		Action:  "skip",
+		Exp:     tok.Exp,
+		JTI:     fmt.Sprintf("%d-%d", draft.ID, time.Now().UnixNano()),
+	}); serr == nil {
+		skipLink = fmt.Sprintf(`<a href="/support/skip?token=%s" class="cancel" style="text-decoration:none;display:inline-block;line-height:36px;padding:0 16px;">Skip instead</a>`, html.EscapeString(skipToken))
+	}
 
 	// Build a small HTML editor page. Inline styling — no template
 	// engine dependency for a single-purpose form.
@@ -181,7 +185,7 @@ func HandleSupportEdit(c *fiber.Ctx) error {
   <textarea name="body">%s</textarea>
   <div class="actions">
     <button type="submit" class="send">Send edited reply</button>
-    <a href="/support/skip?token=%s" class="cancel" style="text-decoration:none;display:inline-block;line-height:36px;padding:0 16px;">Skip instead</a>
+    %s
   </div>
 </form>
 </body>
@@ -192,9 +196,12 @@ func HandleSupportEdit(c *fiber.Ctx) error {
 		html.EscapeString(draft.AISummary),
 		html.EscapeString(tokenRaw),
 		html.EscapeString(draft.DraftBodyHTML),
-		html.EscapeString(tokenRaw),
+		skipLink,
 	)
 
+	c.Set("Cache-Control", "no-store")
+	c.Set("Referrer-Policy", "no-referrer")
+	c.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
 	c.Set("Content-Type", "text/html; charset=utf-8")
 	return c.SendString(page)
 }
@@ -309,6 +316,8 @@ func loadAndVerifyApprovalToken(c *fiber.Ctx, expectedAction string) (*SupportAp
 }
 
 func successHTMLResponse(c *fiber.Ctx, msg string) error {
+	c.Set("Cache-Control", "no-store")
+	c.Set("Referrer-Policy", "no-referrer")
 	c.Set("Content-Type", "text/html; charset=utf-8")
 	return c.SendString(fmt.Sprintf(`<!DOCTYPE html>
 <html><head><title>OK</title><style>body{background:#0a0a0a;color:#e2e8f0;font-family:-apple-system,sans-serif;padding:48px;text-align:center;}h1{color:#10b981;}p{color:#aaa;}</style></head>
@@ -317,6 +326,8 @@ func successHTMLResponse(c *fiber.Ctx, msg string) error {
 
 func errorHTMLResponse(c *fiber.Ctx, status int, msg string) error {
 	c.Status(status)
+	c.Set("Cache-Control", "no-store")
+	c.Set("Referrer-Policy", "no-referrer")
 	c.Set("Content-Type", "text/html; charset=utf-8")
 	return c.SendString(fmt.Sprintf(`<!DOCTYPE html>
 <html><head><title>Error</title><style>body{background:#0a0a0a;color:#e2e8f0;font-family:-apple-system,sans-serif;padding:48px;text-align:center;}h1{color:#ef4444;}</style></head>

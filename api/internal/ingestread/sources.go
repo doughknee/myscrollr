@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/brandon-relentnet/myscrollr/api/internal/platform"
@@ -52,15 +53,8 @@ var LocalSources = map[string]localSource{
 	"rss":     rssSource,
 }
 
-// isLocalSource reports whether a discovered channel name is served
-// in-process and should be excluded from HTTP aggregation.
-func IsLocalSource(name string) bool {
-	_, ok := LocalSources[name]
-	return ok
-}
-
-// LocalHealth reports each local source's ingestion status, keyed by
-// source name. `healthy=false` on any entry means the aggregate /health
+// LocalHealth reports each local source's ingestion status concurrently, keyed
+// by source name. `healthy=false` on any entry means the aggregate /health
 // response is degraded — the same semantics the proxied /internal/health
 // probe had.
 func LocalHealth(ctx context.Context) map[string]struct {
@@ -71,16 +65,25 @@ func LocalHealth(ctx context.Context) map[string]struct {
 		Status  string
 		Healthy bool
 	}, len(LocalSources))
+	var mu sync.Mutex
+	var wg sync.WaitGroup
 	for name, src := range LocalSources {
 		if src.health == nil {
 			continue
 		}
-		status, healthy := src.health(ctx)
-		out[name] = struct {
-			Status  string
-			Healthy bool
-		}{status, healthy}
+		wg.Add(1)
+		go func(sourceName string, probe func(context.Context) (string, bool)) {
+			defer wg.Done()
+			status, healthy := probe(ctx)
+			mu.Lock()
+			out[sourceName] = struct {
+				Status  string
+				Healthy bool
+			}{status, healthy}
+			mu.Unlock()
+		}(name, src.health)
 	}
+	wg.Wait()
 	return out
 }
 

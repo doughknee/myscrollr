@@ -139,10 +139,13 @@ func TestStaffStreamStopsBeforeDeliveringAfterRevocation(t *testing.T) {
 			h := swapHub(t)
 			testsupport.MustExec(t, `DELETE FROM admin_users`)
 			testsupport.MustExec(t, `INSERT INTO admin_users (email,logto_sub) VALUES ('staff@example.test','staff')`)
-			previousCheck, previousInterval := platform.CheckAccountAccess, streamAccessInterval
+			previousCheck, previousInterval, previousTTL := platform.CheckAccountAccess, streamAccessInterval, staffAccessTTL
 			platform.CheckAccountAccess = func(string) error { return nil }
 			streamAccessInterval = 20 * time.Millisecond
-			defer func() { platform.CheckAccountAccess, streamAccessInterval = previousCheck, previousInterval }()
+			staffAccessTTL = 0
+			defer func() {
+				platform.CheckAccountAccess, streamAccessInterval, staffAccessTTL = previousCheck, previousInterval, previousTTL
+			}()
 			client := &Client{UserID: AdminClientKey("staff"), Ch: make(chan []byte, 2)}
 			h.register(client)
 			app := fiber.New(fiber.Config{DisableStartupMessage: true})
@@ -193,5 +196,46 @@ func TestStaffStreamStopsBeforeDeliveringAfterRevocation(t *testing.T) {
 				t.Fatal("revoked staff received an event")
 			}
 		})
+	}
+}
+
+func TestStaffStreamAccessCachesAndInvalidates(t *testing.T) {
+	if !testsupport.DBAvailable(t) {
+		return
+	}
+	mr, cleanup := testsupport.MiniRedis(t)
+	defer cleanup()
+
+	testsupport.MustExec(t, `DELETE FROM admin_users`)
+	testsupport.MustExec(t, `INSERT INTO admin_users (email,logto_sub) VALUES ('cached-staff@example.test','cached-staff')`)
+
+	if !staffStreamAllowed("cached-staff") {
+		t.Fatal("initial staffStreamAllowed = false, want true")
+	}
+	cacheKey := platform.RedisAdminAccessPrefix + "cached-staff"
+	if got, err := mr.Get(cacheKey); err != nil || got != "1" {
+		t.Fatalf("redis cache = (%q, %v), want (\"1\", nil)", got, err)
+	}
+
+	// Remove DB row without evicting Redis: cached entry serves within TTL.
+	testsupport.MustExec(t, `DELETE FROM admin_users WHERE logto_sub = 'cached-staff'`)
+	if !staffStreamAllowed("cached-staff") {
+		t.Fatal("expected cached true before invalidation")
+	}
+
+	// Explicit invalidation (as HandleRemoveAdmin performs) revokes immediately.
+	mr.Del(cacheKey)
+	if staffStreamAllowed("cached-staff") {
+		t.Fatal("expected false immediately after cache invalidation")
+	}
+	if got, err := mr.Get(cacheKey); err != nil || got != "0" {
+		t.Fatalf("negative cache = (%q, %v), want (\"0\", nil)", got, err)
+	}
+
+	// After TTL elapses, re-inserted admin is recognized again.
+	testsupport.MustExec(t, `INSERT INTO admin_users (email,logto_sub) VALUES ('cached-staff@example.test','cached-staff')`)
+	mr.FastForward(staffAccessTTL + time.Second)
+	if !staffStreamAllowed("cached-staff") {
+		t.Fatal("expected true after cache TTL expiry")
 	}
 }

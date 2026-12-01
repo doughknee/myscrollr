@@ -180,7 +180,7 @@ func discordRequest(ctx context.Context, method, path string, body interface{}) 
 		if err != nil {
 			return nil, 0, fmt.Errorf("discord request: %w", err)
 		}
-		respBody, err := io.ReadAll(resp.Body)
+		respBody, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 		resp.Body.Close()
 		if err != nil {
 			return nil, resp.StatusCode, fmt.Errorf("read response: %w", err)

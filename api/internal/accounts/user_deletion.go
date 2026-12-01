@@ -1001,6 +1001,7 @@ func PurgeUserAccount(ctx context.Context, logtoSub string) error {
 	if err := DeleteLogtoUser(logtoSub); err != nil {
 		return fmt.Errorf("delete logto user: %w", err)
 	}
+	InvalidateAccountAccess(logtoSub)
 
 	// The GitHub grant is revoked at GitHub before its row goes (best
 	// effort: GitHub being down must not block a purge).

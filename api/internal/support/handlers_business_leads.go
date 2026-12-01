@@ -457,7 +457,7 @@ func postToResend(ctx context.Context, apiKey string, payload map[string]any) er
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 400 {
-		respBody, _ := io.ReadAll(resp.Body)
+		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 		return fmt.Errorf("resend returned %d: %s", resp.StatusCode, string(respBody))
 	}
 	return nil

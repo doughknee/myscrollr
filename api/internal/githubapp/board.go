@@ -626,8 +626,13 @@ func eachRepo[T any](ctx context.Context, conn *connection, n int, fn func(i int
 			}
 		}
 		if errors.Is(err, errUnauthorized) || errors.Is(err, errRefreshRefused) {
-			markBroken(ctx, conn.Sub, err.Error())
-			return nil, true
+			if markBrokenIfUnchanged(ctx, conn, err.Error()) {
+				return nil, true
+			}
+			log.Printf("[GitHub] board: token rotated concurrently for %s", platform.HashUserSub(conn.Sub))
+			r = fallback(i)
+			res = append(res, r)
+			continue
 		}
 		if err != nil {
 			log.Printf("[GitHub] board: %v", err)

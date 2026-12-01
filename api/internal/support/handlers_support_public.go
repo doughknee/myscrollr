@@ -118,8 +118,9 @@ func HandleSubmitPublicSupportTicket(c *fiber.Ctx) error {
 		}
 	}
 
-	// Run AI triage BEFORE building the final OS Ticket payload so
-	// high-confidence categorization can override the user's pick.
+	// Submit to osTicket immediately and run AI triage asynchronously via
+	// the bounded worker queue so slow Anthropic calls never time out the
+	// public contact form (RES-M10).
 	subjectFull := fmt.Sprintf("[%s] %s", categoryLabel, req.Subject)
 	originalBody := fmt.Sprintf(
 		"<h3>%s</h3><p>%s</p><hr/><p><em>Submitted anonymously from the marketing site (IP %s).</em></p>",
@@ -128,40 +129,22 @@ func HandleSubmitPublicSupportTicket(c *fiber.Ctx) error {
 		escapeHTML(redactIP(ip)),
 	)
 
-	triage := triageTicket(c.Context(), TriageInput{
-		UserCategory: req.Category,
-		UserEmail:    req.Email,
-		UserName:     fallbackName(req.Name, req.Email),
-		Subject:      subjectFull,
-		Body:         req.Message,
-		// Anonymous path: no JWT, so no plan, no widgets, no diagnostics.
-		// "unknown" is the honest answer and the prompt says so out loud.
-		Context: TicketContext{Tier: "unknown"},
-	})
-
 	effectiveCategory := req.Category
-	if triage != nil && strings.EqualFold(triage.Confidence, "high") && triage.Category != "" {
-		effectiveCategory = triage.Category
-	}
 	topicID := resolveOSTicketTopicID(effectiveCategory)
 
 	// Post the user's CLEAN body to osTicket. AI metadata (summary,
 	// drafted reply, confidence, etc.) lives in the support_drafts row
 	// and the partner-notification email — never in the user-visible
 	// thread. See support.go for the rationale.
+	userName := fallbackName(req.Name, req.Email)
 	payload := OSTicketPayload{
-		Name:    fallbackName(req.Name, req.Email),
+		Name:    userName,
 		Email:   req.Email,
 		Subject: subjectFull,
 		Message: fmt.Sprintf("data:text/html;charset=utf-8,%s", originalBody),
 	}
 	if topicID != "" {
 		payload.TopicID = topicID
-	}
-	if triage != nil {
-		if pid := mapTriagePriorityToOSTicket(triage.Priority); pid != "" {
-			payload.PriorityID = pid
-		}
 	}
 
 	ticketNumber, err := forwardToOSTicket(c.Context(), payload)
@@ -186,8 +169,17 @@ func HandleSubmitPublicSupportTicket(c *fiber.Ctx) error {
 		Category:      effectiveCategory,
 	}, originalBody)
 
-	if triage != nil && ticketNumber != "" {
-		persistTriageSideEffects(ticketNumber, req.Email, fallbackName(req.Name, req.Email), subjectFull, originalBody, triage)
+	if ticketNumber != "" {
+		enqueueAsyncTicketTriage(asyncTriageJob{
+			ticketNumber: ticketNumber,
+			userEmail:    req.Email,
+			userName:     userName,
+			subject:      subjectFull,
+			originalBody: originalBody,
+			triageBody:   req.Message,
+			userCategory: req.Category,
+			buildContext: false,
+		})
 	}
 
 	return c.JSON(fiber.Map{

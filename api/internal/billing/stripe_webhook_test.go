@@ -1,6 +1,7 @@
 package billing
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/brandon-relentnet/myscrollr/api/internal/platform"
 	"github.com/gofiber/fiber/v2"
 	"github.com/jackc/pgx/v5"
+	"github.com/stripe/stripe-go/v82"
 )
 
 // =============================================================================
@@ -385,4 +387,19 @@ func TestHandleStripeWebhookAcceptsValidSignature(t *testing.T) {
 	if status != fiber.StatusOK {
 		t.Errorf("valid signature: status = %d, want %d", status, fiber.StatusOK)
 	}
+}
+
+func TestStripeSubscriptionHandlersIgnoreNilCustomerWithoutPanicking(t *testing.T) {
+	ev := stripe.Event{
+		Data: &stripe.EventData{
+			Raw: json.RawMessage(`{"id":"sub_nil_cust","customer":null,"status":"active","items":{"data":[{"price":null}]}}`),
+		},
+	}
+	if err := HandleSubscriptionUpdated(ev); err != nil {
+		t.Fatalf("HandleSubscriptionUpdated(nil customer) = %v, want nil", err)
+	}
+	if err := HandleSubscriptionDeleted(ev); err != nil {
+		t.Fatalf("HandleSubscriptionDeleted(nil customer) = %v, want nil", err)
+	}
+	handleTrialWillEnd(ev)
 }

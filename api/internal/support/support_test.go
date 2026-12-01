@@ -1,8 +1,11 @@
 package support
 
 import (
+	"context"
 	"testing"
 	"time"
+
+	"github.com/brandon-relentnet/myscrollr/api/internal/platform"
 )
 
 // TestSupportRateLimit_AllowsFirstSubmission is the baseline: a user
@@ -86,10 +89,19 @@ func TestSupportRateLimit_ExpiresAfterWindow(t *testing.T) {
 	}
 }
 
-// resetSupportRateLimiter empties the per-user map. Only used by tests
-// to ensure each test case starts from a clean slate.
+// resetSupportRateLimiter empties both the per-user fallback map and any
+// Redis cooldown keys from prior tests.
 func resetSupportRateLimiter() {
 	supportRateMu.Lock()
-	defer supportRateMu.Unlock()
 	supportRateMap = make(map[string]time.Time)
+	supportRateMu.Unlock()
+	if platform.Rdb != nil {
+		ctx := context.Background()
+		for _, pattern := range []string{supportRatePrefix + "*", supportInFlightPrefix + "*"} {
+			iter := platform.Rdb.Scan(ctx, 0, pattern, 100).Iterator()
+			for iter.Next(ctx) {
+				_ = platform.Rdb.Del(ctx, iter.Val()).Err()
+			}
+		}
+	}
 }

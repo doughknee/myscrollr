@@ -38,8 +38,14 @@ func HashUserSub(sub string) string {
 }
 
 // ScrubSentryEvent removes PII and sensitive fields from a Sentry event.
-// Designed to be called from a sentry.BeforeSend hook.
+// Designed to be called from both BeforeSend and BeforeSendTransaction hooks.
 func ScrubSentryEvent(event *sentry.Event) {
+	if event == nil {
+		return
+	}
+	if i := strings.IndexAny(event.Transaction, "?#"); i >= 0 {
+		event.Transaction = event.Transaction[:i]
+	}
 	if event.Request != nil {
 		event.Request.Cookies = ""
 		event.Request.Data = ""

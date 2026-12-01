@@ -9,7 +9,9 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -127,6 +129,32 @@ func HandleGitHubPRClosed(c *fiber.Ctx) error {
 	})
 }
 
+// validTicketNumberRE restricts ticket numbers before interpolating into
+// osTicket reply URLs, preventing path traversal or query injection (SEC-5.3).
+var validTicketNumberRE = regexp.MustCompile(`^[0-9A-Za-z_-]{1,32}$`)
+
+const githubPRCloseDedupeTTL = 7 * 24 * time.Hour
+
+func claimPRTicketClose(ctx context.Context, prNumber int, ticketNumber string) (release func(), claimed bool) {
+	if platform.Rdb == nil || prNumber <= 0 {
+		return func() {}, true
+	}
+	key := fmt.Sprintf("github:pr-close:%d:%s", prNumber, ticketNumber)
+	ok, err := platform.Rdb.SetNX(ctx, key, "1", githubPRCloseDedupeTTL).Result()
+	if err != nil {
+		// Fail open on Redis outage rather than silently dropping a close.
+		return func() {}, true
+	}
+	if !ok {
+		return func() {}, false
+	}
+	return func() {
+		dctx, dcancel := context.WithTimeout(context.Background(), time.Second)
+		defer dcancel()
+		_ = platform.Rdb.Del(dctx, key).Err()
+	}, true
+}
+
 // closePRReferencedTickets calls the existing scrollr-reply-api plugin
 // reply endpoint for each ticket number, with close_ticket=true and a
 // templated message body. Any individual close failure is logged but
@@ -159,8 +187,19 @@ func closePRReferencedTickets(ev githubPRClosedEvent) {
 		if num == "" {
 			continue
 		}
+		if !validTicketNumberRE.MatchString(num) {
+			log.Printf("[GitHubWebhook] rejecting invalid ticket number %q for PR #%d", num, ev.PRNumber)
+			failures++
+			continue
+		}
+		releaseDedupe, claimed := claimPRTicketClose(ctx, ev.PRNumber, num)
+		if !claimed {
+			log.Printf("[GitHubWebhook] skipping duplicate close for ticket #%s PR #%d", num, ev.PRNumber)
+			continue
+		}
 
 		if err := callPluginReplyAndClose(ctx, osticketURL, osticketKey, num, staffIDStr, staffEmail, replyHTML, ev.PRNumber); err != nil {
+			releaseDedupe()
 			log.Printf("[GitHubWebhook] close ticket #%s for PR #%d failed: %v", num, ev.PRNumber, err)
 			failures++
 			continue
@@ -200,8 +239,11 @@ func callPluginReplyAndClose(
 		return fmt.Errorf("marshal body: %w", err)
 	}
 
-	url := fmt.Sprintf("%s/api/tickets/%s/reply.json", osticketURL, ticketNumber)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+	if !validTicketNumberRE.MatchString(ticketNumber) {
+		return fmt.Errorf("invalid ticket number %q", ticketNumber)
+	}
+	reqURL := fmt.Sprintf("%s/api/tickets/%s/reply.json", osticketURL, url.PathEscape(ticketNumber))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, bytes.NewReader(payload))
 	if err != nil {
 		return fmt.Errorf("build request: %w", err)
 	}
@@ -216,7 +258,7 @@ func callPluginReplyAndClose(
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 400 {
-		respBody, _ := io.ReadAll(resp.Body)
+		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 		return fmt.Errorf("plugin returned %d: %s", resp.StatusCode, string(respBody))
 	}
 	return nil

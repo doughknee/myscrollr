@@ -328,6 +328,11 @@ func HandlePostHogDesktopEvent(c *fiber.Ctx) error {
 	if !enabled {
 		return c.SendStatus(fiber.StatusNoContent)
 	}
+	// Release the Postgres transaction and advisory lock BEFORE external Redis/PostHog
+	// calls so slow PostHog responses never hold DB connections or self-deadlock DBPool.
+	if err := tx.Commit(ctx); err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(platform.ErrorResponse{Status: "error", Error: "Could not verify analytics setting"})
+	}
 	if !event.Internal {
 		recordRecentPresence(userID)
 	} else {

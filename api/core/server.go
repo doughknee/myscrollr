@@ -144,7 +144,6 @@ func (s *Server) setupMiddleware() {
 		"/tier-limits":                       true,
 		"/extension/token":                   true,
 		"/extension/token/refresh":           true,
-		"/support/ticket":                    true,
 	}
 
 	// Counters live in Redis so all replicas share one per-IP budget
@@ -435,35 +434,52 @@ func (s *Server) healthReady(c *fiber.Ctx) error {
 // The body shape is unchanged; only the status code in the degraded case
 // differs.
 func (s *Server) healthCheck(c *fiber.Ctx) error {
-	// Check Redis cache first
-	if val, err := platform.Rdb.Get(context.Background(), platform.HealthCacheKey).Result(); err == nil {
-		return sendHealthCached(c, []byte(val), "HIT")
+	// Check Redis cache first with a short timeout so a stalled Redis does not hang /health.
+	if platform.Rdb != nil {
+		cacheCtx, cacheCancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		val, err := platform.Rdb.Get(cacheCtx, platform.HealthCacheKey).Result()
+		cacheCancel()
+		if err == nil {
+			return sendHealthCached(c, []byte(val), "HIT")
+		}
 	}
 
-	// Singleflight: only one goroutine computes; others wait and share the result
+	// Singleflight: only one goroutine computes; others wait and share the result.
+	// Bounded with an overall 4s deadline (RES-M18) so stalled probes cannot pile up.
 	result, err, _ := healthCheckGroup.Do("health", func() (interface{}, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+
 		// Double-check cache (another goroutine may have populated it)
-		if val, err := platform.Rdb.Get(context.Background(), platform.HealthCacheKey).Result(); err == nil {
-			return []byte(val), nil
+		if platform.Rdb != nil {
+			cacheCtx, cacheCancel := context.WithTimeout(ctx, 500*time.Millisecond)
+			val, err := platform.Rdb.Get(cacheCtx, platform.HealthCacheKey).Result()
+			cacheCancel()
+			if err == nil {
+				return []byte(val), nil
+			}
 		}
 
 		res := platform.HealthResponse{Status: "healthy", Services: make(map[string]string)}
 
-		if err := platform.DBPool.Ping(context.Background()); err != nil {
+		if err := platform.DBPool.Ping(ctx); err != nil {
 			res.Database = "unhealthy"
 			res.Status = "degraded"
 		} else {
 			res.Database = "healthy"
 		}
-		if err := platform.Rdb.Ping(context.Background()).Err(); err != nil {
+		if platform.Rdb == nil {
+			res.Redis = "unhealthy"
+			res.Status = "degraded"
+		} else if err := platform.Rdb.Ping(ctx).Err(); err != nil {
 			res.Redis = "unhealthy"
 			res.Status = "degraded"
 		} else {
 			res.Redis = "healthy"
 		}
 
-		// Local widget sources (ADR-0002) report in-process.
-		for name, h := range ingestread.LocalHealth(context.Background()) {
+		// Local widget sources (ADR-0002) report in-process concurrently within ctx.
+		for name, h := range ingestread.LocalHealth(ctx) {
 			res.Services[name] = h.Status
 			if !h.Healthy {
 				res.Status = "degraded"
@@ -472,7 +488,7 @@ func (s *Server) healthCheck(c *fiber.Ctx) error {
 
 		// Informational only: never flips Status (a user's revoked token
 		// must not take core out of the load balancer).
-		if gh, err := githubapp.ReadHealth(context.Background()); err == nil {
+		if gh, err := githubapp.ReadHealth(ctx); err == nil {
 			res.GitHub = &gh
 		}
 
@@ -481,8 +497,10 @@ func (s *Server) healthCheck(c *fiber.Ctx) error {
 		// subsequent probe to re-check so k8s readiness flips NotReady
 		// immediately instead of waiting up to HealthCacheTTL for a stale
 		// "healthy" cache entry to expire.
-		if res.Status == "healthy" {
-			platform.Rdb.Set(context.Background(), platform.HealthCacheKey, cacheData, platform.HealthCacheTTL)
+		if res.Status == "healthy" && platform.Rdb != nil {
+			setCtx, setCancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			_ = platform.Rdb.Set(setCtx, platform.HealthCacheKey, cacheData, platform.HealthCacheTTL).Err()
+			setCancel()
 		}
 		return cacheData, nil
 	})

@@ -56,6 +56,10 @@ func main() {
 				platform.ScrubSentryEvent(event)
 				return event
 			},
+			BeforeSendTransaction: func(event *sentry.Event, _ *sentry.EventHint) *sentry.Event {
+				platform.ScrubSentryEvent(event)
+				return event
+			},
 		})
 		if err != nil {
 			log.Printf("[Sentry] init failed: %v", err)
