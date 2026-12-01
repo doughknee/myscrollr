@@ -142,7 +142,13 @@ func TestRedisLimiterStorage_FailsOpenQuicklyOnStalledRedis(t *testing.T) {
 	}()
 
 	previousRdb := Rdb
-	Rdb = redis.NewClient(&redis.Options{Addr: ln.Addr().String(), MaxRetries: 0})
+	// Mirror ConnectRedis(): go-redis only enforces per-call context deadlines
+	// when ContextTimeoutEnabled is true.
+	Rdb = redis.NewClient(&redis.Options{
+		Addr:                  ln.Addr().String(),
+		MaxRetries:            0,
+		ContextTimeoutEnabled: true,
+	})
 	t.Cleanup(func() {
 		_ = Rdb.Close()
 		Rdb = previousRdb
