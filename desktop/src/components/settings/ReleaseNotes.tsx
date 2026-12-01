@@ -49,15 +49,17 @@ export default function ReleaseNotes({ channel = "stable", installedVersion, app
   useEffect(() => { setTab(channel); }, [channel]);
   // null = loading, [] = nothing available (error/offline/empty).
   const [releases, setReleases] = useState<ReleaseEntry[] | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
   useEffect(() => {
     let cancelled = false;
-    fetchReleases().then((entries) => {
+    setReleases(null);
+    fetchReleases({ forceRefresh: reloadNonce > 0 }).then((entries) => {
       if (!cancelled) setReleases(entries);
     });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [reloadNonce]);
 
   const [sort, setSort] = useState<SortChoice>("date-desc");
   const [expandedTag, setExpandedTag] = useState<string | null>(null);
@@ -109,7 +111,7 @@ export default function ReleaseNotes({ channel = "stable", installedVersion, app
       {releases === null ? (
         <SkeletonTable />
       ) : releases.length === 0 ? (
-        <EmptyState />
+        <EmptyState onRetry={() => setReloadNonce((n) => n + 1)} />
       ) : sorted.length === 0 ? (
         <div className={clsx(CARD_SURFACE, "px-4 py-8 text-ui-body text-fg-3")}>No {tab === "beta" ? "Beta" : "Stable"} releases in this history yet.</div>
       ) : (
@@ -275,7 +277,7 @@ function SkeletonTable() {
 
 // ── Empty / error state ─────────────────────────────────────────
 
-function EmptyState() {
+function EmptyState({ onRetry }: { onRetry: () => void }) {
   return (
     <div className={clsx(CARD_SURFACE, "flex flex-col items-center justify-center px-6 py-16 text-center")}>
       <PackageOpen size={28} className="mb-3 text-fg-3 opacity-60" />
@@ -284,13 +286,23 @@ function EmptyState() {
         You might be offline, or GitHub may be taking a breather. The full
         version history is always available on GitHub.
       </p>
-      <button
-        onClick={() => openExternal(RELEASES_PAGE_URL).catch(() => {})}
-        className="mt-4 flex items-center gap-1.5 rounded-lg bg-accent/10 px-3.5 py-1.5 text-ui-body font-semibold text-accent hover:bg-accent/20 cursor-pointer"
-      >
-        <ExternalLink size={14} />
-        View releases on GitHub
-      </button>
+      <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+        <button
+          type="button"
+          onClick={onRetry}
+          className="flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-1.5 text-ui-body font-semibold text-surface hover:bg-accent/90 cursor-pointer"
+        >
+          Try again
+        </button>
+        <button
+          type="button"
+          onClick={() => openExternal(RELEASES_PAGE_URL).catch(() => {})}
+          className="flex items-center gap-1.5 rounded-lg bg-accent/10 px-3.5 py-1.5 text-ui-body font-semibold text-accent hover:bg-accent/20 cursor-pointer"
+        >
+          <ExternalLink size={14} />
+          View releases on GitHub
+        </button>
+      </div>
     </div>
   );
 }

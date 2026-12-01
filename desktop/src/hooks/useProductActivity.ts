@@ -72,7 +72,9 @@ export function useProductActivity({
   production?: boolean;
 }): void {
   useEffect(() => {
-    if (!production || !isPrimaryTicker()) return;
+    if (!production || !isPrimaryTicker() || !authenticated || !optedIn || widgetIds.length === 0) {
+      return;
+    }
     let state = initialQualification(new Date().toISOString().slice(0, 10), performance.now());
     let checkingVisibility = false;
     let stopped = false;
@@ -81,22 +83,40 @@ export function useProductActivity({
 
     const tick = async () => {
       if (checkingVisibility || stopped) return;
+      const nowMs = performance.now();
+      const utcDay = new Date().toISOString().slice(0, 10);
+      // Short-circuit BEFORE awaiting Tauri `isVisible()` IPC when today's
+      // activity has already been recorded or the document isn't visible.
+      if (state.sent && utcDay === state.day) {
+        state = { ...state, lastMs: nowMs };
+        return;
+      }
+      if (document.visibilityState !== "visible") {
+        if (request) request.abort();
+        state = advanceQualification(state, { nowMs, utcDay, eligible: false });
+        return;
+      }
+      const categories = categoriesForTicker(widgetIds, resolveCategory);
+      if (categories.length === 0) {
+        if (request) request.abort();
+        state = advanceQualification(state, { nowMs, utcDay, eligible: false });
+        return;
+      }
       checkingVisibility = true;
       try {
-        const categories = categoriesForTicker(widgetIds, resolveCategory);
         const visible = await tickerWindow.isVisible().catch(() => false);
         if (stopped) return;
+        const postNowMs = performance.now();
+        const postUtcDay = new Date().toISOString().slice(0, 10);
         const eligible =
           authenticated && optedIn && visible && document.visibilityState === "visible" && categories.length > 0;
-        const nowMs = performance.now();
-        const utcDay = new Date().toISOString().slice(0, 10);
-        const gap = nowMs - state.lastMs;
-        if (request && (utcDay !== state.day || gap <= 0 || gap > MAX_CONTINUOUS_GAP_MS)) {
+        const gap = postNowMs - state.lastMs;
+        if (request && (postUtcDay !== state.day || gap <= 0 || gap > MAX_CONTINUOUS_GAP_MS)) {
           request.abort();
         }
         state = advanceQualification(state, {
-          nowMs,
-          utcDay,
+          nowMs: postNowMs,
+          utcDay: postUtcDay,
           eligible,
         });
         if (!eligible) request?.abort();

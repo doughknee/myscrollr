@@ -114,11 +114,6 @@ export function WidgetBar({ children }: { children: React.ReactNode }) {
   );
 }
 
-/** Hairline separator between control clusters in the bar. */
-export function BarDivider() {
-  return <div aria-hidden className="h-4 w-px shrink-0 bg-edge/60" />;
-}
-
 /** Open pill control (ex-LensPill) — the bar's quiet filter idiom, a
  *  deliberately different shape from the contained Segmented control so
  *  two control levels never read as one row of identical chips. */

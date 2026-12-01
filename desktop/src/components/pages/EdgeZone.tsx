@@ -130,13 +130,11 @@ function slotOf(tab: Utility, raw: unknown): SlotItem {
   }
 }
 
-/** What the edge holds: utilities on the ticker with data, then pins that resolve. */
-export function buildEdge(
+/** Utilities on the edge with data. */
+export function buildEdgeUtilities(
   widgetData: WidgetTickerData | undefined,
-  pins: readonly WidgetPin[],
-  dashboard: DashboardResponse | null,
   activeTabs: readonly string[],
-): Edge {
+): EdgeUtility[] {
   const utilities: EdgeUtility[] = [];
   for (const tab of UTILITIES) {
     const items = widgetData?.[tab] ?? [];
@@ -144,6 +142,15 @@ export function buildEdge(
       utilities.push({ tab, hex: catalogItemById(tab)?.hex, items: items.map((i) => slotOf(tab, i)) });
     }
   }
+  return utilities;
+}
+
+/** Pins on the edge that resolve to a live row. */
+export function buildEdgePins(
+  pins: readonly WidgetPin[],
+  dashboard: DashboardResponse | null,
+  activeTabs: readonly string[],
+): EdgePin[] {
   const out: EdgePin[] = [];
   for (const p of eligibleEdgePins(pins, activeTabs)) {
     const source = sourceForWidget(p.widget);
@@ -165,7 +172,20 @@ export function buildEdge(
       if (n) out.push({ widget: p.widget, hex, kind: "news", data: n, width: NEWS_PIN_W, pin: pin(n.source_name) });
     }
   }
-  return { utilities, pins: out };
+  return out;
+}
+
+/** What the edge holds: utilities on the ticker with data, then pins that resolve. */
+export function buildEdge(
+  widgetData: WidgetTickerData | undefined,
+  pins: readonly WidgetPin[],
+  dashboard: DashboardResponse | null,
+  activeTabs: readonly string[],
+): Edge {
+  return {
+    utilities: buildEdgeUtilities(widgetData, activeTabs),
+    pins: buildEdgePins(pins, dashboard, activeTabs),
+  };
 }
 
 /** The tabs the edge puts on screen, for the presence check-in. */
@@ -217,15 +237,28 @@ function SlotFace({ it, sizer }: { it: SlotItem; sizer?: boolean }) {
   );
 }
 
+const SLOT_FADE = { initial: { opacity: 0 }, animate: { opacity: 1 }, exit: { opacity: 0 }, transition: { duration: 0.4, ease: "linear" as const } };
+const SLOT_ROLL = { initial: { y: "100%" }, animate: { y: "0%" }, exit: { y: "-100%" }, transition: { duration: 0.45, ease: EASE } };
+
 /** One utility: every item sized in, the one for this turn shown, rolled in with the swipe. */
-const Slot = memo(function Slot({ u, tick, reduced, onClick, stretch = false }: { u: EdgeUtility; tick: number; reduced: boolean; onClick?: (id: string) => void; stretch?: boolean }) {
+const Slot = memo(function Slot({
+  u,
+  tick,
+  reduced,
+  onChipClick,
+  stretch = false,
+}: {
+  u: EdgeUtility;
+  tick: number;
+  reduced: boolean;
+  onChipClick?: (widgetType: string, itemId: string | number, url?: string) => void;
+  stretch?: boolean;
+}) {
   const at = ((tick % u.items.length) + u.items.length) % u.items.length;
   const it = u.items[at];
-  const roll = reduced
-    ? { initial: { opacity: 0 }, animate: { opacity: 1 }, exit: { opacity: 0 }, transition: { duration: 0.4, ease: "linear" as const } }
-    : { initial: { y: "100%" }, animate: { y: "0%" }, exit: { y: "-100%" }, transition: { duration: 0.45, ease: EASE } };
+  const roll = reduced ? SLOT_FADE : SLOT_ROLL;
   return (
-    <button type="button" onClick={() => onClick?.(it.id)} data-chip="" className={clsx("relative grid h-full shrink-0 overflow-hidden", stretch ? "w-full" : "max-w-[180px]")}>
+    <button type="button" onClick={() => onChipClick?.(u.tab, it.id)} data-chip="" className={clsx("relative grid h-full shrink-0 overflow-hidden", stretch ? "w-full" : "max-w-[180px]")}>
       {u.items.map((x) => (
         <SlotFace key={x.id} it={x} sizer />
       ))}
@@ -299,7 +332,7 @@ export default function EdgeZone({ edge, tick, reduced, dark, edgeRef, onUtilWid
           return (
           <div key={u.tab} className="relative flex h-full" data-widget={u.tab} style={{ ...accentStyle(accentFor(u.hex, dark), inkFor(u.hex, dark)), width: maxUtilitiesWidth === undefined ? undefined : stretchUtilities ? maxUtilitiesWidth / utilities.length : 180 }}>
             {i > 0 && <Rule />}
-            <Slot u={u} tick={itemTick} reduced={reduced} stretch={stretchUtilities} onClick={(id) => onChipClick?.(u.tab, id)} />
+            <Slot u={u} tick={itemTick} reduced={reduced} stretch={stretchUtilities} onChipClick={onChipClick} />
           </div>
           );
         })}

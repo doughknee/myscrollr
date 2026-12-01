@@ -22,6 +22,7 @@ interface Props {
 export function UpdateRequiredOverlay({ appVersion, minVersion }: Props) {
   const state = useUpdateController();
   const runUpdate = async () => {
+    await updateController.cancelRecovery();
     await updateController.check();
     await updateController.install();
   };
@@ -29,6 +30,9 @@ export function UpdateRequiredOverlay({ appVersion, minVersion }: Props) {
 
   return (
     <motion.div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="update-required-title"
       initial="hidden"
       animate="visible"
       exit="exit"
@@ -45,7 +49,7 @@ export function UpdateRequiredOverlay({ appVersion, minVersion }: Props) {
         <div className="mx-auto mb-5 flex h-12 w-12 items-center justify-center rounded-xl bg-accent/10 text-accent">
           <Download size={22} />
         </div>
-        <h2 className="mb-2 text-lg font-bold text-fg">
+        <h2 id="update-required-title" className="mb-2 text-lg font-bold text-fg">
           Update required
         </h2>
         <p className="mb-6 text-sm leading-relaxed text-fg-3">

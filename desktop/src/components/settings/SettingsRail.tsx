@@ -62,60 +62,66 @@ const SettingsRail = forwardRef<HTMLInputElement, SettingsRailProps>(
         </div>
 
         {/* ── Groups ─────────────────────────────────────────── */}
-        <nav
-          aria-label="Settings sections"
-          className="min-h-0 flex-1 overflow-y-auto scrollbar-thin px-3 pt-4 pb-3"
-        >
-          {SETTINGS_RAIL_GROUPS.map((group) => (
-            <div key={group.label} className="mb-4 last:mb-0">
-              {/* Not a heading element: the rail precedes the pane in
-                  the DOM, so an <h2> here would sit above the page's own
-                  <h1> and invert the document outline. It labels its
-                  list instead. */}
-              <div
-                id={`rail-group-${group.label}`}
-                className="mb-1 px-2.5 font-mono text-ui-section text-fg-4"
-              >
-                {group.label}
-              </div>
-              <ul aria-labelledby={`rail-group-${group.label}`}>
-                {group.pages.map((page) => {
-                  const meta = SETTINGS_PAGE_META[page];
-                  const Icon = meta.icon;
-                  const isActive = active === page;
-                  return (
-                    <li key={page}>
-                      <button
-                        type="button"
-                        onClick={() => onSelect(page)}
-                        aria-current={isActive ? "page" : undefined}
-                        className={clsx(
-                          "flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-ui-body",
-                          isActive
-                            ? "bg-accent/12 font-semibold text-fg"
-                            : "font-medium text-fg-3 hover:bg-surface-hover",
-                        )}
-                      >
-                        <Icon
-                          size={14}
+        <div className="relative min-h-0 flex-1 flex flex-col">
+          <nav
+            aria-label="Settings sections"
+            className="min-h-0 flex-1 overflow-y-auto scrollbar-thin px-3 pt-2.5 pb-4"
+          >
+            {SETTINGS_RAIL_GROUPS.map((group) => (
+              <div key={group.label} className="mb-2.5 last:mb-0">
+                {/* Not a heading element: the rail precedes the pane in
+                    the DOM, so an <h2> here would sit above the page's own
+                    <h1> and invert the document outline. It labels its
+                    list instead. */}
+                <div
+                  id={`rail-group-${group.label}`}
+                  className="mb-0.5 px-2.5 font-mono text-ui-section text-fg-4"
+                >
+                  {group.label}
+                </div>
+                <ul aria-labelledby={`rail-group-${group.label}`}>
+                  {group.pages.map((page) => {
+                    const meta = SETTINGS_PAGE_META[page];
+                    const Icon = meta.icon;
+                    const isActive = active === page;
+                    return (
+                      <li key={page}>
+                        <button
+                          type="button"
+                          onClick={() => onSelect(page)}
+                          aria-current={isActive ? "page" : undefined}
                           className={clsx(
-                            "shrink-0",
-                            isActive ? "text-accent" : "text-fg-4",
+                            "flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1 text-left text-ui-body",
+                            isActive
+                              ? "bg-accent/12 font-semibold text-fg"
+                              : "font-medium text-fg-3 hover:bg-surface-hover",
                           )}
-                          aria-hidden
-                        />
-                        <span className="truncate">{meta.label}</span>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-          ))}
-        </nav>
+                        >
+                          <Icon
+                            size={14}
+                            className={clsx(
+                              "shrink-0",
+                              isActive ? "text-accent" : "text-fg-4",
+                            )}
+                            aria-hidden
+                          />
+                          <span className="truncate">{meta.label}</span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            ))}
+          </nav>
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-4 bg-gradient-to-t from-surface to-transparent"
+          />
+        </div>
 
         {/* ── Footer ─────────────────────────────────────────── */}
-        <div className="shrink-0 px-5 py-3 text-ui-chip text-fg-4">
+        <div className="shrink-0 border-t border-edge/35 px-5 py-2 text-ui-chip text-fg-4">
           Scrollr v{appVersion || "—"} ·{" "}
           <button
             type="button"

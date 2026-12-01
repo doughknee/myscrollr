@@ -112,7 +112,7 @@ export const GameItem = memo(function GameItem({
         </span>
         <TeamLogo src={game.home_team_logo} alt={game.home_team_name} size="md" />
         {isFavorite && (
-          <Star size={10} className="text-[#f97316]/60 fill-[#f97316]/40 shrink-0" />
+          <Star size={10} className="text-warning/80 fill-warning/50 shrink-0" />
         )}
         <span
           className={clsx(
@@ -140,20 +140,20 @@ export const GameItem = memo(function GameItem({
         "relative overflow-hidden",
         // Accent border layered on the shell: favorite+live > live > favorite
         isFavorite && live
-          ? "border-l-2 border-l-[#f97316]/60"
+          ? "border-l-2 border-l-warning/70"
           : live
             ? "border-l-2 border-l-live/40"
             : isFavorite
-              ? "border-l-2 border-l-[#f97316]/30"
+              ? "border-l-2 border-l-warning/40"
               : null,
       )}
     >
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2">
+      <div className="flex min-w-0 items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
           <TeamLogo src={game.away_team_logo} alt={game.away_team_name} size="lg" />
           <span
             className={clsx(
-              "text-sm",
+              "min-w-0 truncate text-sm",
               final_ && winner === "home" ? "text-fg-3" : "text-fg",
               winner === "away" && "font-semibold",
             )}
@@ -163,7 +163,7 @@ export const GameItem = memo(function GameItem({
         </div>
         <span
           className={clsx(
-            "text-sm font-mono font-bold tabular-nums",
+            "shrink-0 text-sm font-mono font-bold tabular-nums",
             final_ && winner === "home" ? "text-fg-3" : "text-fg",
           )}
         >
@@ -171,12 +171,12 @@ export const GameItem = memo(function GameItem({
         </span>
       </div>
 
-      <div className="flex items-center justify-between mt-0.5">
-        <div className="flex items-center gap-2">
+      <div className="flex min-w-0 items-center justify-between gap-2 mt-0.5">
+        <div className="flex min-w-0 items-center gap-2">
           <TeamLogo src={game.home_team_logo} alt={game.home_team_name} size="lg" />
           <span
             className={clsx(
-              "text-sm",
+              "min-w-0 truncate text-sm",
               final_ && winner === "away" ? "text-fg-3" : "text-fg",
               winner === "home" && "font-semibold",
             )}
@@ -186,7 +186,7 @@ export const GameItem = memo(function GameItem({
         </div>
         <span
           className={clsx(
-            "text-sm font-mono font-bold tabular-nums",
+            "shrink-0 text-sm font-mono font-bold tabular-nums",
             final_ && winner === "away" ? "text-fg-3" : "text-fg",
           )}
         >
@@ -196,7 +196,7 @@ export const GameItem = memo(function GameItem({
 
       <div className="mt-1.5 flex items-center justify-between">
         {isFavorite && (
-          <Star size={10} className="text-[#f97316]/60 fill-[#f97316]/40" />
+          <Star size={10} className="text-warning/80 fill-warning/50" />
         )}
         <div className={clsx("flex items-center gap-1.5", !isFavorite && "ml-auto")}>
           {live && (

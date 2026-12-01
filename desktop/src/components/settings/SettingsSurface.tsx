@@ -72,6 +72,13 @@ export default function SettingsSurface({
   );
   const meta = SETTINGS_PAGE_META[page] ?? SETTINGS_PAGE_META[DEFAULT_SETTINGS_PAGE];
 
+  const flashRafRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (flashRafRef.current !== null) cancelAnimationFrame(flashRafRef.current);
+    };
+  }, []);
+
   const goTo = useCallback(
     (next: SettingsPage, rowId?: string) => {
       onQueryChange("");
@@ -84,7 +91,13 @@ export default function SettingsSurface({
         // of leaving Settings.
         replace: true,
       }).then(() => {
-        if (rowId) requestAnimationFrame(() => flashRow(rowId));
+        if (rowId) {
+          if (flashRafRef.current !== null) cancelAnimationFrame(flashRafRef.current);
+          flashRafRef.current = requestAnimationFrame(() => {
+            flashRafRef.current = null;
+            flashRow(rowId);
+          });
+        }
       });
     },
     [navigate, onQueryChange],

@@ -21,9 +21,11 @@
  */
 import {
   forwardRef,
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -53,10 +55,11 @@ import Tooltip from "./Tooltip";
 import OverflowMenu from "./OverflowMenu";
 import { DELIVERY_STATE_META } from "./ConnectionIndicator";
 import { controlTransition } from "../lib/motion";
-import type { DataWidgetManifest, WidgetManifest } from "../types";
+import type { DataWidgetManifest, DeliveryMode, WidgetManifest } from "../types";
 import { TIER_LABELS, getUserIdentity } from "../auth";
 import { isSingleChipWidget } from "../preferences";
 import type { SubscriptionTier } from "../auth";
+import { useDeliveryHealth } from "../hooks/useDeliveryHealth";
 import type { DeliveryHealth } from "../hooks/useDeliveryHealth";
 import { getMaxWidgets } from "../tierLimits";
 import { useDashboardState } from "../hooks/useDashboardState";
@@ -136,8 +139,11 @@ interface SidebarProps {
   activeItem: string;
   /** Subscription tier — shown on the footer account chip. */
   tier: SubscriptionTier;
-  /** Current data-delivery health — shown on the account chip. */
-  health: DeliveryHealth;
+  /** Optional explicit delivery health (used by tests); when omitted, the leaf
+   *  account menu computes health from `deliveryMode` on a visibility-paused 5s tick. */
+  health?: DeliveryHealth;
+  /** Delivery mode used by the isolated connection-health indicator (`PERF-06`). */
+  deliveryMode?: DeliveryMode;
 
   /** Resolved enabled-source manifest data, in canonical order. */
   sources: SidebarSource[];
@@ -215,7 +221,7 @@ function WidgetsLoadState({ collapsed }: { collapsed: boolean }) {
 
 // ── Component ───────────────────────────────────────────────────
 
-export default function Sidebar({
+const Sidebar = memo(function Sidebar({
   isCustomize,
   isAccount,
   isMarketplace,
@@ -227,6 +233,7 @@ export default function Sidebar({
   activeItem,
   tier,
   health,
+  deliveryMode = "polling",
   sources,
   onNavigateHome,
   onNavigateToMarketplace,
@@ -417,68 +424,18 @@ export default function Sidebar({
             : "px-2 flex items-center gap-1",
         )}
       >
-        <OverflowMenu
-          placement={collapsed ? "right-end" : "top-start"}
-          triggerLabel="Account & app"
-          trigger={
-            <AccountChip
-              collapsed={collapsed}
-              tierLabel={TIER_LABELS[tier]}
-              health={health}
-              active={isAccount || isSupport || isUpdates || isStatus}
-            />
-          }
-          items={[
-            {
-              key: "account",
-              label: "Account",
-              icon: UserCircle,
-              onSelect: onNavigateToAccount,
-            },
-            {
-              // "Settings" everywhere. The 2026-07 redesign folded the
-              // Account and Updates routes into one settings surface and
-              // renamed it, so the rail, this menu, and the page all
-              // agree. (The URL is still /customize — renaming that
-              // would break saved links and the cross-window navigate
-              // channel for no user-visible gain.)
-              key: "settings",
-              label: "Settings",
-              icon: SlidersHorizontal,
-              onSelect: onNavigateToCustomize,
-            },
-            {
-              key: "add-widget",
-              label: "Add widget",
-              icon: Plus,
-              onSelect: onNavigateToMarketplace,
-            },
-            {
-              // No hint: the live/degraded wording is already carried by
-              // the status dot on the chip itself, and repeating it here
-              // read as clutter.
-              key: "status",
-              label: "Status",
-              icon: DELIVERY_STATE_META[health.state].icon,
-              onSelect: onNavigateToStatus,
-            },
-            {
-              key: "releases",
-              label: "What's new",
-              icon: Sparkles,
-              onSelect: onNavigateToReleases,
-            },
-            {
-              key: "app-divider",
-              divider: true,
-            },
-            {
-              key: "support",
-              label: "Get help",
-              icon: LifeBuoy,
-              onSelect: onNavigateToSupport,
-            },
-          ]}
+        <SidebarAccountMenu
+          collapsed={collapsed}
+          tier={tier}
+          health={health}
+          deliveryMode={deliveryMode}
+          active={isAccount || isSupport || isUpdates || isStatus}
+          onNavigateToAccount={onNavigateToAccount}
+          onNavigateToCustomize={onNavigateToCustomize}
+          onNavigateToMarketplace={onNavigateToMarketplace}
+          onNavigateToStatus={onNavigateToStatus}
+          onNavigateToReleases={onNavigateToReleases}
+          onNavigateToSupport={onNavigateToSupport}
         />
       </div>
 
@@ -553,6 +510,162 @@ export default function Sidebar({
         }
       />
     </aside>
+  );
+});
+
+export default Sidebar;
+
+/**
+ * Isolated leaf account menu holding the 5s `healthNow` timer so connection
+ * age ticks never re-render `RootLayout`, `TopBar`, `<Outlet />`, or the
+ * sidebar source list (`PERF-06`). Pauses while `document.hidden` and resyncs
+ * immediately on `visibilitychange`.
+ */
+interface SidebarAccountMenuBaseProps {
+  collapsed: boolean;
+  tier: SubscriptionTier;
+  active: boolean;
+  onNavigateToAccount: () => void;
+  onNavigateToCustomize: () => void;
+  onNavigateToMarketplace: () => void;
+  onNavigateToStatus: () => void;
+  onNavigateToReleases: () => void;
+  onNavigateToSupport: () => void;
+}
+
+function SidebarAccountMenu(
+  props: SidebarAccountMenuBaseProps & {
+    health?: DeliveryHealth;
+    deliveryMode: DeliveryMode;
+  },
+) {
+  if (props.health) {
+    return <SidebarAccountMenuContent {...props} health={props.health} />;
+  }
+  return <LiveSidebarAccountMenu {...props} />;
+}
+
+function LiveSidebarAccountMenu(
+  props: SidebarAccountMenuBaseProps & {
+    deliveryMode: DeliveryMode;
+  },
+) {
+  const [healthNow, setHealthNow] = useState(() => Date.now());
+  useEffect(() => {
+    let id: ReturnType<typeof setInterval> | null = null;
+    const start = () => {
+      if (id !== null) return;
+      id = setInterval(() => setHealthNow(Date.now()), 5_000);
+    };
+    const stop = () => {
+      if (id !== null) {
+        clearInterval(id);
+        id = null;
+      }
+    };
+    const onVis = () => {
+      if (document.hidden) {
+        stop();
+      } else {
+        setHealthNow(Date.now());
+        start();
+      }
+    };
+    if (!document.hidden) start();
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, []);
+
+  const health = useDeliveryHealth({
+    deliveryMode: props.deliveryMode,
+    now: healthNow,
+  });
+
+  return <SidebarAccountMenuContent {...props} health={health} />;
+}
+
+function SidebarAccountMenuContent({
+  collapsed,
+  tier,
+  health,
+  active,
+  onNavigateToAccount,
+  onNavigateToCustomize,
+  onNavigateToMarketplace,
+  onNavigateToStatus,
+  onNavigateToReleases,
+  onNavigateToSupport,
+}: SidebarAccountMenuBaseProps & {
+  health: DeliveryHealth;
+}) {
+
+  return (
+    <OverflowMenu
+      placement={collapsed ? "right-end" : "top-start"}
+      triggerLabel="Account & app"
+      trigger={
+        <AccountChip
+          collapsed={collapsed}
+          tierLabel={TIER_LABELS[tier]}
+          health={health}
+          active={active}
+        />
+      }
+      items={[
+        {
+          key: "account",
+          label: "Account",
+          icon: UserCircle,
+          onSelect: onNavigateToAccount,
+        },
+        {
+          // "Settings" everywhere. The 2026-07 redesign folded the
+          // Account and Updates routes into one settings surface and
+          // renamed it, so the rail, this menu, and the page all
+          // agree. (The URL is still /customize — renaming that
+          // would break saved links and the cross-window navigate
+          // channel for no user-visible gain.)
+          key: "settings",
+          label: "Settings",
+          icon: SlidersHorizontal,
+          onSelect: onNavigateToCustomize,
+        },
+        {
+          key: "add-widget",
+          label: "Add widget",
+          icon: Plus,
+          onSelect: onNavigateToMarketplace,
+        },
+        {
+          // No hint: the live/degraded wording is already carried by
+          // the status dot on the chip itself, and repeating it here
+          // read as clutter.
+          key: "status",
+          label: "Status",
+          icon: DELIVERY_STATE_META[health.state].icon,
+          onSelect: onNavigateToStatus,
+        },
+        {
+          key: "releases",
+          label: "What's new",
+          icon: Sparkles,
+          onSelect: onNavigateToReleases,
+        },
+        {
+          key: "app-divider",
+          divider: true,
+        },
+        {
+          key: "support",
+          label: "Get help",
+          icon: LifeBuoy,
+          onSelect: onNavigateToSupport,
+        },
+      ]}
+    />
   );
 }
 
@@ -828,7 +941,7 @@ const AccountChip = forwardRef(function AccountChip(
   // a full name reads as too formal for a chip this size. Accounts
   // created via social sign-in may have no handle at all, hence the
   // chain rather than a single claim.
-  const { name, email, username } = getUserIdentity();
+  const { name, email, username } = useMemo(() => getUserIdentity(), [tierLabel]);
   const displayName =
     username || email?.split("@")[0] || name || "Account";
   const initial = displayName.charAt(0).toUpperCase();

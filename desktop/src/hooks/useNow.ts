@@ -15,24 +15,56 @@ import { useSyncExternalStore } from "react";
 
 const subscribers = new Set<() => void>();
 let interval: ReturnType<typeof setInterval> | null = null;
+let visBound = false;
 let now = Date.now();
 
+function notify() {
+  now = Date.now();
+  for (const fn of subscribers) fn();
+}
+
+function startInterval() {
+  if (interval || typeof document !== "undefined" && document.hidden) return;
+  interval = setInterval(notify, 1000);
+}
+
+function stopInterval() {
+  if (!interval) return;
+  clearInterval(interval);
+  interval = null;
+}
+
+function onVisibilityChange() {
+  if (subscribers.size === 0) return;
+  if (document.hidden) {
+    stopInterval();
+  } else {
+    notify();
+    startInterval();
+  }
+}
+
 function subscribe(onChange: () => void): () => void {
+  const wasEmpty = subscribers.size === 0;
   subscribers.add(onChange);
-  if (!interval) {
+  if (wasEmpty) {
     // Resync on the 0→1 transition: `now` has been frozen since the last
     // unsubscribe, which may have been minutes ago on another route.
     now = Date.now();
-    interval = setInterval(() => {
-      now = Date.now();
-      for (const fn of subscribers) fn();
-    }, 1000);
+    startInterval();
+    if (!visBound && typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+      visBound = true;
+    }
   }
   return () => {
     subscribers.delete(onChange);
-    if (subscribers.size === 0 && interval) {
-      clearInterval(interval);
-      interval = null;
+    if (subscribers.size === 0) {
+      stopInterval();
+      if (visBound && typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+        visBound = false;
+      }
     }
   };
 }

@@ -1,13 +1,14 @@
 /**
  * Desktop-local data-widget registry.
  *
- * Discovers data-widget FeedTab components at build time from this
- * directory. Each module exports a named `{id}DataWidget` manifest
- * conforming to DataWidgetManifest.
+ * Discovers data-widget manifests at build time from this directory. Each
+ * `{id}/manifest.ts` exports a named `{id}DataWidget` conforming to
+ * DataWidgetManifest, with `FeedTab` lazy-loaded so ticker windows and the
+ * `/bar/` website embed do not bundle feed screens (SCROLLR-497).
  */
 import type { DataWidgetManifest } from "../types";
 
-const modules = import.meta.glob<Record<string, DataWidgetManifest>>("./*/FeedTab.tsx", {
+const modules = import.meta.glob<Record<string, DataWidgetManifest>>("./*/manifest.ts", {
   eager: true,
 });
 

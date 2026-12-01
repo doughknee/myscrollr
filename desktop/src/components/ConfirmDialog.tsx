@@ -47,11 +47,22 @@ export default function ConfirmDialog({
     return () => dialog?.close();
   }, [open]);
 
+  const focusRafRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (focusRafRef.current !== null) cancelAnimationFrame(focusRafRef.current);
+    };
+  }, []);
+
   return (
     <AnimatePresence
       onExitComplete={() => {
         // The modal must leave the top layer before outside controls can focus.
-        requestAnimationFrame(() => (restoreFocus?.() ?? restoreRef.current)?.focus());
+        if (focusRafRef.current !== null) cancelAnimationFrame(focusRafRef.current);
+        focusRafRef.current = requestAnimationFrame(() => {
+          focusRafRef.current = null;
+          (restoreFocus?.() ?? restoreRef.current)?.focus();
+        });
       }}
     >
       {open && (

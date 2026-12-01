@@ -10,8 +10,11 @@
 
 import { useState, useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { setStore } from "../lib/store";
-import { LS_SYSMON_DATA } from "../constants";
+import { emit } from "@tauri-apps/api/event";
+import { useTauriListener } from "./useTauriListener";
+
+/** In-memory cross-window broadcast event for sysmon snapshots (no disk write). */
+export const SYSMON_SNAPSHOT_EVENT = "sysmon:snapshot";
 
 // ── Shared SystemInfo type ──────────────────────────────────────
 
@@ -59,7 +62,7 @@ export async function fetchSysmonData(): Promise<SystemInfo> {
       .then((data) => {
         cachedData = data;
         cachedAt = Date.now();
-        setStore(LS_SYSMON_DATA, data);
+        void emit(SYSMON_SNAPSHOT_EVENT, data).catch(() => {});
         return data;
       })
       .finally(() => {
@@ -68,6 +71,42 @@ export async function fetchSysmonData(): Promise<SystemInfo> {
   }
 
   return inflight;
+}
+
+/**
+ * Subscribe to the latest in-memory sysmon snapshot without polling on a
+ * timer or persisting to disk-backed `LazyStore` (SCROLLR-493). Used by
+ * the Home screen preview card to pick up snapshots broadcast by the
+ * ticker, with a one-shot fetch on mount if no snapshot has arrived yet.
+ */
+export function useSysmonSnapshot(enabled: boolean): SystemInfo | null {
+  const [data, setData] = useState<SystemInfo | null>(() => cachedData);
+
+  useTauriListener<SystemInfo>(
+    SYSMON_SNAPSHOT_EVENT,
+    (event) => {
+      if (!enabled || !event.payload) return;
+      cachedData = event.payload;
+      cachedAt = Date.now();
+      setData(event.payload);
+    },
+    [enabled],
+  );
+
+  useEffect(() => {
+    if (!enabled || cachedData) return;
+    let active = true;
+    void fetchSysmonData()
+      .then((info) => {
+        if (active) setData(info);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [enabled]);
+
+  return enabled ? data : null;
 }
 
 // ── React hook ──────────────────────────────────────────────────

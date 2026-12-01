@@ -15,7 +15,7 @@
 import { Suspense } from "react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { PackageOpen } from "lucide-react";
+import { PackageOpen, WifiOff } from "lucide-react";
 import RouteError from "../components/RouteError";
 import PageLayout from "../components/layout/PageLayout";
 import EmptySection from "../components/layout/EmptySection";
@@ -25,10 +25,14 @@ import { dashboardQueryOptions } from "../api/queries";
 import type { DataWidgetManifest, WidgetManifest } from "../types";
 
 export const Route = createFileRoute("/widget/$id/")({
-  // Data widgets need the dashboard; ensuring it here is harmless for
-  // utilities (the shell keeps it warm anyway).
-  loader: ({ context: { queryClient } }) =>
-    queryClient.ensureQueryData(dashboardQueryOptions()),
+  // Local utilities do not depend on /dashboard at all (SCROLLR-495).
+  // For data widgets, swallow loader errors so opening a widget offline or
+  // during a 500 falls through to WidgetFeed's inline retry state instead of
+  // crashing the whole route into RouteError.
+  loader: ({ params, context: { queryClient } }) => {
+    if (isUtilityWidget(params.id)) return undefined;
+    return queryClient.ensureQueryData(dashboardQueryOptions()).catch(() => undefined);
+  },
   component: WidgetRoute,
   pendingComponent: WidgetPending,
   errorComponent: RouteError,
@@ -101,19 +105,48 @@ function WidgetFeed({
   id: string;
   manifest: DataWidgetManifest | WidgetManifest;
 }) {
-  const { data: dashboard, isFetching: dashboardFetching } = useQuery(
-    dashboardQueryOptions(),
-  );
+  const utility = isUtilityWidget(id);
+  const {
+    data: dashboard,
+    isFetching: dashboardFetching,
+    isError: dashboardError,
+    refetch: refetchDashboard,
+  } = useQuery({
+    ...dashboardQueryOptions(),
+    enabled: !utility,
+  });
 
   // Local utilities have no server row — their data is always "loaded".
   // Asked of the catalog, not of the renderer registry: registry presence is
   // a different question, and substituting it is what made every utility
   // widget vanish in v1.1.11.
-  if (isUtilityWidget(id)) {
+  if (utility) {
     return (
       <Suspense fallback={<WidgetPending />}>
         <manifest.FeedTab mode="comfort" feedContext={{ __dashboardLoaded: true }} />
       </Suspense>
+    );
+  }
+
+  if (dashboard === undefined && dashboardError) {
+    return (
+      <div className="p-6">
+        <EmptySection
+          icon={WifiOff}
+          title={`Couldn’t load ${manifest.name}`}
+          description="Scrollr couldn’t reach the server right now. Your other widgets and local utilities still work."
+          action={
+            <button
+              type="button"
+              onClick={() => void refetchDashboard()}
+              disabled={dashboardFetching}
+              className="cursor-pointer rounded-lg bg-accent px-4 py-2 text-ui-meta font-semibold text-surface hover:bg-accent/90 disabled:cursor-wait disabled:opacity-50"
+            >
+              {dashboardFetching ? "Retrying…" : "Try again"}
+            </button>
+          }
+        />
+      </div>
     );
   }
 

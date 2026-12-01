@@ -6,13 +6,9 @@ import {
   useState,
 } from "react";
 import clsx from "clsx";
-import { ChevronDown, Settings2 } from "lucide-react";
-import { Ticker } from "motion-plus/react";
+import MarqueeTrack from "./MarqueeTrack";
 import type {
   DashboardResponse,
-  Trade,
-  Game,
-  RssItem,
   WidgetTickerData,
   UptimeChipData,
   GitHubChipData,
@@ -84,6 +80,11 @@ interface ScrollrTickerProps {
   /** No dashboard at all and the last load failed (SCROLLR-406): say so, offer `onRetry`. */
   showFailedCTA?: boolean;
   onRetry?: () => void;
+  /** Initial dashboard request is in flight with nothing renderable yet (UI-01). */
+  isLoading?: boolean;
+  /** Signed out with zero public/local items to display (UI-02). */
+  showSignedOutEmptyCTA?: boolean;
+  onSignIn?: () => void;
   /**
    * When true, this row should render the "you have widgets installed
    * but none are currently on the ticker" CTA — a row of per-widget
@@ -278,6 +279,9 @@ export default function ScrollrTicker({
   onAddSources,
   showFailedCTA = false,
   onRetry,
+  isLoading = false,
+  showSignedOutEmptyCTA = false,
+  onSignIn,
   showInstalledOffCTA = false,
   installedWidgets = [],
   onOpenWidget,
@@ -319,64 +323,41 @@ export default function ScrollrTicker({
     return map;
   }, [pins]);
 
-  const chips = useMemo(() => {
-    const wrap = (
-      tab: string,
-      key: string,
-      chip: React.ReactNode,
-      rotateSlot?: string,
-      subject?: string,
-      pinLabel?: string,
-    ) => (
-      <div
-        key={key}
-        className="py-1"
-        data-chip=""
-        data-widget={tab}
-        data-rotate-slot={rotateSlot}
-        // What a right-click resolves the chip under the cursor to
-        // (App.tsx). One attribute, because the menu needs all three
-        // parts together and a chip with no pinnable subject has none.
-        data-pin-subject={
-          subject === undefined
-            ? undefined
-            : JSON.stringify({ widget: tab, subject, label: pinLabel ?? subject })
-        }
-      >
-        {chip}
-      </div>
-    );
+  // Memoize data-widget buckets independently from utility `widgetData` so
+  // 1s Timer / 2s Sysmon ticks never rebuild Finance, Sports, or RSS chips (PERF-11).
+  const wrapChip = (
+    tab: string,
+    key: string,
+    chip: React.ReactNode,
+    rotateSlot?: string,
+    subject?: string,
+    pinLabel?: string,
+  ) => (
+    <div
+      key={key}
+      className="py-1"
+      data-chip=""
+      data-widget={tab}
+      data-rotate-slot={rotateSlot}
+      // What a right-click resolves the chip under the cursor to
+      // (App.tsx). One attribute, because the menu needs all three
+      // parts together and a chip with no pinnable subject has none.
+      data-pin-subject={
+        subject === undefined
+          ? undefined
+          : JSON.stringify({ widget: tab, subject, label: pinLabel ?? subject })
+      }
+    >
+      {chip}
+    </div>
+  );
 
-    const buckets: React.ReactNode[][] = [];
-
+  const dataBucketsByTab = useMemo(() => {
+    const map = new Map<string, React.ReactNode[]>();
     for (const tab of activeTabs) {
+      if (WIDGET_ORDER.includes(tab)) continue;
       const bucket: React.ReactNode[] = [];
       const pinnedSubjects = pinnedByWidget.get(tab);
-
-      // ── Widget tabs: consolidated chips ─────────────────────────
-      // Membership comes from the widget registry, not a second list
-      // maintained by hand here.
-      if (WIDGET_ORDER.includes(tab)) {
-        const wt = tab as keyof WidgetTickerData;
-        const items = widgetData?.[wt];
-        if (items?.length) {
-          // Capped widgets render ONE chip per item. Packing every
-          // monitor into a single pipe-separated chip made a lone
-          // failure impossible to pick out of the row, which is the
-          // whole point of a status cap.
-          const chipsForWidget = widgetChipsFor(wt, items, {
-            onChipClick,
-            pinnedSubjects,
-            cycles,
-            rotationMemo: rotationMemoRef.current,
-          });
-          chipsForWidget.forEach(({ key, node, rotateSlot, subject, pinLabel }) =>
-            bucket.push(wrap(tab, key, node, rotateSlot, subject, pinLabel)),
-          );
-          if (bucket.length > 0) buckets.push(bucket);
-        }
-        continue;
-      }
 
       // ── Data-widget tabs ────────────────────────────────────────────
       // activeTabs holds widget ids (sports_nfl, finance_stocks, news_bbc),
@@ -403,7 +384,7 @@ export default function ScrollrTicker({
       };
       for (const chip of tickerSource.chips(rawData, ctx)) {
         bucket.push(
-          wrap(tab, chip.key, chip.node, chip.rotateSlot, chip.subject, chip.pinLabel),
+          wrapChip(tab, chip.key, chip.node, chip.rotateSlot, chip.subject, chip.pinLabel),
         );
       }
 
@@ -434,26 +415,55 @@ export default function ScrollrTicker({
         }
       }
 
-      // Only push a bucket that actually has chips in it.
-      if (bucket.length > 0) buckets.push(bucket);
-      continue;
+      if (bucket.length > 0) map.set(tab, bucket);
     }
-
-    // Weave the widgets together, one item from each in turn (SCROLLR-281:
-    // the only order). Row filtering is handled upstream now.
-    const allItems: React.ReactNode[] = weave(buckets);
-
-    return allItems;
+    return map;
   }, [
     dashboard,
     activeTabs,
-    widgetData,
     onChipClick,
     pinnedByWidget,
     widgetDisplay,
     catalogVersion,
     cycles,
   ]);
+
+  const utilityBucketsByTab = useMemo(() => {
+    const map = new Map<string, React.ReactNode[]>();
+    for (const tab of activeTabs) {
+      if (!WIDGET_ORDER.includes(tab)) continue;
+      const wt = tab as keyof WidgetTickerData;
+      const items = widgetData?.[wt];
+      if (!items?.length) continue;
+
+      const bucket: React.ReactNode[] = [];
+      const pinnedSubjects = pinnedByWidget.get(tab);
+      const chipsForWidget = widgetChipsFor(wt, items, {
+        onChipClick,
+        pinnedSubjects,
+        cycles,
+        rotationMemo: rotationMemoRef.current,
+      });
+      chipsForWidget.forEach(({ key, node, rotateSlot, subject, pinLabel }) =>
+        bucket.push(wrapChip(tab, key, node, rotateSlot, subject, pinLabel)),
+      );
+      if (bucket.length > 0) map.set(tab, bucket);
+    }
+    return map;
+  }, [activeTabs, widgetData, onChipClick, pinnedByWidget, cycles]);
+
+  const chips = useMemo(() => {
+    const buckets: React.ReactNode[][] = [];
+    for (const tab of activeTabs) {
+      const bucket = WIDGET_ORDER.includes(tab)
+        ? utilityBucketsByTab.get(tab)
+        : dataBucketsByTab.get(tab);
+      if (bucket && bucket.length > 0) buckets.push(bucket);
+    }
+    // Weave the widgets together, one item from each in turn (SCROLLR-281:
+    // the only order). Row filtering is handled upstream now.
+    return weave(buckets);
+  }, [activeTabs, dataBucketsByTab, utilityBucketsByTab]);
 
   // ── Shared refs ─────────────────────────────────────────────────
   const containerRef = useRef<HTMLDivElement>(null);
@@ -475,6 +485,7 @@ export default function ScrollrTicker({
   useEffect(() => {
     if (!hasRotatingSlots) return;
     const id = window.setInterval(() => {
+      if (document.hidden) return;
       const container = containerRef.current;
       if (!container) return;
       const now = visibleSlots(container);
@@ -561,8 +572,11 @@ export default function ScrollrTicker({
     if (chip) park(chip.node, chip.pinLabel ?? pin.subject);
   }
 
+  const pinsKey = pins.map((p) => `${p.widget}:${p.subject}:${p.side}`).join("|");
+  const activeTabsKey = activeTabs.join("|");
+
   // Every pin stays rendered exactly once in the logical content: fixed
-  // or on the tape. Reuse those nodes for measurement, including motion's
+  // or on the tape. Reuse those nodes for measurement, including marquee
   // clones, so we need no invisible duplicate chips. Overflow keeps the
   // pinned renderer's horizon bypass and is still excluded from normal pools.
   useLayoutEffect(() => {
@@ -587,7 +601,7 @@ export default function ScrollrTicker({
     observer.observe(container);
     container.querySelectorAll("[data-fit-pin]").forEach((el) => observer.observe(el));
     return () => observer.disconnect();
-  });
+  }, [fitPins, pinsKey, activeTabsKey]);
 
   const tape = overflowPins.length ? [...chips, ...overflowPins] : chips;
 
@@ -639,8 +653,12 @@ export default function ScrollrTicker({
     return <EmptyBar kind="installedOff" installedWidgets={installedWidgets} onOpenWidget={onOpenWidget} />;
   }
 
-  // Nothing to show at all
-  if (!hasScrollingChips && !hasPinnedLeft && !hasPinnedRight) return null;
+  // Nothing to show yet
+  if (!hasScrollingChips && !hasPinnedLeft && !hasPinnedRight) {
+    if (isLoading) return <EmptyBar kind="loading" />;
+    if (showSignedOutEmptyCTA) return <EmptyBar kind="signedOut" onSignIn={onSignIn} />;
+    return null;
+  }
   const accentLine = (
     <div className="absolute top-0 left-0 right-0 h-px bg-gradient-to-r from-transparent via-primary/20 to-transparent z-10" />
   );
@@ -659,7 +677,7 @@ export default function ScrollrTicker({
       </div>
     ) : null;
 
-  // ── Continuous mode: motion-plus Ticker ───────────────────────
+  // ── Continuous mode: compositor-thread CSS marquee ────────────
   const velocity =
     effectiveDirection === "left" ? effectiveSpeed : -effectiveSpeed;
 
@@ -671,7 +689,7 @@ export default function ScrollrTicker({
       {accentLine}
       {pinnedZone("left", pinnedLeft)}
       <div className="ticker-scroll-wrapper">
-        <Ticker
+        <MarqueeTrack
           items={tape}
           velocity={velocity}
           hoverFactor={HOVER_FACTOR[onHover]}

@@ -4,7 +4,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 const overview = vi.fn();
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn() }));
-vi.mock("@tauri-apps/plugin-shell", () => ({ open: vi.fn() }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock("../../SlotMeter", () => ({ slotHeadline: () => "", slotSubline: () => "", useSlotUsage: () => ({ used: 0 }) }));
 vi.mock("../../../auth", async (importActual) => ({

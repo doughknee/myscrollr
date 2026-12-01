@@ -75,11 +75,11 @@ const CATEGORIES: Array<{
 ];
 
 const SECTION_BADGE_COLORS: Record<SearchResultSection, string> = {
-  faq: "bg-blue-500/15 text-blue-400",
-  troubleshooting: "bg-amber-500/15 text-amber-400",
+  faq: "bg-info/15 text-info",
+  troubleshooting: "bg-warning/15 text-warning",
   "getting-started": "bg-accent/10 text-accent",
-  billing: "bg-purple-500/15 text-purple-400",
-  guides: "bg-cyan-500/15 text-cyan-400",
+  billing: "bg-primary/15 text-primary",
+  guides: "bg-up/15 text-up",
 };
 
 const SECTION_LABELS: Record<SearchResultSection, string> = {

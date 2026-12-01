@@ -12,7 +12,7 @@
  */
 import type { ComponentType, ReactNode } from "react";
 import clsx from "clsx";
-import { Plus, RotateCw } from "lucide-react";
+import { LogIn, Plus, RotateCw } from "lucide-react";
 import { BAND_W, DISPLAY_HEADER_H } from "./pages/pagePlan";
 import { accentStyle, mix } from "./pages/cells/parts";
 
@@ -24,7 +24,7 @@ export interface InstalledWidgetMeta {
 }
 
 interface Props {
-  kind: "sourceless" | "installedOff" | "failed";
+  kind: "sourceless" | "installedOff" | "failed" | "loading" | "signedOut";
   /** Draw the pages-look label block ahead of the message. */
   pages?: boolean;
   /** Shared Fill-grid canvas height; docked/strip keep their compact row. */
@@ -33,6 +33,7 @@ interface Props {
   onAddSources?: () => void;
   onOpenWidget?: (widgetId: string) => void;
   onRetry?: () => void;
+  onSignIn?: () => void;
 }
 
 const BUTTON = clsx(
@@ -44,7 +45,13 @@ const BUTTON = clsx(
   "disabled:pointer-events-none disabled:opacity-50",
 );
 
-const LABEL = { sourceless: ["EMPTY", "no sources"], installedOff: ["EMPTY", "all off"], failed: ["NO DATA", "couldn’t load"] } as const;
+const LABEL = {
+  sourceless: ["EMPTY", "no widgets"],
+  installedOff: ["EMPTY", "all off"],
+  failed: ["NO DATA", "couldn’t load"],
+  loading: ["LOADING", "connecting"],
+  signedOut: ["SCROLLR", "signed out"],
+} as const;
 
 /** Accent hairline + centred stack, with an optional teaching tip beneath. */
 function Row({ tip, children, expanded }: { tip?: ReactNode; children: ReactNode; expanded?: boolean }) {
@@ -61,15 +68,37 @@ function Row({ tip, children, expanded }: { tip?: ReactNode; children: ReactNode
   );
 }
 
-export default function EmptyBar({ kind, pages = false, fillHeight, installedWidgets = [], onAddSources, onOpenWidget, onRetry }: Props) {
+export default function EmptyBar({ kind, pages = false, fillHeight, installedWidgets = [], onAddSources, onOpenWidget, onRetry, onSignIn }: Props) {
   const expanded = fillHeight !== undefined;
   // The secondary line drops below 1024px so the button is never cut off on a
   // narrow or portrait display (UD-13): the first line and the button say it.
   const secondary = clsx("text-ui-meta text-fg-4", expanded ? "max-w-full" : "hidden shrink-0 lg:inline");
   const body =
-    kind === "failed" ? (
+    kind === "loading" ? (
       <Row expanded={expanded}>
-        <span className={clsx("text-ui-meta font-medium text-fg-2", expanded ? "max-w-full" : "shrink-0")}>Couldn&rsquo;t load your sources.</span>
+        <div
+          role="status"
+          aria-busy="true"
+          className="flex min-w-0 items-center gap-3"
+        >
+          <span className="h-2.5 w-24 rounded-full bg-fg-4/15 animate-pulse" aria-hidden="true" />
+          <span className="hidden h-2.5 w-36 rounded-full bg-fg-4/10 animate-pulse sm:inline-block" aria-hidden="true" />
+          <span className="text-ui-meta text-fg-4">Loading live data…</span>
+          <span className="hidden h-2.5 w-28 rounded-full bg-fg-4/10 animate-pulse md:inline-block" aria-hidden="true" />
+        </div>
+      </Row>
+    ) : kind === "signedOut" ? (
+      <Row expanded={expanded}>
+        <span className={clsx("text-ui-meta font-medium text-fg-2", expanded ? "max-w-full" : "shrink-0")}>Sign in to personalize your ticker.</span>
+        <span className={secondary}>Open Scrollr to connect your account and widgets:</span>
+        <button type="button" onClick={onSignIn} disabled={!onSignIn} className={BUTTON}>
+          <LogIn size={11} strokeWidth={2.5} aria-hidden="true" />
+          Open Scrollr
+        </button>
+      </Row>
+    ) : kind === "failed" ? (
+      <Row expanded={expanded}>
+        <span className={clsx("text-ui-meta font-medium text-fg-2", expanded ? "max-w-full" : "shrink-0")}>Couldn&rsquo;t load your widgets.</span>
         <span className={secondary}>Scrollr will keep trying.</span>
         <button type="button" onClick={onRetry} disabled={!onRetry} className={BUTTON}>
           <RotateCw size={11} strokeWidth={2.5} aria-hidden="true" />
@@ -83,13 +112,13 @@ export default function EmptyBar({ kind, pages = false, fillHeight, installedWid
           <>
             <span>use</span>
             <span className="inline-flex items-center gap-0.5 rounded bg-fg-4/10 px-1 py-px align-baseline font-semibold text-fg-2">
-              + Add source
+              + Add widget
             </span>
             <span>in the sidebar to do this yourself next time.</span>
           </>
         }
       >
-        <span className={clsx("text-ui-meta font-medium text-fg-2", expanded ? "max-w-full" : "shrink-0")}>You haven&rsquo;t added any sources yet.</span>
+        <span className={clsx("text-ui-meta font-medium text-fg-2", expanded ? "max-w-full" : "shrink-0")}>You haven&rsquo;t added any widgets yet.</span>
         <span className={secondary}>Browse the catalog to add one:</span>
         <button
           type="button"
@@ -104,7 +133,7 @@ export default function EmptyBar({ kind, pages = false, fillHeight, installedWid
     ) : (
       <Row expanded={expanded} tip={<span>every widget&rsquo;s settings live in the bar at the top of its page.</span>}>
         <span className={clsx("text-ui-meta font-medium text-fg-2", expanded ? "max-w-full" : "shrink-0")}>Your ticker is empty right now.</span>
-        <span className={secondary}>Open a source to pick what shows up here:</span>
+        <span className={secondary}>Open a widget to pick what shows up here:</span>
         <div className={clsx("flex min-w-0 items-center gap-1.5", expanded ? "max-w-full flex-wrap justify-center" : "scrollbar-none overflow-x-auto")}>
           {installedWidgets.map((ch) => {
             const WidgetGlyphIcon = ch.icon;

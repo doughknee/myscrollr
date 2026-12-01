@@ -23,7 +23,7 @@ export function updateDescription(s: UpdateSnapshot): string {
     case "installing": return "Installing update. Scrollr may close and reopen.";
     case "restarting": return "Restarting Scrollr…";
     case "ready": return "Update installed. Restart to apply it.";
-    case "current": return `You have the latest approved ${s.channel === "beta" ? "Beta channel" : "Stable"} release.`;
+    case "current": return `You have the latest approved ${s.channel === "beta" ? "Beta" : "Stable"} release.`;
     case "waiting": return `Your installed version is ahead of the ${s.channel === "beta" ? "Beta" : "Stable"} channel. Automatic updates will wait for a newer release.`;
     case "error": return "Could not complete the update. Your installed version has not been confirmed as current.";
     default: return SETTINGS_ROWS.updates.checkNow.description;

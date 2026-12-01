@@ -195,10 +195,6 @@ export type ProductActivityCategory =
   | "news"
   | "utilities";
 
-export function getProductAnalyticsConsent(): Promise<ProductAnalyticsConsent> {
-  return authFetch("/users/me/product-analytics");
-}
-
 export function setProductAnalyticsConsent(
   enabled: boolean,
 ): Promise<ProductAnalyticsConsent> {
@@ -481,57 +477,81 @@ export async function updateProfile(payload: {
   });
 }
 
+const EXPORT_TIMEOUT_MS = 60_000;
+
+/**
+ * Raw authenticated request with a single 401 token-refresh retry and a
+ * caller-supplied response reader run inside `fetchWithTimeout`'s deadline
+ * (`RES-M15`). Used for non-JSON endpoints (204 No Content, ZIP Blob).
+ */
+async function authRawFetch<T>(
+  path: string,
+  options: RequestInit,
+  read: (response: Response) => Promise<T>,
+  errorPrefix: string,
+  timeoutMs?: number,
+): Promise<T> {
+  const run = async (
+    token: string | null,
+  ): Promise<{ error: ApiError } | { value: T }> => {
+    const headers: Record<string, string> = { ...(options.headers as Record<string, string> | undefined) };
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+    return fetchWithTimeout(
+      `${API_BASE}${path}`,
+      { ...options, headers },
+      async (response): Promise<{ error: ApiError } | { value: T }> => {
+        if (!response.ok) {
+          return { error: new ApiError(response.status, `${errorPrefix}: ${response.status}`) };
+        }
+        return { value: await read(response) };
+      },
+      timeoutMs,
+    );
+  };
+
+  const token = await getValidToken();
+  const first = await run(token);
+  if ("error" in first && first.error.status === 401) {
+    const refreshed = await getValidToken(true, token ?? undefined);
+    if (refreshed) {
+      const retry = await run(refreshed);
+      if ("error" in retry) throw retry.error;
+      return retry.value;
+    }
+  }
+  if ("error" in first) throw first.error;
+  return first.value;
+}
+
 /**
  * Trigger a password-reset email. The server emails the user a link
  * to the Logto sign-in page where they can use the standard "Forgot
  * password?" affordance — we don't reveal a token client-side.
  *
  * `authFetch` parses JSON; this endpoint returns 204 No Content, so
- * skip it and use the raw token-aware fetch path.
+ * use `authRawFetch` to preserve 401 refresh-and-retry.
  */
 export async function requestPasswordReset(): Promise<void> {
-  const token = await getValidToken();
-  const headers: HeadersInit = {};
-  if (token) {
-    (headers as Record<string, string>)["Authorization"] = `Bearer ${token}`;
-  }
-  const response = await fetchWithTimeout(
-    `${API_BASE}/users/me/password/reset`,
-    { method: "POST", headers },
-    async (r) => r,
+  await authRawFetch(
+    "/users/me/password/reset",
+    { method: "POST" },
+    async () => undefined,
+    "password reset failed",
   );
-  if (!response.ok) {
-    throw new ApiError(
-      response.status,
-      `password reset failed: ${response.status}`,
-    );
-  }
 }
 
 /**
- * Fetch the GDPR data export ZIP. Bypasses `authFetch` because that helper
- * parses JSON; we need the raw Response to call `.blob()`.
+ * Fetch the GDPR data export ZIP. Uses `authRawFetch` with a 60s timeout
+ * covering both headers and `.blob()` body streaming, plus 401 refresh-retry.
  */
 export async function exportUserData(): Promise<Blob> {
-  const token = await getValidToken();
-  const headers: HeadersInit = {};
-  if (token) {
-    (headers as Record<string, string>)["Authorization"] = `Bearer ${token}`;
-  }
-
-  // ponytail: the ZIP body is read outside the deadline, as before: an
-  // export can take longer than 15 s to download. Bound it if one hangs.
-  const response = await fetchWithTimeout(
-    `${API_BASE}/users/me/export`,
-    { method: "GET", headers },
-    async (r) => r,
+  return authRawFetch(
+    "/users/me/export",
+    { method: "GET" },
+    (response) => response.blob(),
+    "export failed",
+    EXPORT_TIMEOUT_MS,
   );
-
-  if (!response.ok) {
-    throw new ApiError(response.status, `export failed: ${response.status}`);
-  }
-
-  return response.blob();
 }
 
 // ── RSS Types & API ─────────────────────────────────────────────

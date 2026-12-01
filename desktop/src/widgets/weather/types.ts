@@ -118,19 +118,18 @@ export function saveCities(cities: SavedCity[]): void {
 export async function searchCities(query: string): Promise<WeatherLocation[]> {
   if (query.trim().length < 2) return [];
   const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(query)}&count=6&language=en&format=json`;
-  const data = await fetchWithTimeout(url, {}, async (res) =>
-    res.ok
-      ? ((await res.json()) as {
-          results?: Array<{
-            name: string;
-            latitude: number;
-            longitude: number;
-            country: string;
-            admin1?: string;
-          }>;
-        })
-      : {},
-  );
+  const data = await fetchWithTimeout(url, {}, async (res) => {
+    if (!res.ok) throw new Error(`City search API ${res.status}`);
+    return (await res.json()) as {
+      results?: Array<{
+        name: string;
+        latitude: number;
+        longitude: number;
+        country: string;
+        admin1?: string;
+      }>;
+    };
+  });
   if (!data.results) return [];
   return data.results.map((r) => ({
     name: r.name,

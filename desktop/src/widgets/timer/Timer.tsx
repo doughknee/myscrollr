@@ -13,7 +13,7 @@ import {
   backdropMotion,
   overlaySurfaceMotion,
 } from "../../lib/motion";
-import { getStore, setStore } from "../../lib/store";
+import { getStore, onStoreChange, setStore } from "../../lib/store";
 import { loadPrefs } from "../../preferences";
 import { getPomodoroTiming, reconcileIdlePomodoroTarget } from "./pomodoro";
 import type { TimerMode, TimerState } from "./types";
@@ -307,10 +307,15 @@ export function Timer({
   stateRef.current = state;
   const customInputRef = useRef<HTMLInputElement>(null);
 
+  // Reconcile idle pomodoro target on mount and whenever settings change (PERF-16).
   useEffect(() => {
-    const { workSecs } = loadPomodoroTiming();
-    setState((p) => reconcileIdlePomodoroTarget(p, workSecs));
-  });
+    const sync = () => {
+      const { workSecs } = loadPomodoroTiming();
+      setState((p) => reconcileIdlePomodoroTarget(p, workSecs));
+    };
+    sync();
+    return onStoreChange("scrollr:settings", sync);
+  }, [setState]);
 
   useEffect(() => {
     saveTimerState(state);

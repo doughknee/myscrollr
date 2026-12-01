@@ -294,7 +294,7 @@ const GameChip = memo(
           close &&
             (branded
               ? "border-[color-mix(in_srgb,var(--accent)_70%,transparent)] bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] shadow-[0_0_14px_color-mix(in_srgb,var(--accent)_25%,transparent)]"
-              : "border-live/70 bg-live/[0.13] shadow-[0_0_14px_rgba(255,71,87,0.2)]"),
+              : "border-live/70 bg-live/[0.13] shadow-[0_0_14px_color-mix(in_srgb,var(--color-live)_20%,transparent)]"),
           // A result recedes behind what is still being played.
           final_ && "opacity-[0.82]",
           flash && "bg-live/20",

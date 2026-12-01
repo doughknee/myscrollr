@@ -35,6 +35,17 @@ interface SSEPayload {
   data?: CDCRecord[];
 }
 
+// ── CDC merge provenance tracking ────────────────────────────────
+// Track dashboard references produced by local SSE CDC merges so
+// `__root.tsx` never echoes them back through disk-backed `LazyStore`
+// or re-broadcasts them to ticker windows that already merged the
+// exact same event locally (SCROLLR-493).
+const cdcMergedDashboards = new WeakSet<DashboardResponse>();
+
+export function isCDCMergedDashboard(dashboard: DashboardResponse): boolean {
+  return cdcMergedDashboards.has(dashboard);
+}
+
 // ── Merge helpers ────────────────────────────────────────────────
 
 /** Apply CDC records for a single table config into the data slice.
@@ -50,6 +61,7 @@ export function mergeTableRecords(
   let next = [...items];
 
   for (const cdc of records) {
+    if (!cdc || typeof cdc.record !== "object" || cdc.record === null) continue;
     const record = cdc.record as unknown;
 
     if (cdc.action === "delete") {
@@ -78,13 +90,14 @@ export function mergeTableRecords(
 }
 
 /** Apply CDC records for user_widgets into the widgets array. */
-function mergeWidgetRecords(
+export function mergeWidgetRecords(
   widgets: DashboardResponse["widgets"],
   records: CDCRecord[],
 ): NonNullable<DashboardResponse["widgets"]> {
   const updated = [...(widgets ?? [])];
 
   for (const cdc of records) {
+    if (!cdc || typeof cdc.record !== "object" || cdc.record === null) continue;
     const type = cdc.record.widget_type as string | undefined;
     if (!type) continue;
 
@@ -170,11 +183,13 @@ export function useDashboardCDC(): void {
 
           if (!dataChanged) return old;
 
-          return {
+          const merged: DashboardResponse = {
             ...old,
             data: nextData,
             widgets: nextWidgets,
           };
+          cdcMergedDashboards.add(merged);
+          return merged;
         },
       );
 

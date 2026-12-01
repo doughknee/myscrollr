@@ -7,18 +7,18 @@
  * tagged `desktop-v<semver>`; tags with any other prefix (web, api…)
  * are skipped.
  *
- * Network: uses @tauri-apps/plugin-http fetch (same pattern as the
- * GitHub widget in src/widgets/github/types.ts) so the call bypasses
- * webview CORS. Unauthenticated is fine — the repo is public and the
- * page fetches at most once per session thanks to the sessionStorage
- * cache below.
+ * Network: uses `fetchWithTimeout` (matching `widgets/github/types.ts` and
+ * `useUpdateGate.ts`) so the call bypasses webview CORS, includes our client
+ * User-Agent, and bounds headers + body under one deadline. Unauthenticated is
+ * fine — the repo is public and successful responses are cached for 30 min.
  *
  * All parsing helpers are pure and unit-tested in releases.test.ts.
  */
-import { fetch } from "@tauri-apps/plugin-http";
 import DOMPurify from "dompurify";
 import { Marked } from "marked";
 import { compare, valid } from "semver";
+import { fetchWithTimeout } from "../api/fetchWithTimeout";
+import { CLIENT_USER_AGENT } from "../api/userAgent";
 
 // ── Types ───────────────────────────────────────────────────────
 
@@ -56,8 +56,6 @@ export interface RawGitHubRelease {
 // ── Constants ───────────────────────────────────────────────────
 
 // Canonical endpoint shared with myscrollr.com/scripts/fetch-latest-version.mjs.
-// The repo was renamed to doughknee/myscrollr; GitHub redirects and fetch
-// follows redirects by default, so the old owner keeps working.
 export const RELEASES_API_URL =
   "https://api.github.com/repos/doughknee/myscrollr/releases?per_page=50";
 
@@ -239,20 +237,27 @@ function writeCache(entries: ReleaseEntry[], now: number): void {
  * refetch. Returns [] on any failure (network, timeout, non-2xx,
  * unexpected payload) — callers render the friendly empty state.
  */
-export async function fetchReleases(): Promise<ReleaseEntry[]> {
+export async function fetchReleases(
+  options?: { forceRefresh?: boolean },
+): Promise<ReleaseEntry[]> {
   const now = Date.now();
-  const cached = readCache(now);
-  if (cached) return cached;
+  if (!options?.forceRefresh) {
+    const cached = readCache(now);
+    if (cached) return cached;
+  }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   try {
-    const res = await fetch(RELEASES_API_URL, {
-      headers: { Accept: "application/vnd.github+json" },
-      signal: controller.signal,
-    });
-    if (!res.ok) return [];
-    const raw: unknown = await res.json();
+    const raw = await fetchWithTimeout<unknown | null>(
+      RELEASES_API_URL,
+      {
+        headers: {
+          Accept: "application/vnd.github+json",
+          "User-Agent": CLIENT_USER_AGENT,
+        },
+      },
+      async (res) => (res.ok ? res.json() : null),
+      FETCH_TIMEOUT_MS,
+    );
     if (!Array.isArray(raw)) return [];
     const entries = raw
       .map((r) => mapRelease(r as RawGitHubRelease))
@@ -261,7 +266,5 @@ export async function fetchReleases(): Promise<ReleaseEntry[]> {
     return entries;
   } catch {
     return [];
-  } finally {
-    clearTimeout(timer);
   }
 }

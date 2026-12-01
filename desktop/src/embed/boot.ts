@@ -43,6 +43,7 @@ type Args = Record<string, any>;
 
 const FEED_URL = "https://api.myscrollr.com/public/feed";
 const REFRESH_MS = 30_000;
+const MAX_REFRESH_MS = 5 * 60_000;
 const LABEL = "ticker";
 const STORE_RID = 1;
 
@@ -59,13 +60,18 @@ const nativeFetch = window.fetch.bind(window);
 
 // ── Data ───────────────────────────────────────────────────────────
 
-const fixtures = import.meta.glob<Row>("../dev/__fixtures__/*.json", { import: "default" });
+// Only bundle the fallback default feed and optional GitHub sample in production
+// embed builds (SCROLLR-497), avoiding ~290 kB of dev/test fixture chunks.
+const EMBED_FIXTURES: Record<string, () => Promise<{ default: Row }>> = {
+  "dashboard.default": () => import("../dev/__fixtures__/dashboard.default.json"),
+  "github.board": () => import("../dev/__fixtures__/github.board.json"),
+};
 
 /** A bundled fixture, its timestamps shifted as if captured just now. */
 async function fixture(name: string): Promise<Row | null> {
-  const load = fixtures[`../dev/__fixtures__/${name}.json`];
+  const load = EMBED_FIXTURES[name];
   if (!load) return null;
-  const j = await load();
+  const j = (await load()).default;
   const captured = Date.parse(String(j._captured_at));
   return Number.isNaN(captured) ? j : rebase(j, Date.now() - captured);
 }
@@ -117,9 +123,9 @@ const utils = ["clock", ...(asked?.filter((id) => isUtility(id) && id !== "clock
 const theme = /^([a-z-]+)-(light|dark)$/.exec(params.get("theme") ?? "");
 const store = new Map<string, unknown>([
   ["scrollr:store-migrated", true],
-  // Looks signed in for a day so the ticker takes the /dashboard path,
-  // which carries widget rows. No token ever leaves this page.
-  ["scrollr:auth", { accessToken: "embed", refreshToken: null, expiresAt: Date.now() + 864e5, userSub: "embed" }],
+  // Looks signed in indefinitely so a long-open marketing tab never drops
+  // out of its mocked signed-in state (RES-M16). No token ever leaves this page.
+  ["scrollr:auth", { accessToken: "embed", refreshToken: null, expiresAt: Number.MAX_SAFE_INTEGER, userSub: "embed" }],
   [
     "scrollr:settings",
     {
@@ -237,6 +243,8 @@ async function invoke(cmd: string, args: Args = {}): Promise<unknown> {
 
     case "plugin:window|get_all_windows":
       return [LABEL];
+    case "plugin:window|is_visible":
+      return !document.hidden;
 
     // The bar is docked in the page: what the shared ticker asks Rust
     // for at boot (useTickerDisplay). Keep embed.test.ts in step.
@@ -291,17 +299,57 @@ window.addEventListener("contextmenu", (e) => e.stopImmediatePropagation(), true
 // ── Refresh + ready ────────────────────────────────────────────────
 
 if (!forced) {
-  setInterval(() => {
-    // A background tab doesn't need the feed.
-    if (document.hidden) return;
-    void live().then((d) => {
-      if (!d) return; // keep what is on the bar
-      source = "live";
-      current = Promise.resolve(d);
-      // What the main window's broadcast does in the app (App.tsx).
-      deliver("store://change", { path: "scrollr.json", resourceId: STORE_RID, key: "scrollr:dashboard", value: d, exists: true });
-    });
-  }, REFRESH_MS);
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let inFlight = false;
+  let delayMs = REFRESH_MS;
+
+  const scheduleNext = (ms: number) => {
+    if (timer !== null) clearTimeout(timer);
+    timer = setTimeout(() => void poll(), ms);
+  };
+
+  const poll = async () => {
+    if (document.hidden || inFlight) {
+      scheduleNext(delayMs);
+      return;
+    }
+    inFlight = true;
+    try {
+      const d = await live();
+      if (d) {
+        delayMs = REFRESH_MS;
+        source = "live";
+        current = Promise.resolve(d);
+        deliver("dashboard:snapshot", d);
+      } else {
+        delayMs = Math.min(MAX_REFRESH_MS, delayMs * 2);
+      }
+    } finally {
+      inFlight = false;
+      scheduleNext(delayMs);
+    }
+  };
+
+  scheduleNext(REFRESH_MS);
+
+  const onVis = () => {
+    if (!document.hidden && !inFlight) {
+      delayMs = REFRESH_MS;
+      scheduleNext(REFRESH_MS);
+    }
+  };
+  document.addEventListener("visibilitychange", onVis);
+  window.addEventListener(
+    "pagehide",
+    () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      document.removeEventListener("visibilitychange", onVis);
+    },
+    { once: true },
+  );
 }
 
 void current.then((d) => {
@@ -324,4 +372,4 @@ void current.then((d) => {
   mo.observe(root, { childList: true });
 });
 
-void import("../main");
+void import("./main");

@@ -61,8 +61,21 @@ export function useEdgeMeasures() {
   useTauriListener<Measure>(MEASURE, (e) => recordEdge(e.payload));
   useEffect(() => {
     emit(ASK).catch(() => {});
-    const id = window.setInterval(() => refresh(), BEAT_MS);
-    return () => window.clearInterval(id);
+    const id = window.setInterval(() => {
+      if (document.hidden) return;
+      refresh();
+    }, BEAT_MS);
+    const onVis = () => {
+      if (!document.hidden) {
+        refresh();
+        emit(ASK).catch(() => {});
+      }
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", onVis);
+    };
   }, []);
 }
 
@@ -74,9 +87,17 @@ export function usePublishEdge(label: string, bar: number, util: number) {
   }, [label, bar, util]);
   useEffect(() => {
     send();
-    const id = window.setInterval(send, BEAT_MS);
+    const id = window.setInterval(() => {
+      if (document.hidden) return;
+      send();
+    }, BEAT_MS);
+    const onVis = () => {
+      if (!document.hidden) send();
+    };
+    document.addEventListener("visibilitychange", onVis);
     return () => {
       window.clearInterval(id);
+      document.removeEventListener("visibilitychange", onVis);
       recordEdge({ label, bar: 0, util: 0 });
       emit(MEASURE, { label, bar: 0, util: 0 }).catch(() => {});
     };

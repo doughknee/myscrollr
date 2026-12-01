@@ -18,44 +18,44 @@ export interface TempReading {
 // ── Sensor finders ──────────────────────────────────────────────
 
 /** Find CPU package/die temperature sensor. */
-export function findCpuTemp(components: ComponentTemp[]): TempReading | null {
-  const m = components.find((c) =>
+export function findCpuTemp(components?: ComponentTemp[]): TempReading | null {
+  const m = (components ?? []).find((c) =>
     /package id|^tctl$|^tdie$/i.test(c.label),
   );
   return m ? { temp: m.temp, critical: m.critical } : null;
 }
 
 /** Find GPU temperature sensor (AMD edge/junction, nvidia, intel). */
-export function findGpuTemp(components: ComponentTemp[]): TempReading | null {
-  const m = components.find((c) =>
+export function findGpuTemp(components?: ComponentTemp[]): TempReading | null {
+  const m = (components ?? []).find((c) =>
     /^edge$|^junction$|gpu/i.test(c.label),
   );
   return m ? { temp: m.temp, critical: m.critical } : null;
 }
 
 /**
- * Usage color — returns a hex color based on usage percentage.
- * Green < 50%, yellow < 75%, red >= 75%.
+ * Usage color — returns a semantic CSS color token based on usage percentage.
+ * Up < 50%, warning < 75%, down >= 75%.
  */
 export function usageColor(pct: number): string {
-  if (pct < 50) return "#34d399";
-  if (pct < 75) return "#fbbf24";
-  return "#f87171";
+  if (pct < 50) return "var(--color-up)";
+  if (pct < 75) return "var(--color-warning)";
+  return "var(--color-down)";
 }
 
 /** Usage color as Tailwind text class — same thresholds as usageColor. */
 export function usageColorClass(pct: number): string {
-  if (pct < 50) return "text-emerald-400";
-  if (pct < 75) return "text-amber-400";
-  return "text-red-400";
+  if (pct < 50) return "text-up";
+  if (pct < 75) return "text-warning";
+  return "text-down";
 }
 
 /** Temperature color class based on distance from critical threshold. */
 export function tempColorClass(temp: number, critical: number | null): string {
-  if (critical && temp >= critical * 0.9) return "text-red-400";
-  if (temp >= 80) return "text-red-400";
-  if (temp >= 60) return "text-amber-400";
-  return "text-emerald-400";
+  if (critical && temp >= critical * 0.9) return "text-down";
+  if (temp >= 80) return "text-down";
+  if (temp >= 60) return "text-warning";
+  return "text-up";
 }
 
 /** Format MHz as GHz when >= 1000, otherwise MHz. */

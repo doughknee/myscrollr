@@ -16,7 +16,6 @@
 import { useId } from "react";
 import { clsx } from "clsx";
 import { LayoutGroup, motion } from "motion/react";
-import { SelectMenu } from "../widget-bar/SelectMenu";
 import { controlTransition } from "../../lib/motion";
 
 // ── Shared surfaces ─────────────────────────────────────────────
@@ -333,113 +332,6 @@ export function SegmentedRow<T extends string>({
 
 // ── Select row ──────────────────────────────────────────────────
 
-interface SelectRowProps<T extends string> {
-  label: string;
-  description?: string;
-  value: T;
-  options: { value: T; label: string }[];
-  onChange: (value: T) => void;
-  /** Rendered left of the trigger label, e.g. the theme palette dots. */
-  preview?: React.ReactNode;
-}
-
-export function SelectRow<T extends string>({
-  label,
-  description,
-  value,
-  options,
-  onChange,
-  preview,
-}: SelectRowProps<T>) {
-  return (
-    <div className={ROW_BASE}>
-      <RowText label={label} description={description} />
-      <div className="flex shrink-0 items-center gap-2">
-        {preview}
-        <SelectMenu
-          value={value}
-          options={options}
-          onChange={onChange}
-          ariaLabel={label}
-        />
-      </div>
-    </div>
-  );
-}
-
-// ── Slider row ──────────────────────────────────────────────────
-
-interface SliderRowProps {
-  label: string;
-  description?: string;
-  value: number;
-  min: number;
-  max: number;
-  step: number;
-  displayValue?: string;
-  onChange: (value: number) => void;
-}
-
-const THUMB_PX = 14;
-const TRACK_PX = 140;
-
-export function SliderRow({
-  label,
-  description,
-  value,
-  min,
-  max,
-  step,
-  displayValue,
-  onChange,
-}: SliderRowProps) {
-  const ratio = max === min ? 0 : (value - min) / (max - min);
-  const pct = ratio * 100;
-  // Inset the thumb so it stays inside the track instead of overhanging
-  // by half its width at both ends (the prototype's `calc(pct - 7px)`
-  // hangs 7px off each edge).
-  const thumbLeft = ratio * (TRACK_PX - THUMB_PX);
-
-  return (
-    <div className={ROW_BASE}>
-      <RowText label={label} description={description} />
-      <div className="flex shrink-0 items-center gap-2.5">
-        {/* The real <input type=range> is transparent and stretched over
-            the track, so it takes focus but shows none of the browser's
-            default ring. Without this the slider is the one control here
-            a keyboard user cannot see they have landed on. */}
-        <div
-          className="relative flex h-5 items-center rounded-full has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-accent/60 has-[:focus-visible]:ring-offset-2 has-[:focus-visible]:ring-offset-surface-raised"
-          style={{ width: TRACK_PX }}
-        >
-          <div className="absolute inset-x-0 h-1 rounded-full bg-base-300" />
-          <div
-            className="absolute left-0 h-1 rounded-full bg-accent"
-            style={{ width: `${pct}%` }}
-          />
-          <input
-            type="range"
-            aria-label={label}
-            min={min}
-            max={max}
-            step={step}
-            value={value}
-            onChange={(e) => onChange(Number(e.target.value))}
-            className="absolute inset-0 w-full cursor-pointer opacity-0"
-          />
-          <div
-            className="pointer-events-none absolute rounded-full border border-base-350/80 bg-white shadow-[0_1px_3px_rgb(0_0_0/0.15)]"
-            style={{ left: thumbLeft, width: THUMB_PX, height: THUMB_PX }}
-          />
-        </div>
-        <span className="min-w-9 text-right font-mono text-ui-chip tabular-nums text-fg-2">
-          {displayValue ?? value}
-        </span>
-      </div>
-    </div>
-  );
-}
-
 // ── Display row (read-only) ─────────────────────────────────────
 
 interface DisplayRowProps {
@@ -496,20 +388,6 @@ export function ActionRow({
       </SettingsButton>
     </div>
   );
-}
-
-// ── Reset button ────────────────────────────────────────────────
-
-interface ResetButtonProps {
-  label?: string;
-  onClick: () => void;
-}
-
-export function ResetButton({
-  label = "Reset to defaults",
-  onClick,
-}: ResetButtonProps) {
-  return <SettingsButton onClick={onClick}>{label}</SettingsButton>;
 }
 
 // ── Row list helper ─────────────────────────────────────────────

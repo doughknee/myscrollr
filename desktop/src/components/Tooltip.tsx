@@ -101,11 +101,14 @@ export default function Tooltip({
   // Passthrough when no content — hooks above are called unconditionally
   if (!content) return children;
 
+const TOOLTIP_SURFACE_CLASS =
+  "z-50 px-2.5 py-1 text-xs font-medium rounded-md pointer-events-none select-none whitespace-nowrap bg-base-300 text-fg border border-base-400 shadow-soft-sm";
+
   const renderContent = (transitionStyles?: CSSProperties) => (
     <div
       ref={refs.setFloating}
       style={{ ...floatingStyles, ...transitionStyles }}
-      className="z-50 px-2.5 py-1 text-xs font-medium rounded-md pointer-events-none select-none whitespace-nowrap bg-[#282838] text-[#e2e2ec] border border-[#383848] shadow-[0_2px_8px_rgba(0,0,0,0.25)]"
+      className={TOOLTIP_SURFACE_CLASS}
       {...getFloatingProps()}
     >
       {content}
@@ -135,7 +138,7 @@ export default function Tooltip({
                 animate="visible"
                 exit="exit"
                 variants={tooltipMotion}
-                className="z-50 px-2.5 py-1 text-xs font-medium rounded-md pointer-events-none select-none whitespace-nowrap bg-[#282838] text-[#e2e2ec] border border-[#383848] shadow-[0_2px_8px_rgba(0,0,0,0.25)]"
+                className={TOOLTIP_SURFACE_CLASS}
                 {...getFloatingProps()}
               >
                 {content}

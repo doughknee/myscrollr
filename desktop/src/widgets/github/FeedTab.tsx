@@ -63,7 +63,12 @@ export default function GitHubFeedTab(_props: FeedTabProps) {
   );
   const setRepos = useCallback((repos: GitHubTrackedRepo[]) => write({ repos }), [write]);
 
-  const { data: status } = useQuery({
+  const {
+    data: status,
+    isError: statusError,
+    isFetching: statusFetching,
+    refetch: refetchStatus,
+  } = useQuery({
     queryKey: ["github-status"],
     queryFn: githubApi.status,
     enabled: shell.authenticated,
@@ -103,6 +108,25 @@ export default function GitHubFeedTab(_props: FeedTabProps) {
       <div className="flex flex-col items-center justify-center gap-3 p-6 text-center">
         <Github size={24} className="text-widget-github/60" />
         <p className="text-xs text-fg-2">Sign in to Scrollr, then connect GitHub to put your repos on the bar.</p>
+      </div>
+    );
+  }
+  if (!status && statusError) {
+    return (
+      <div
+        role="alert"
+        className="flex flex-col items-center justify-center gap-3 p-6 text-center"
+      >
+        <Github size={24} className="text-error/70" />
+        <p className="text-xs text-fg-2">Couldn&rsquo;t load your GitHub connection status.</p>
+        <button
+          type="button"
+          onClick={() => void refetchStatus()}
+          disabled={statusFetching}
+          className="cursor-pointer rounded-md border border-edge bg-surface-2 px-3 py-1.5 text-ui-meta font-semibold text-fg hover:bg-surface-hover disabled:cursor-wait disabled:opacity-50"
+        >
+          {statusFetching ? "Retrying…" : "Retry"}
+        </button>
       </div>
     );
   }
@@ -378,10 +402,14 @@ function RepoPane({
 
   return (
     <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-7 py-5" data-section="github-repo">
-      <div className="flex items-center gap-2.5">
-        <span className="truncate text-[20px] font-extrabold text-fg">{repoName(t.repo)}</span>
-        <span className="font-mono text-[12px] text-fg-3">{owner}</span>
-        <button type="button" onClick={onRemove} className="ml-auto flex items-center gap-1 px-2 py-1 text-[12.5px] text-fg-3 hover:text-down">
+      <div className="flex min-w-0 items-center gap-2.5">
+        <span className="min-w-0 truncate text-[20px] font-extrabold text-fg">{repoName(t.repo)}</span>
+        <span className="min-w-0 truncate font-mono text-[12px] text-fg-3">{owner}</span>
+        <button
+          type="button"
+          onClick={onRemove}
+          className="ml-auto flex shrink-0 items-center gap-1 whitespace-nowrap px-2 py-1 text-[12.5px] text-fg-3 hover:text-down"
+        >
           <X size={12} /> Remove from bar
         </button>
       </div>

@@ -376,7 +376,26 @@ export function installWebAdapter(label: Label): void {
       }
 
       case "get_system_info":
-        return { cpu_usage: 12, memory_used: 8e9, memory_total: 32e9, disk_used: 2e11, disk_total: 1e12 };
+        return {
+          cpuName: "Browser CPU",
+          cpuCores: 8,
+          cpuUsage: 12,
+          cpuFreqMhz: null,
+          gpuName: null,
+          gpuUsage: null,
+          gpuVramTotal: null,
+          gpuVramUsed: null,
+          gpuPowerWatts: null,
+          gpuPowerCapWatts: null,
+          gpuClockMhz: null,
+          memUsed: 8e9,
+          memTotal: 32e9,
+          osName: "Browser",
+          hostname: "localhost",
+          uptime: 3600,
+          components: [],
+          network: [],
+        };
       case "ticker_display": {
         return { ...displayPreference(), monitor: "Browser", suspended: false, pageLeader: true };
       }

@@ -22,15 +22,36 @@ describe("EmptyBar", () => {
     }
   });
 
-  it("failed: says the data could not load, never 'no sources', and retries (SCROLLR-406)", () => {
+  it("failed: says the data could not load, never 'no widgets', and retries (SCROLLR-406)", () => {
     for (const pages of [false, true]) {
       const onRetry = vi.fn();
       const { container, unmount } = render(<EmptyBar kind="failed" pages={pages} onRetry={onRetry} />);
-      expect(screen.getByText(/couldn.t load your sources/i)).toBeTruthy();
-      expect(screen.queryByText(/haven.t added any sources/i)).toBeNull();
+      expect(screen.getByText(/couldn.t load your widgets/i)).toBeTruthy();
+      expect(screen.queryByText(/haven.t added any widgets/i)).toBeNull();
       expect(container.querySelector("[data-empty=failed]")).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: /try again/i }));
       expect(onRetry).toHaveBeenCalledOnce();
+      unmount();
+    }
+  });
+
+  it("loading: renders subtle loading status instead of a blank bar (UI-01)", () => {
+    for (const pages of [false, true]) {
+      const { container, unmount } = render(<EmptyBar kind="loading" pages={pages} />);
+      expect(screen.getByRole("status")).toBeTruthy();
+      expect(screen.getByText(/loading live data/i)).toBeTruthy();
+      expect(container.querySelector("[data-empty=loading]")).toBeTruthy();
+      unmount();
+    }
+  });
+
+  it("signedOut: renders a sign-in / open-app CTA when signed-out public feed is empty (UI-02)", () => {
+    for (const pages of [false, true]) {
+      const onSignIn = vi.fn();
+      const { container, unmount } = render(<EmptyBar kind="signedOut" pages={pages} onSignIn={onSignIn} />);
+      expect(container.querySelector("[data-empty=signedOut]")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: /open scrollr/i }));
+      expect(onSignIn).toHaveBeenCalledOnce();
       unmount();
     }
   });

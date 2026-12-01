@@ -96,7 +96,7 @@ export function ScheduleTab({
                     FEED_CARD,
                     FEED_CARD_STATIC,
                     "flex items-center justify-between text-xs",
-                    favorite && "border-l-2 border-l-[#f97316]/30",
+                    favorite && "border-l-2 border-l-warning/40",
                   )}
                 >
                   <div className="flex items-center gap-2 min-w-0">
