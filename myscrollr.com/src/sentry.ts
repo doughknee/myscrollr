@@ -1,6 +1,7 @@
 import * as Sentry from '@sentry/react'
 
 declare const __APP_VERSION__: string
+declare const __APP_RELEASE__: string | undefined
 
 /**
  * Initialize Sentry for the marketing site.
@@ -32,7 +33,10 @@ export function initSentry() {
     // blocking direct requests to *.sentry.io.
     tunnel: '/api/sentry-envelope',
     environment: 'production',
-    release: `myscrollr-web@${__APP_VERSION__}`,
+    release:
+      typeof __APP_RELEASE__ !== 'undefined' && __APP_RELEASE__
+        ? __APP_RELEASE__
+        : `myscrollr-web@${__APP_VERSION__}`,
 
     // Privacy: do not send any default PII (IP, cookies, etc.)
     sendDefaultPii: false,

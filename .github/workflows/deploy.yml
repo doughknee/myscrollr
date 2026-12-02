@@ -346,7 +346,7 @@ jobs:
               "VITE_STRIPE_PRICE_ULTIMATE_ANNUAL=$VITE_STRIPE_PRICE_ULTIMATE_ANNUAL" \
               "VITE_POSTHOG_KEY=$VITE_POSTHOG_KEY" \
               "VITE_SENTRY_DSN=$VITE_SENTRY_DSN" \
-              "SENTRY_AUTH_TOKEN=$SENTRY_AUTH_TOKEN" \
+              "VITE_APP_RELEASE=myscrollr-web@${SHA_TAG}" \
               "SENTRY_ORG=$SENTRY_ORG" \
               "GITHUB_TOKEN=$GH_API_TOKEN" \
               "CI=true"; do
@@ -354,16 +354,38 @@ jobs:
             done
           fi
 
+          SECRET_ARGS="--secret id=MOTION_PLUS_TOKEN,env=MOTION_PLUS_TOKEN"
+          if [ -n "${SENTRY_AUTH_TOKEN:-}" ]; then
+            SECRET_ARGS="$SECRET_ARGS --secret id=SENTRY_AUTH_TOKEN,env=SENTRY_AUTH_TOKEN"
+          fi
+
           docker build \
             -f ${{ matrix.dockerfile }} \
             -t "${IMAGE}:${SHA_TAG}" \
             -t "${IMAGE}:latest" \
-            --secret id=MOTION_PLUS_TOKEN,env=MOTION_PLUS_TOKEN \
+            $SECRET_ARGS \
             $BUILD_ARGS \
             ${{ matrix.context }}
 
           docker push "${IMAGE}:${SHA_TAG}"
           docker push "${IMAGE}:latest"
+
+      - name: Register Sentry website release with suspect commits
+        if: matrix.service == 'website'
+        continue-on-error: true
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
+          SHA_TAG: ${{ needs.detect-changes.outputs.image-tag }}
+        run: |
+          if [ -z "${SENTRY_AUTH_TOKEN:-}" ] || [ -z "${SENTRY_ORG:-}" ]; then
+            echo "Sentry credentials unset; skipping website release registration."
+            exit 0
+          fi
+          npx --yes @sentry/cli releases new -p scrollr-web "myscrollr-web@${SHA_TAG}"
+          npx --yes @sentry/cli releases set-commits "myscrollr-web@${SHA_TAG}" --auto --ignore-missing
+          npx --yes @sentry/cli releases finalize "myscrollr-web@${SHA_TAG}"
+          npx --yes @sentry/cli releases deploys "myscrollr-web@${SHA_TAG}" new -e production
 
   # ── Deploy to K8s ──────────────────────────────────────────────
   deploy:

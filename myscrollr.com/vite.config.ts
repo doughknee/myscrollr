@@ -24,6 +24,8 @@ const pkg = JSON.parse(
   ),
 )
 
+const appRelease = process.env.VITE_APP_RELEASE || `myscrollr-web@${pkg.version}`
+
 // https://vitejs.dev/config/
 export default defineConfig({
   build: {
@@ -112,7 +114,12 @@ export default defineConfig({
       org: process.env.SENTRY_ORG,
       project: 'scrollr-web',
       authToken: process.env.SENTRY_AUTH_TOKEN,
-      release: { name: `myscrollr-web@${pkg.version}` },
+      release: {
+        name: appRelease,
+        setCommits: process.env.CI
+          ? { auto: true, ignoreMissing: true }
+          : undefined,
+      },
       sourcemaps: {
         filesToDeleteAfterUpload: ['./dist/**/*.map'],
       },
@@ -122,6 +129,7 @@ export default defineConfig({
   ],
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version),
+    __APP_RELEASE__: JSON.stringify(appRelease),
   },
   resolve: {
     alias: {

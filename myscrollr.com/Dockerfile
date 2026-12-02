@@ -58,11 +58,11 @@ ARG VITE_STRIPE_PRICE_PRO_ANNUAL
 ARG VITE_STRIPE_PRICE_ULTIMATE_MONTHLY
 ARG VITE_STRIPE_PRICE_ULTIMATE_ANNUAL
 ARG VITE_POSTHOG_KEY
-# Sentry — VITE_SENTRY_DSN is baked into the bundle. SENTRY_AUTH_TOKEN
-# and SENTRY_ORG are read by @sentry/vite-plugin to upload source maps
-# during the build. If unset, the plugin disables itself (no upload).
+# Sentry — VITE_SENTRY_DSN and VITE_APP_RELEASE are baked into the bundle.
+# SENTRY_AUTH_TOKEN is passed as a BuildKit secret (never a build-arg) and read
+# alongside SENTRY_ORG by @sentry/vite-plugin to upload source maps during build.
 ARG VITE_SENTRY_DSN
-ARG SENTRY_AUTH_TOKEN
+ARG VITE_APP_RELEASE
 ARG SENTRY_ORG
 ENV VITE_API_URL=${VITE_API_URL}
 ENV VITE_LOGTO_ENDPOINT=${VITE_LOGTO_ENDPOINT}
@@ -77,13 +77,15 @@ ENV VITE_STRIPE_PRICE_ULTIMATE_MONTHLY=${VITE_STRIPE_PRICE_ULTIMATE_MONTHLY}
 ENV VITE_STRIPE_PRICE_ULTIMATE_ANNUAL=${VITE_STRIPE_PRICE_ULTIMATE_ANNUAL}
 ENV VITE_POSTHOG_KEY=${VITE_POSTHOG_KEY}
 ENV VITE_SENTRY_DSN=${VITE_SENTRY_DSN}
-ENV SENTRY_AUTH_TOKEN=${SENTRY_AUTH_TOKEN}
+ENV VITE_APP_RELEASE=${VITE_APP_RELEASE}
 ENV SENTRY_ORG=${SENTRY_ORG}
 ENV SKIP_MOBILE_VIEWPORT_CHECK=1
 
 # Build (vite build + tsc)
 WORKDIR /app/myscrollr.com
 RUN --mount=type=secret,id=MOTION_PLUS_TOKEN,required=true \
+    --mount=type=secret,id=SENTRY_AUTH_TOKEN,required=false \
+    SENTRY_AUTH_TOKEN="$(cat /run/secrets/SENTRY_AUTH_TOKEN 2>/dev/null || true)" \
     MOTION_PLUS_TOKEN="$(cat /run/secrets/MOTION_PLUS_TOKEN)" npm run build
 
 # ── Stage 2: Serve ──────────────────────────────────────────────

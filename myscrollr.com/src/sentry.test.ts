@@ -35,4 +35,18 @@ describe('error report privacy', () => {
     vi.unstubAllEnvs()
     vi.unstubAllGlobals()
   })
+
+  it('prefers __APP_RELEASE__ when provided by CI deploy', () => {
+    vi.mocked(Sentry.init).mockClear()
+    vi.stubGlobal('__APP_VERSION__', '2.1.0')
+    vi.stubGlobal('__APP_RELEASE__', 'myscrollr-web@sha-abc1234')
+    vi.stubGlobal('window', {})
+    vi.stubEnv('PROD', true)
+    vi.stubEnv('VITE_SENTRY_DSN', 'https://key@example.test/1')
+    initSentry()
+    const options = vi.mocked(Sentry.init).mock.calls[0][0]
+    expect(options.release).toBe('myscrollr-web@sha-abc1234')
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
+  })
 })
