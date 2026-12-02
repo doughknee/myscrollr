@@ -384,6 +384,9 @@ jobs:
           SENTRY_DSN_RUST: ${{ secrets.SENTRY_DSN_DESKTOP_RUST }}
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
           SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
+          # Emit external .dSYM on macOS for Sentry symbolication without bloating the .app.
+          CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: ${{ matrix.platform == 'macos-15' && 'packed' || 'off' }}
+          CARGO_PROFILE_RELEASE_STRIP: ${{ matrix.platform == 'macos-15' && 'none' || 'debuginfo' }}
           # Azure Artifact Signing (Windows only; ignored on other runners).
           AZURE_TENANT_ID: ${{ matrix.platform == 'windows-latest' && secrets.AZURE_TENANT_ID || '' }}
           AZURE_CLIENT_ID: ${{ matrix.platform == 'windows-latest' && secrets.AZURE_CLIENT_ID || '' }}
@@ -423,6 +426,8 @@ jobs:
           SENTRY_DSN_RUST: ${{ secrets.SENTRY_DSN_DESKTOP_RUST }}
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
           SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
+          # Preserve external .pdb file for Sentry Rust panic symbolication (not bundled into MSI/NSIS).
+          CARGO_PROFILE_RELEASE_STRIP: "none"
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
@@ -453,24 +458,65 @@ jobs:
             desktop/src-tauri/target/release/bundle/msi/*.msi
             desktop/src-tauri/target/release/bundle/msi/*.msi.sig
 
-      # ── Register the release in Sentry ─────────────────────────
-      # Tells Sentry the release exists so events get clustered correctly.
-      # Source map upload itself happens inside `npm run build` (via the
-      # @sentry/vite-plugin); this step just registers the release name.
-      # Runs only on Linux to avoid three duplicate registrations across
-      # the matrix. continue-on-error keeps a Sentry-side flake from
-      # failing the whole release pipeline.
-      - name: Register Sentry release
-        if: matrix.platform == 'ubuntu-22.04' && env.SENTRY_AUTH_TOKEN != '' && env.SENTRY_ORG != ''
-        uses: getsentry/action-release@d55c8c3b7375607e972b710f12926b676d89d7d2 # v3
+      # ── Upload native Rust debug symbols to Sentry ──────────────
+      # Uploads split .pdb (Windows) and .dSYM (macOS) debug files so Rust
+      # panic stacks in Sentry resolve to real file:line frames instead of
+      # <unknown>. continue-on-error keeps a Sentry flake from blocking release.
+      - name: Upload Windows Rust debug symbols (.pdb) to Sentry
+        if: matrix.platform == 'windows-latest'
+        continue-on-error: true
+        shell: pwsh
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
+        run: |
+          if (-not $env:SENTRY_AUTH_TOKEN -or -not $env:SENTRY_ORG) {
+            Write-Host "Sentry credentials unset; skipping Windows PDB upload."
+            exit 0
+          }
+          npx --yes @sentry/cli debug-files upload `
+            --org "$env:SENTRY_ORG" `
+            --project scrollr-desktop `
+            --include-sources `
+            desktop/src-tauri/target/release/
+
+      - name: Upload macOS Rust debug symbols (.dSYM) to Sentry
+        if: matrix.platform == 'macos-15'
         continue-on-error: true
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
           SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
-          SENTRY_PROJECT: scrollr-desktop
-        with:
-          environment: production
-          version: scrollr-desktop@${{ steps.version.outputs.version }}
+        run: |
+          if [ -z "${SENTRY_AUTH_TOKEN:-}" ] || [ -z "${SENTRY_ORG:-}" ]; then
+            echo "Sentry credentials unset; skipping macOS dSYM upload."
+            exit 0
+          fi
+          npx --yes @sentry/cli debug-files upload \
+            --org "$SENTRY_ORG" \
+            --project scrollr-desktop \
+            --include-sources \
+            desktop/src-tauri/target/
+
+      # ── Register the release in Sentry with suspect commits ────
+      # Tells Sentry the release exists and links git commits so Sentry
+      # identifies suspect commits on new crashes. Runs once on Linux.
+      - name: Register Sentry release
+        if: matrix.platform == 'ubuntu-22.04'
+        continue-on-error: true
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
+          APP_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if [ -z "${SENTRY_AUTH_TOKEN:-}" ] || [ -z "${SENTRY_ORG:-}" ]; then
+            echo "Sentry credentials unset; skipping release registration."
+            exit 0
+          fi
+          RELEASE="scrollr-desktop@${APP_VERSION}"
+          npx --yes @sentry/cli releases new -p scrollr-desktop "$RELEASE"
+          npx --yes @sentry/cli releases set-commits "$RELEASE" --auto --ignore-missing
+          npx --yes @sentry/cli releases finalize "$RELEASE"
+          npx --yes @sentry/cli releases deploys "$RELEASE" new -e production
 
       # ── Notarize and staple the macOS DMG ──────────────────────
       # tauri-action only notarizes the .app bundle inside the DMG, leaving

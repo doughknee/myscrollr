@@ -144,5 +144,9 @@ tauri = { version = "2", default-features = false, features = ["test"] }
 
 [profile.release]
 lto = true
+# Emit line-table debug info so Windows (.pdb) and macOS (.dSYM) produce
+# split debug files that CI uploads to Sentry for readable Rust panic stacks,
+# while `strip = "debuginfo"` keeps Linux ELF binaries lean.
+debug = "line-tables-only"
 strip = "debuginfo"
 codegen-units = 1

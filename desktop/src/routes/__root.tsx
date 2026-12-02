@@ -413,17 +413,19 @@ function RootLayout() {
     let cancelled = false;
     let unlisten: (() => void) | undefined;
     win
-      .onCloseRequested(() => {
+      .onCloseRequested((event) => {
+        // Prevent @tauri-apps/api/window's JS wrapper from automatically
+        // calling `this.destroy()` (`plugin:window|destroy`, rejected by ACL
+        // — SCROLLR-DESKTOP-1). Rust's `on_window_event(CloseRequested)` in
+        // `lib.rs` independently intercepts the native close and hides the
+        // window to the tray.
+        event.preventDefault();
         showTipOnce(TIP_IDS.TRAY_STILL_RUNNING, prefs, persistPrefs, {
           title: "Scrollr is still running",
           description:
             "Click the tray icon (top of your screen) to bring the app back.",
           duration: 8_000,
         });
-        // Don't preventDefault — let Tauri's hide-on-close behavior
-        // run as configured. The toast appears, the window hides;
-        // next time the user reopens, the toast is gone but the
-        // tipsShown flag is set so it never fires again.
       })
       .then((u) => {
         if (cancelled) {
