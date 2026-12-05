@@ -149,6 +149,8 @@ pub struct SportsHealth {
     pub status: String,
     pub last_poll: Option<DateTime<Utc>>,
     pub leagues_active: u32,
+    pub leagues_tracked: u32,
+    pub demand_driven: bool,
     pub leagues_live: u32,
     pub rate_limits: Option<HashMap<String, u32>>,
     /// Effective daily quota per host; empty until the limiter exists.
@@ -179,6 +181,8 @@ impl SportsHealth {
             status: String::from("starting"),
             last_poll: None,
             leagues_active: 0,
+            leagues_tracked: 0,
+            demand_driven: false,
             leagues_live: 0,
             rate_limits: None,
             quota: BTreeMap::new(),
@@ -202,6 +206,11 @@ impl SportsHealth {
         self.error_count += 1;
         self.last_error = Some(error);
         self.status = String::from("degraded");
+    }
+
+    pub fn set_demand_mode(&mut self, demand_driven: bool, leagues_tracked: u32) {
+        self.demand_driven = demand_driven;
+        self.leagues_tracked = leagues_tracked;
     }
 
     pub fn set_rate_limits(&mut self, limits: HashMap<String, u32>) {
@@ -266,6 +275,11 @@ pub struct RateLimiter {
     /// donated. Refreshed at construction and at each daily reset (the month
     /// can change at UTC midnight).
     offseason_leagues: RwLock<HashSet<String>>,
+    /// League names with zero enabled user_widgets under demand-driven polling
+    /// (SCROLLR-10). Treated identically to off-season leagues for budgeting:
+    /// they hold 0 reserved quota, donate their share to `host_shared`, and
+    /// may not drain `host_shared` until a user configures them.
+    inactive_leagues: RwLock<HashSet<String>>,
     /// Hosts whose quota has been adopted from `x-ratelimit-requests-limit`,
     /// so the health snapshot can say header vs config.
     header_seen: RwLock<HashSet<String>>,
@@ -288,6 +302,7 @@ impl RateLimiter {
             league_to_host: HashMap::new(),
             host_shared: HashMap::new(),
             offseason_leagues: RwLock::new(HashSet::new()),
+            inactive_leagues: RwLock::new(HashSet::new()),
             header_seen: RwLock::new(HashSet::new()),
             minute: Mutex::new(MinuteState::default()),
         }
@@ -322,6 +337,7 @@ impl RateLimiter {
             league_to_host,
             host_shared,
             offseason_leagues: RwLock::new(HashSet::new()),
+            inactive_leagues: RwLock::new(HashSet::new()),
             header_seen: RwLock::new(HashSet::new()),
             minute: Mutex::new(MinuteState::default()),
         };
@@ -329,21 +345,94 @@ impl RateLimiter {
         rl
     }
 
+    /// True when a league should not hold or borrow daily quota (either
+    /// off-season or zero-demand under demand-driven polling).
+    fn is_dormant(&self, league_name: &str) -> bool {
+        let off = self.offseason_leagues.read()
+            .map(|s| s.contains(league_name))
+            .unwrap_or(false);
+        if off {
+            return true;
+        }
+        self.inactive_leagues.read()
+            .map(|s| s.contains(league_name))
+            .unwrap_or(false)
+    }
+
+    /// Update the set of zero-demand leagues mid-day without inflating daily
+    /// quota. Newly inactive leagues immediately donate their remaining
+    /// reserved budget into their host's shared pool; newly reactivated
+    /// leagues reclaim up to `min(share, shared)` from `host_shared` into
+    /// their own `reserved` bucket so busy sibling leagues cannot starve them
+    /// before UTC midnight.
+    pub fn set_inactive_leagues(&self, inactive: HashSet<String>) {
+        let prev = self.inactive_leagues.write()
+            .map(|mut s| std::mem::replace(&mut *s, inactive.clone()))
+            .unwrap_or_default();
+
+        // Donate remaining reserved quota from every inactive league to host_shared.
+        for league_name in &inactive {
+            if let Some(reserved) = self.league_reserved.get(league_name) {
+                let remaining = reserved.swap(0, Ordering::Relaxed);
+                if remaining > 0
+                    && let Some(host) = self.league_to_host.get(league_name)
+                    && let Some(shared) = self.host_shared.get(host)
+                {
+                    shared.fetch_add(remaining, Ordering::Relaxed);
+                }
+            }
+        }
+
+        // For leagues that just transitioned from inactive -> active, reclaim up
+        // to one fair share from host_shared (conserving total host budget).
+        for league_name in prev.difference(&inactive) {
+            if self.is_dormant(league_name) {
+                continue;
+            }
+            let Some(host) = self.league_to_host.get(league_name) else { continue };
+            let Some(shared) = self.host_shared.get(host) else { continue };
+            let Some(reserved) = self.league_reserved.get(league_name) else { continue };
+            let n_on_host = self.league_to_host.values()
+                .filter(|h| h.as_str() == host.as_str())
+                .count()
+                .max(1) as u32;
+            let share = self.daily_quota(host) / n_on_host;
+            if share == 0 {
+                continue;
+            }
+            // Atomically claim min(share, shared) from host_shared.
+            let mut cur = shared.load(Ordering::Relaxed);
+            while cur > 0 {
+                let take = cur.min(share);
+                match shared.compare_exchange_weak(
+                    cur,
+                    cur - take,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                ) {
+                    Ok(_) => {
+                        reserved.fetch_add(take, Ordering::Relaxed);
+                        break;
+                    }
+                    Err(actual) => cur = actual,
+                }
+            }
+        }
+    }
+
     /// Refill one host's buckets from `limit`: each league on the host gets
-    /// `limit / N`; in-season leagues keep their share as `reserved`,
-    /// off-season leagues donate theirs to the host's shared pool.
+    /// `limit / N`; active in-season leagues keep their share as `reserved`,
+    /// dormant leagues (off-season or zero-demand) donate theirs to the host's
+    /// shared pool.
     fn seed_host(&self, host: &str, limit: u32) {
         let leagues: Vec<&String> = self.league_to_host.iter()
             .filter(|(_, h)| h.as_str() == host)
             .map(|(l, _)| l)
             .collect();
         let share = limit / leagues.len().max(1) as u32;
-        let offseason = self.offseason_leagues.read()
-            .map(|s| s.clone())
-            .unwrap_or_default();
         let mut donated = 0u32;
         for l in leagues {
-            let reserved = if offseason.contains(l) { donated += share; 0 } else { share };
+            let reserved = if self.is_dormant(l) { donated += share; 0 } else { share };
             if let Some(slot) = self.league_reserved.get(l) {
                 slot.store(reserved, Ordering::Relaxed);
             }
@@ -362,6 +451,12 @@ impl RateLimiter {
     ///
     /// Order: reserved → shared pool → fail.
     pub fn try_consume(&self, league_name: &str) -> bool {
+        // Dormant leagues (off-season or zero-demand) may neither spend a
+        // reserved share nor raid the shared pool — it exists so active
+        // in-season leagues can borrow the budget dormant leagues donated.
+        if self.is_dormant(league_name) {
+            return false;
+        }
         // Try reserved first
         if let Some(reserved) = self.league_reserved.get(league_name) {
             // Atomic decrement-if-positive
@@ -372,17 +467,6 @@ impl RateLimiter {
                     Err(actual) => cur = actual,
                 }
             }
-        }
-        // Off-season leagues have no reserved share and may not raid the
-        // shared pool — it exists so in-season leagues can borrow the budget
-        // dormant leagues donated. Without this check, a dormant league that
-        // is still polled drains the very pool it donated (June 2026: three
-        // off-season soccer leagues burned the whole football-host quota).
-        if self.offseason_leagues.read()
-            .map(|s| s.contains(league_name))
-            .unwrap_or(false)
-        {
-            return false;
         }
         // Fall back to shared pool
         let Some(host) = self.league_to_host.get(league_name) else {
@@ -1129,5 +1213,50 @@ mod tests {
         assert_eq!(live_poll_interval_secs(3000, 15, 60), 60);   // smaller plan -> ceiling
         assert_eq!(live_poll_interval_secs(0, 15, 60), 60);      // never divide by zero
         assert_eq!(live_poll_interval_secs(75_000, 90, 60), 60); // min > max -> max wins
+    }
+
+    #[test]
+    fn test_inactive_league_donates_and_conserves_budget() {
+        let leagues = vec![
+            make_league("Premier League", "football", None),
+            make_league("Ligue 1", "football", None),
+        ];
+        let rl = RateLimiter::new_per_league(&leagues, 100);
+        assert_eq!(rl.reserved("Premier League"), 50);
+        assert_eq!(rl.reserved("Ligue 1"), 50);
+        assert_eq!(rl.shared_remaining("football"), 0);
+
+        // Spend 10 from Premier League, then mark Ligue 1 zero-demand mid-day.
+        for _ in 0..10 {
+            assert!(rl.try_consume("Premier League"));
+        }
+        let inactive: HashSet<String> = ["Ligue 1".to_string()].into_iter().collect();
+        rl.set_inactive_leagues(inactive);
+
+        // Ligue 1 donated its 50 to shared pool; total remaining is conserved (40 + 50 = 90).
+        assert_eq!(rl.reserved("Premier League"), 40);
+        assert_eq!(rl.reserved("Ligue 1"), 0);
+        assert_eq!(rl.shared_remaining("football"), 50);
+        assert!(!rl.try_consume("Ligue 1"), "inactive league must not consume shared pool");
+
+        // Premier League can now borrow all 50 donated tokens (90 more total).
+        for _ in 0..90 {
+            assert!(rl.try_consume("Premier League"));
+        }
+        assert!(!rl.try_consume("Premier League"));
+
+        // Across daily reset, Ligue 1 stays inactive and donates fresh share.
+        rl.reset_daily(&leagues);
+        assert_eq!(rl.reserved("Premier League"), 50);
+        assert_eq!(rl.reserved("Ligue 1"), 0);
+        assert_eq!(rl.shared_remaining("football"), 50);
+
+        // User adds Ligue 1 mid-day: it reclaims up to its fair share (50) from
+        // host_shared into reserved without inflating total budget.
+        rl.set_inactive_leagues(HashSet::new());
+        assert_eq!(rl.reserved("Ligue 1"), 50);
+        assert_eq!(rl.shared_remaining("football"), 0);
+        assert!(rl.try_consume("Ligue 1"));
+        assert_eq!(rl.reserved("Ligue 1"), 49);
     }
 }
