@@ -2,15 +2,17 @@ use anyhow::{Context, Result};
 use axum::{extract::State, http::StatusCode, routing::get, Json, Router};
 use dotenvy::dotenv;
 use serde::Serialize;
-use std::{sync::Arc, time::Duration};
-use tokio::sync::Mutex;
+use std::{collections::HashSet, sync::Arc, time::Duration};
+use tokio::sync::{Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 use sports_service::{
+    cached_active_leagues,
     database::{get_tracked_leagues, initialize_pool},
     init::{fatal, spawn_supervised, ReadinessGate, ReadinessSnapshot},
     init_sports_service,
     log::init_async_logger,
-    live_poll_interval_secs, poll_live, poll_schedule, poll_standings, poll_teams, sweep_stale_live,
+    live_poll_interval_secs, poll_live, poll_schedule, poll_standings, poll_teams,
+    refresh_active_demand, sweep_stale_live,
     InitError, RateLimiter, SportsHealth, DEFAULT_DAILY_QUOTA,
 };
 
@@ -54,16 +56,23 @@ struct PollConfig {
     daily_quota: u32,
     live_min_secs: u64,
     live_max_secs: u64,
+    idle_poll_secs: u64,
+    schedule_poll_secs: u64,
     stale_live_mins: i64,
+    demand_driven: bool,
 }
 
 impl PollConfig {
     fn from_env() -> Self {
+        let live_max_secs = env_or("SPORTS_LIVE_POLL_MAX_SECS", LIVE_POLL_MAX_INTERVAL_SECS).max(1);
         Self {
             daily_quota: env_or("SPORTS_DAILY_QUOTA", DEFAULT_DAILY_QUOTA),
-            live_min_secs: env_or("SPORTS_LIVE_POLL_MIN_SECS", LIVE_POLL_MIN_INTERVAL_SECS),
-            live_max_secs: env_or("SPORTS_LIVE_POLL_MAX_SECS", LIVE_POLL_MAX_INTERVAL_SECS),
+            live_min_secs: env_or("SPORTS_LIVE_POLL_MIN_SECS", LIVE_POLL_MIN_INTERVAL_SECS).max(1),
+            live_max_secs,
+            idle_poll_secs: env_or("SPORTS_IDLE_POLL_SECS", live_max_secs).max(1),
+            schedule_poll_secs: env_or("SPORTS_SCHEDULE_POLL_SECS", SCHEDULE_POLL_SECS).max(60),
             stale_live_mins: env_or("SPORTS_STALE_LIVE_MINS", STALE_LIVE_MINS).max(1),
+            demand_driven: env_bool("SPORTS_DEMAND_DRIVEN", false),
         }
     }
 
@@ -71,7 +80,21 @@ impl PollConfig {
     /// deliberately 2x the widest expected gap between successful polls, so
     /// transient rate-limits or a slow external API don't flap readiness.
     fn max_poll_staleness_secs(&self) -> u64 {
-        self.live_max_secs * 2
+        self.live_max_secs.max(self.idle_poll_secs) * 2
+    }
+}
+
+fn env_bool(key: &str, default: bool) -> bool {
+    match std::env::var(key) {
+        Ok(v) => match v.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => true,
+            "0" | "false" | "no" | "off" => false,
+            _ => {
+                eprintln!("[Config] {key}={v:?} is not a valid bool; using {default}");
+                default
+            }
+        },
+        Err(_) => default,
     }
 }
 
@@ -299,6 +322,21 @@ async fn run_service() -> Result<()> {
 
         let client = Arc::new(client);
         let leagues = Arc::new(leagues);
+        let active_demand: Arc<RwLock<Option<HashSet<String>>>> = Arc::new(RwLock::new(None));
+
+        health_bg
+            .lock()
+            .await
+            .set_demand_mode(config.demand_driven, leagues.len() as u32);
+        if config.demand_driven {
+            let (initial_active, _) =
+                refresh_active_demand(&pool, &leagues, &rate_limiter, &active_demand).await;
+            println!(
+                "[Demand] Demand-driven polling enabled: {}/{} tracked leagues have enabled widgets",
+                initial_active.len(),
+                leagues.len()
+            );
+        }
 
         // Init finished. Mark ready — but /health/ready stays 503 until the
         // first poll records a timestamp via the bridge loop below.
@@ -327,17 +365,22 @@ async fn run_service() -> Result<()> {
             }
         });
 
-        // ── Fast poll: live scores (today only, quota-scaled live / MAX idle) ─
+        // ── Fast poll: live scores (today only, quota-scaled live / idle_poll_secs idle) ─
         let pool_live = pool.clone();
         let client_live = client.clone();
         let leagues_live = leagues.clone();
         let health_live = health_bg.clone();
         let rl_live = rate_limiter.clone();
+        let demand_live = active_demand.clone();
         let cancel_live = cancel_bg.clone();
-        let (live_min, live_max) = (config.live_min_secs, config.live_max_secs);
+        let (live_min, live_max, idle_secs) =
+            (config.live_min_secs, config.live_max_secs, config.idle_poll_secs);
         let config_live = config.clone();
         spawn_supervised("sports-live-poll", async move {
-            println!("Starting live poll loop (live {live_min}-{live_max}s by quota, idle {live_max}s)...");
+            println!(
+                "Starting live poll loop (live {live_min}-{live_max}s by quota, idle {idle_secs}s, demand_driven={})...",
+                config_live.demand_driven
+            );
             loop {
                 tokio::select! {
                     _ = cancel_live.cancelled() => {
@@ -345,17 +388,34 @@ async fn run_service() -> Result<()> {
                         break;
                     }
                     _ = async {
-                        poll_live(&pool_live, &client_live, &leagues_live, &health_live, &rl_live).await;
+                        let polled = if config_live.demand_driven {
+                            let (active, newly_activated) =
+                                refresh_active_demand(&pool_live, &leagues_live, &rl_live, &demand_live).await;
+                            if !newly_activated.is_empty() {
+                                let bf_pool = pool_live.clone();
+                                let bf_client = client_live.clone();
+                                let bf_rl = rl_live.clone();
+                                tokio::spawn(async move {
+                                    poll_schedule(&bf_pool, &bf_client, &newly_activated, &bf_rl).await;
+                                    poll_standings(&bf_pool, &bf_client, &newly_activated, &bf_rl).await;
+                                    poll_teams(&bf_pool, &bf_client, &newly_activated, &bf_rl).await;
+                                });
+                            }
+                            active
+                        } else {
+                            (*leagues_live).clone()
+                        };
+                        poll_live(&pool_live, &client_live, &polled, &health_live, &rl_live).await;
 
                         // Adaptive interval: live games poll at a cadence the
-                        // plan can afford (Ultra -> MIN, Pro -> MAX); idle at MAX.
+                        // plan can afford (Ultra -> MIN, Pro -> MAX); idle at idle_secs.
                         // The header may have moved the quota this cycle, so
                         // republish before choosing.
                         let live_secs = publish_quota(&health_live, &rl_live, &config_live).await;
                         let interval = if health_live.lock().await.leagues_live > 0 {
                             live_secs
                         } else {
-                            live_max
+                            idle_secs
                         };
 
                         tokio::time::sleep(std::time::Duration::from_secs(interval)).await;
@@ -370,6 +430,8 @@ async fn run_service() -> Result<()> {
         let leagues_sweep = leagues.clone();
         let health_sweep = health_bg.clone();
         let rl_sweep = rate_limiter.clone();
+        let demand_sweep = active_demand.clone();
+        let demand_driven_sweep = config.demand_driven;
         let cancel_sweep = cancel_bg.clone();
         let stale_live_mins = config.stale_live_mins;
         spawn_supervised("sports-stale-sweep", async move {
@@ -382,22 +444,35 @@ async fn run_service() -> Result<()> {
                     }
                     _ = async {
                         tokio::time::sleep(std::time::Duration::from_secs(STALE_SWEEP_SECS)).await;
-                        sweep_stale_live(&pool_sweep, &client_sweep, &leagues_sweep, &health_sweep, &rl_sweep, stale_live_mins).await;
+                        let polled = if demand_driven_sweep {
+                            cached_active_leagues(&leagues_sweep, &demand_sweep).await
+                        } else {
+                            (*leagues_sweep).clone()
+                        };
+                        sweep_stale_live(&pool_sweep, &client_sweep, &polled, &health_sweep, &rl_sweep, stale_live_mins).await;
                     } => {}
                 }
             }
         });
 
-        // ── Slow poll: schedule + cleanup (today + 7 days, every 30 min) ──
+        // ── Slow poll: schedule + cleanup (today + 7 days) ──
         let pool_sched = pool.clone();
         let client_sched = client.clone();
         let leagues_sched = leagues.clone();
         let rl_sched = rate_limiter.clone();
+        let demand_sched = active_demand.clone();
+        let demand_driven_sched = config.demand_driven;
+        let schedule_poll_secs = config.schedule_poll_secs;
         let cancel_sched = cancel_bg.clone();
         spawn_supervised("sports-schedule-poll", async move {
-            println!("Starting schedule poll loop (every {} min)...", SCHEDULE_POLL_SECS / 60);
+            println!("Starting schedule poll loop (every {} min)...", schedule_poll_secs / 60);
             // Run immediately on startup to populate the schedule
-            poll_schedule(&pool_sched, &client_sched, &leagues_sched, &rl_sched).await;
+            let initial_polled = if demand_driven_sched {
+                cached_active_leagues(&leagues_sched, &demand_sched).await
+            } else {
+                (*leagues_sched).clone()
+            };
+            poll_schedule(&pool_sched, &client_sched, &initial_polled, &rl_sched).await;
             loop {
                 tokio::select! {
                     _ = cancel_sched.cancelled() => {
@@ -405,8 +480,24 @@ async fn run_service() -> Result<()> {
                         break;
                     }
                     _ = async {
-                        tokio::time::sleep(std::time::Duration::from_secs(SCHEDULE_POLL_SECS)).await;
-                        poll_schedule(&pool_sched, &client_sched, &leagues_sched, &rl_sched).await;
+                        tokio::time::sleep(std::time::Duration::from_secs(schedule_poll_secs)).await;
+                        let polled = if demand_driven_sched {
+                            let (active, newly_activated) =
+                                refresh_active_demand(&pool_sched, &leagues_sched, &rl_sched, &demand_sched).await;
+                            if !newly_activated.is_empty() {
+                                let bf_pool = pool_sched.clone();
+                                let bf_client = client_sched.clone();
+                                let bf_rl = rl_sched.clone();
+                                tokio::spawn(async move {
+                                    poll_standings(&bf_pool, &bf_client, &newly_activated, &bf_rl).await;
+                                    poll_teams(&bf_pool, &bf_client, &newly_activated, &bf_rl).await;
+                                });
+                            }
+                            active
+                        } else {
+                            (*leagues_sched).clone()
+                        };
+                        poll_schedule(&pool_sched, &client_sched, &polled, &rl_sched).await;
                     } => {}
                 }
             }
@@ -417,10 +508,17 @@ async fn run_service() -> Result<()> {
         let client_standings = client.clone();
         let leagues_standings = leagues.clone();
         let rl_standings = rate_limiter.clone();
+        let demand_standings = active_demand.clone();
+        let demand_driven_standings = config.demand_driven;
         let cancel_standings = cancel_bg.clone();
         spawn_supervised("sports-standings-poll", async move {
             println!("Starting standings poll loop (daily)...");
-            poll_standings(&pool_standings, &client_standings, &leagues_standings, &rl_standings).await;
+            let initial_polled = if demand_driven_standings {
+                cached_active_leagues(&leagues_standings, &demand_standings).await
+            } else {
+                (*leagues_standings).clone()
+            };
+            poll_standings(&pool_standings, &client_standings, &initial_polled, &rl_standings).await;
             loop {
                 tokio::select! {
                     _ = cancel_standings.cancelled() => {
@@ -429,7 +527,12 @@ async fn run_service() -> Result<()> {
                     }
                     _ = async {
                         tokio::time::sleep(std::time::Duration::from_secs(86400)).await;
-                        poll_standings(&pool_standings, &client_standings, &leagues_standings, &rl_standings).await;
+                        let polled = if demand_driven_standings {
+                            cached_active_leagues(&leagues_standings, &demand_standings).await
+                        } else {
+                            (*leagues_standings).clone()
+                        };
+                        poll_standings(&pool_standings, &client_standings, &polled, &rl_standings).await;
                     } => {}
                 }
             }
@@ -440,10 +543,17 @@ async fn run_service() -> Result<()> {
         let client_teams = client.clone();
         let leagues_teams = leagues.clone();
         let rl_teams = rate_limiter.clone();
+        let demand_teams = active_demand.clone();
+        let demand_driven_teams = config.demand_driven;
         let cancel_teams = cancel_bg.clone();
         spawn_supervised("sports-teams-poll", async move {
             println!("Starting teams poll loop (weekly)...");
-            poll_teams(&pool_teams, &client_teams, &leagues_teams, &rl_teams).await;
+            let initial_polled = if demand_driven_teams {
+                cached_active_leagues(&leagues_teams, &demand_teams).await
+            } else {
+                (*leagues_teams).clone()
+            };
+            poll_teams(&pool_teams, &client_teams, &initial_polled, &rl_teams).await;
             loop {
                 tokio::select! {
                     _ = cancel_teams.cancelled() => {
@@ -452,7 +562,12 @@ async fn run_service() -> Result<()> {
                     }
                     _ = async {
                         tokio::time::sleep(std::time::Duration::from_secs(604800)).await;
-                        poll_teams(&pool_teams, &client_teams, &leagues_teams, &rl_teams).await;
+                        let polled = if demand_driven_teams {
+                            cached_active_leagues(&leagues_teams, &demand_teams).await
+                        } else {
+                            (*leagues_teams).clone()
+                        };
+                        poll_teams(&pool_teams, &client_teams, &polled, &rl_teams).await;
                     } => {}
                 }
             }

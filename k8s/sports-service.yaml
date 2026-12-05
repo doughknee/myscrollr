@@ -65,6 +65,24 @@ spec:
                   name: channels-config
                   key: SPORTS_LIVE_POLL_MAX_SECS
                   optional: true
+            - name: SPORTS_IDLE_POLL_SECS
+              valueFrom:
+                configMapKeyRef:
+                  name: channels-config
+                  key: SPORTS_IDLE_POLL_SECS
+                  optional: true
+            - name: SPORTS_SCHEDULE_POLL_SECS
+              valueFrom:
+                configMapKeyRef:
+                  name: channels-config
+                  key: SPORTS_SCHEDULE_POLL_SECS
+                  optional: true
+            - name: SPORTS_DEMAND_DRIVEN
+              valueFrom:
+                configMapKeyRef:
+                  name: channels-config
+                  key: SPORTS_DEMAND_DRIVEN
+                  optional: true
             # Sentry — per-service DSN inlined (ingestion-only, not a leak).
             - name: SENTRY_DSN
               value: "https://e23940f923c6d8ff5d27c022de6c5a21@o4511384091033600.ingest.us.sentry.io/4511384414584832"
