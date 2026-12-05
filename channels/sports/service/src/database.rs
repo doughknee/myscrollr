@@ -1,4 +1,4 @@
-use std::{env, time::Duration, sync::Arc};
+use std::{collections::HashSet, env, time::Duration, sync::Arc};
 use anyhow::{Context, Result};
 use sqlx::postgres::PgPoolOptions;
 pub use sqlx::PgPool;
@@ -201,6 +201,32 @@ pub async fn seed_tracked_leagues(pool: Arc<PgPool>, leagues: Vec<LeagueConfig>)
             .await?;
     }
     Ok(())
+}
+
+/// Return the distinct league names currently referenced by at least one
+/// enabled row in `user_widgets` (`config->'leagues'`).
+///
+/// Used by demand-driven polling (SCROLLR-10) so zero-widget leagues never
+/// burn api-sports.io daily quota. Callers must preserve the previous active
+/// set on error so a transient DB blip never silences live sports.
+pub async fn get_configured_sports_leagues(pool: &Arc<PgPool>) -> Result<HashSet<String>> {
+    let mut conn = pool.acquire().await?;
+    let rows: Vec<(String,)> = query_as(
+        "SELECT DISTINCT elem
+         FROM user_widgets,
+              jsonb_array_elements_text(
+                  CASE WHEN jsonb_typeof(config->'leagues') = 'array'
+                       THEN config->'leagues'
+                       ELSE '[]'::jsonb
+                  END
+              ) AS elem
+         WHERE enabled = TRUE
+           AND (widget_type = 'sports' OR widget_type LIKE 'sports_%')
+           AND elem <> ''"
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows.into_iter().map(|(league,)| league).collect())
 }
 
 /// Disable any tracked_leagues rows not present in the config file.

@@ -1,12 +1,12 @@
-use std::{collections::{BTreeMap, HashMap, VecDeque}, env, fs, sync::Arc};
+use std::{collections::{BTreeMap, HashMap, HashSet, VecDeque}, env, fs, sync::Arc};
 use anyhow::{Context, Result};
 use reqwest::{Client, header, StatusCode};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, RwLock};
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, Utc};
 use crate::log::{error, info, warn};
 use crate::database::{
     PgPool,
-    get_tracked_leagues, seed_tracked_leagues, disable_stale_leagues,
+    get_tracked_leagues, get_configured_sports_leagues, seed_tracked_leagues, disable_stale_leagues,
     cleanup_old_games, get_live_yesterday_leagues, get_stale_live_games,
     LeagueConfig, TrackedLeague, upsert_game, CleanedData, Team,
     StandingData, upsert_standing, TeamData, upsert_team,
@@ -157,6 +157,104 @@ pub async fn init_sports_service(
     let client = build_client(&api_key).map_err(|e| InitError::ClientBuild(format!("{e:#}")))?;
     info!("Initialized with {} leagues", leagues.len());
     Ok((client, leagues))
+}
+
+// =============================================================================
+// Demand-driven league filtering (SCROLLR-10)
+// =============================================================================
+
+/// Filter `tracked` down to leagues currently configured by at least one
+/// enabled user widget. When `active_demand` is `None` (demand-driven polling
+/// disabled or not yet loaded), every tracked league is returned.
+pub fn filter_active_leagues(
+    tracked: &[TrackedLeague],
+    active_demand: Option<&HashSet<String>>,
+) -> Vec<TrackedLeague> {
+    match active_demand {
+        None => tracked.to_vec(),
+        Some(active) => tracked
+            .iter()
+            .filter(|l| active.contains(&l.name))
+            .cloned()
+            .collect(),
+    }
+}
+
+/// Return the names of tracked leagues with zero active demand.
+pub fn inactive_league_names(
+    tracked: &[TrackedLeague],
+    active_demand: Option<&HashSet<String>>,
+) -> HashSet<String> {
+    match active_demand {
+        None => HashSet::new(),
+        Some(active) => tracked
+            .iter()
+            .filter(|l| !active.contains(&l.name))
+            .map(|l| l.name.clone())
+            .collect(),
+    }
+}
+
+/// Refresh the cached active-demand league set from `user_widgets` and update
+/// `rate_limiter`'s inactive set so zero-demand leagues donate their reserved
+/// budget to active leagues on the same host.
+///
+/// Returns `(active_leagues, newly_activated_leagues)`. `newly_activated_leagues`
+/// is non-empty only when the cache was already initialized and one or more
+/// previously dormant tracked leagues gained an enabled widget, so the caller
+/// can backfill schedule/standings/teams right away instead of waiting up to
+/// 24h/7d.
+///
+/// Fail-open on DB errors: preserves the previous cached set (or `None` -> all
+/// leagues on startup) so a transient DB blip never silences live sports.
+pub async fn refresh_active_demand(
+    pool: &Arc<PgPool>,
+    tracked: &[TrackedLeague],
+    rate_limiter: &RateLimiter,
+    cache: &RwLock<Option<HashSet<String>>>,
+) -> (Vec<TrackedLeague>, Vec<TrackedLeague>) {
+    match get_configured_sports_leagues(pool).await {
+        Ok(configured) => {
+            let mut guard = cache.write().await;
+            let mut newly_activated = Vec::new();
+            let changed = guard.as_ref() != Some(&configured);
+            if changed {
+                if let Some(prev) = guard.as_ref() {
+                    newly_activated = tracked
+                        .iter()
+                        .filter(|l| configured.contains(&l.name) && !prev.contains(&l.name))
+                        .cloned()
+                        .collect();
+                }
+                let inactive = inactive_league_names(tracked, Some(&configured));
+                let active_count = tracked.len().saturating_sub(inactive.len());
+                info!(
+                    "[Demand] Active configured sports leagues updated: {}/{} tracked leagues polled ({} dormant skipped, {} newly activated)",
+                    active_count,
+                    tracked.len(),
+                    inactive.len(),
+                    newly_activated.len()
+                );
+                rate_limiter.set_inactive_leagues(inactive);
+                *guard = Some(configured);
+            }
+            (filter_active_leagues(tracked, guard.as_ref()), newly_activated)
+        }
+        Err(e) => {
+            warn!("[Demand] Failed to query user_widgets; keeping previous active league set: {e}");
+            let guard = cache.read().await;
+            (filter_active_leagues(tracked, guard.as_ref()), Vec::new())
+        }
+    }
+}
+
+/// Read the cached active-demand league list without hitting Postgres.
+pub async fn cached_active_leagues(
+    tracked: &[TrackedLeague],
+    cache: &RwLock<Option<HashSet<String>>>,
+) -> Vec<TrackedLeague> {
+    let guard = cache.read().await;
+    filter_active_leagues(tracked, guard.as_ref())
 }
 
 // =============================================================================
@@ -2973,5 +3071,45 @@ mod readiness_and_cap_tests {
                 other => panic!("expected PollError::Other for {path}, got {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn demand_driven_filter_skips_zero_widget_leagues() {
+        let mk = |name: &str, sport_api: &str| TrackedLeague {
+            name: name.to_string(),
+            sport_api: sport_api.to_string(),
+            api_host: format!("v1.{sport_api}.api-sports.io"),
+            league_id: 1,
+            category: sport_api.to_string(),
+            country: None,
+            logo_url: None,
+            season: None,
+            season_format: None,
+            offseason_months: None,
+        };
+        let tracked = vec![
+            mk("NFL", "american-football"),
+            mk("Handball Bundesliga", "handball"),
+            mk("Premiership Rugby", "rugby"),
+        ];
+
+        // Demand-driven disabled (None) returns every tracked league.
+        assert_eq!(filter_active_leagues(&tracked, None).len(), 3);
+        assert!(inactive_league_names(&tracked, None).is_empty());
+
+        // Only NFL configured -> Handball and Rugby are filtered out and marked inactive.
+        let active: HashSet<String> = ["NFL".to_string()].into_iter().collect();
+        let polled = filter_active_leagues(&tracked, Some(&active));
+        assert_eq!(polled.len(), 1);
+        assert_eq!(polled[0].name, "NFL");
+        let inactive = inactive_league_names(&tracked, Some(&active));
+        assert_eq!(inactive.len(), 2);
+        assert!(inactive.contains("Handball Bundesliga"));
+        assert!(inactive.contains("Premiership Rugby"));
+
+        // Empty demand set filters out everything cleanly.
+        let empty: HashSet<String> = HashSet::new();
+        assert!(filter_active_leagues(&tracked, Some(&empty)).is_empty());
+        assert_eq!(inactive_league_names(&tracked, Some(&empty)).len(), 3);
     }
 }

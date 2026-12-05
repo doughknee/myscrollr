@@ -19,3 +19,12 @@ data:
   SPORTS_DAILY_QUOTA: "7500"
   SPORTS_LIVE_POLL_MIN_SECS: "15"
   SPORTS_LIVE_POLL_MAX_SECS: "60"
+  # Demand-driven polling & Pro-safe cadences (SCROLLR-10):
+  # - SPORTS_DEMAND_DRIVEN=true skips leagues with 0 enabled user_widgets so
+  #   unused Ultra/international feeds burn 0 requests/day.
+  # - SPORTS_IDLE_POLL_SECS=120 halves idle polling when no games are live.
+  # - SPORTS_SCHEDULE_POLL_SECS=3600 polls upcoming 7-day schedules hourly
+  #   (keeps 5 active soccer leagues comfortably under Pro's 7,500/day cap).
+  SPORTS_DEMAND_DRIVEN: "true"
+  SPORTS_IDLE_POLL_SECS: "120"
+  SPORTS_SCHEDULE_POLL_SECS: "3600"
