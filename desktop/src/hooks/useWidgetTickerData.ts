@@ -80,8 +80,11 @@ const formatters = new Map<string, Intl.DateTimeFormat>();
  * more than formatting with it, and the clock rebuilds every chip each second
  * (four formatters per zone). A bad zone throws before it is stored.
  */
-export function formatterFor(locale: string, opts: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
-  const key = `${locale}|${JSON.stringify(opts)}`;
+export function formatterFor(
+  locale: string | undefined,
+  opts: Intl.DateTimeFormatOptions,
+): Intl.DateTimeFormat {
+  const key = `${locale ?? ""}|${JSON.stringify(opts)}`;
   let f = formatters.get(key);
   if (!f) {
     f = new Intl.DateTimeFormat(locale, opts);
@@ -185,10 +188,10 @@ function getTimerChipData(
 
 /** "3:10 PM" — when a running timer will finish. */
 function formatEndTime(ts: number): string {
-  return new Date(ts).toLocaleTimeString(undefined, {
+  return formatterFor(undefined, {
     hour: "numeric",
     minute: "2-digit",
-  });
+  }).format(ts);
 }
 
 /**
@@ -233,6 +236,30 @@ function utcOffsetLabel(now: Date, tz: string | undefined): string {
   }
 }
 
+function deepEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== typeof b || a === null || b === null || typeof a !== "object") {
+    return false;
+  }
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!deepEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  const ao = a as Record<string, unknown>;
+  const bo = b as Record<string, unknown>;
+  for (const k of Object.keys(ao)) {
+    if (!deepEqual(ao[k], bo[k])) return false;
+  }
+  for (const k of Object.keys(bo)) {
+    if (bo[k] !== undefined && !(k in ao)) return false;
+  }
+  return true;
+}
+
 /**
  * Merge freshly built chips into the data, keeping the same object when
  * nothing on them changed. The clock rebuilds every second, but its chips
@@ -242,7 +269,7 @@ function utcOffsetLabel(now: Date, tz: string | undefined): string {
  */
 export function mergeChips(prev: WidgetTickerData, patch: Partial<WidgetTickerData>): WidgetTickerData {
   for (const k of Object.keys(patch) as (keyof WidgetTickerData)[]) {
-    if (JSON.stringify(prev[k]) !== JSON.stringify(patch[k])) return { ...prev, ...patch };
+    if (!deepEqual(prev[k], patch[k])) return { ...prev, ...patch };
   }
   return prev;
 }
@@ -649,16 +676,30 @@ export function useWidgetTickerData(
       : null;
 
     // Sysmon: poll Tauri IPC every 2 s (same cadence as the feed tab;
-    // fixed since REL-206 dropped the inert "Every Ns" select)
+    // fixed since REL-206 dropped the inert "Every Ns" select), with an
+    // in-flight guard so slow WMI/sensor calls never stack overlapping polls.
+    let cancelled = false;
+    let sysmonInFlight = false;
+    const pollSysmon = async (isInit = false) => {
+      if (sysmonInFlight) return;
+      sysmonInFlight = true;
+      try {
+        const info = await fetchSysmonData();
+        if (cancelled) return;
+        sysInfoRef.current = info;
+        if (!isInit) patch({ sysmon: buildSysmonChips() });
+      } catch {
+        /* ignore IPC failures */
+      } finally {
+        sysmonInFlight = false;
+        if (isInit && !cancelled) refresh();
+      }
+    };
+
     const sysmonMs = 2_000;
     const sysmonInterval = hasSysmon
-      ? setInterval(async () => {
-          try {
-            sysInfoRef.current = await fetchSysmonData();
-            patch({ sysmon: buildSysmonChips() });
-          } catch {
-            /* ignore IPC failures */
-          }
+      ? setInterval(() => {
+          void pollSysmon();
         }, sysmonMs)
       : null;
 
@@ -682,17 +723,13 @@ export function useWidgetTickerData(
 
     // Initial fetch for sysmon (only widget that needs async init)
     if (hasSysmon) {
-      fetchSysmonData()
-        .then((info) => {
-          sysInfoRef.current = info;
-        })
-        .catch(() => {})
-        .finally(refresh);
+      void pollSysmon(true);
     } else {
       refresh();
     }
 
     return () => {
+      cancelled = true;
       if (clockInterval) clearInterval(clockInterval);
       if (timerInterval) clearInterval(timerInterval);
       unsubWeatherCities?.();

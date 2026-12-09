@@ -1,15 +1,18 @@
 // Package ops holds the one-button pages people outside engineering press to
 // finish something that stalled (SCROLLR-305).
 //
-// GET /ops/release?key=… serves a page with one green "I did it" button. The
-// button dispatches .github/workflows/finish-release.yml, which re-runs the
-// failed desktop build jobs, publishes the draft and fires the publish-time
-// workflows. The page then polls the run and says where it is.
+// GET /ops/release serves a page with one green "I did it" button once
+// authenticated via X-Ops-Key, Authorization: Bearer, or the HttpOnly
+// ops_release_key cookie (set by POST /ops/release/session). Query-string keys
+// (?key=…) are deliberately rejected so the credential never reaches ingress
+// access logs, proxy logs, or browser history. The button dispatches
+// .github/workflows/finish-release.yml, which re-runs the failed desktop build
+// jobs, publishes the draft and fires the publish-time workflows. The page
+// then polls the run and says where it is.
 //
-// The key in the URL is the only auth. A wrong or missing key falls through
-// to Fiber's own 404, so the routes look like they do not exist. The key and
-// GITHUB_OPS_TOKEN never reach a log line or a Sentry event (the scrubber
-// drops query strings; see platform.ScrubSentryEvent).
+// A wrong or missing key falls through to Fiber's own 404, so the routes look
+// like they do not exist. The key and GITHUB_OPS_TOKEN never reach a log line
+// or a Sentry event.
 package ops
 
 import (
@@ -37,13 +40,15 @@ import (
 var GitHubRepoAPI = "https://api.github.com/repos/doughknee/myscrollr"
 
 const (
-	workflowFile   = "finish-release.yml"
-	defaultTag     = "desktop-v1.7.0"
-	finishLockKey  = "ops:release:finish"
-	finishLockTTL  = time.Minute
-	githubTimeout  = 10 * time.Second
-	runsToSearch   = 20
-	runTitlePrefix = "Finish " // finish-release.yml's run-name is "Finish <tag>"
+	workflowFile    = "finish-release.yml"
+	defaultTag      = "desktop-v1.7.0"
+	finishLockKey   = "ops:release:finish"
+	finishLockTTL   = time.Minute
+	githubTimeout   = 10 * time.Second
+	runsToSearch    = 20
+	runTitlePrefix  = "Finish " // finish-release.yml's run-name is "Finish <tag>"
+	opsCookieName   = "ops_release_key"
+	opsCookieMaxAge = 3600
 )
 
 var githubClient = &http.Client{Timeout: githubTimeout}
@@ -55,11 +60,67 @@ func releaseTag() string {
 	return defaultTag
 }
 
-// keyOK reports whether the request carries OPS_RELEASE_KEY. An unset key
-// disables the page entirely.
-func keyOK(c *fiber.Ctx) bool {
+func matchesOpsKey(candidate string) bool {
 	want := os.Getenv("OPS_RELEASE_KEY")
-	return want != "" && subtle.ConstantTimeCompare([]byte(c.Query("key")), []byte(want)) == 1
+	return want != "" && candidate != "" && subtle.ConstantTimeCompare([]byte(candidate), []byte(want)) == 1
+}
+
+// keyOK reports whether the request carries OPS_RELEASE_KEY in a non-URL
+// transport: X-Ops-Key header, Authorization: Bearer header, or the HttpOnly
+// ops_release_key cookie. Query-string ?key= is intentionally never accepted.
+func keyOK(c *fiber.Ctx) bool {
+	if matchesOpsKey(c.Get("X-Ops-Key")) {
+		return true
+	}
+	if auth := c.Get("Authorization"); auth != "" {
+		parts := strings.SplitN(auth, " ", 2)
+		if len(parts) == 2 && strings.EqualFold(parts[0], "bearer") && matchesOpsKey(parts[1]) {
+			return true
+		}
+	}
+	return matchesOpsKey(c.Cookies(opsCookieName))
+}
+
+func setOpsSessionCookie(c *fiber.Ctx, key string) {
+	c.Cookie(&fiber.Cookie{
+		Name:     opsCookieName,
+		Value:    key,
+		Path:     "/ops/release",
+		MaxAge:   opsCookieMaxAge,
+		HTTPOnly: true,
+		Secure:   c.Protocol() == "https" || strings.EqualFold(c.Get("X-Forwarded-Proto"), "https"),
+		SameSite: fiber.CookieSameSiteStrictMode,
+	})
+}
+
+// HandleReleaseSession exchanges an OPS_RELEASE_KEY sent in a POST body (JSON
+// {"key":"..."} or form key=...) or header for an HttpOnly SameSite=Strict
+// session cookie scoped to /ops/release, keeping the key out of URLs and logs.
+func HandleReleaseSession(c *fiber.Ctx) error {
+	candidate := c.Get("X-Ops-Key")
+	if candidate == "" {
+		if auth := c.Get("Authorization"); auth != "" {
+			parts := strings.SplitN(auth, " ", 2)
+			if len(parts) == 2 && strings.EqualFold(parts[0], "bearer") {
+				candidate = parts[1]
+			}
+		}
+	}
+	if candidate == "" {
+		var body struct {
+			Key string `json:"key" form:"key"`
+		}
+		if err := c.BodyParser(&body); err == nil {
+			candidate = body.Key
+		}
+	}
+	if !matchesOpsKey(candidate) {
+		return c.Next()
+	}
+	setOpsSessionCookie(c, candidate)
+	c.Set("Cache-Control", "no-store")
+	c.Set("Referrer-Policy", "no-referrer")
+	return c.SendStatus(fiber.StatusNoContent)
 }
 
 // =============================================================================
@@ -178,13 +239,31 @@ func stepLabel(step string) string {
 // Handlers
 // =============================================================================
 
-// HandleReleasePage serves the page.
+// HandleReleaseUnlock serves the browser unlock page when OPS_RELEASE_KEY is
+// configured. Operators can open /ops/release/unlock#key=<secret> (fragments
+// never reach server/ingress logs) or enter the key manually to receive the
+// HttpOnly ops_release_key cookie and redirect to /ops/release.
+func HandleReleaseUnlock(c *fiber.Ctx) error {
+	if os.Getenv("OPS_RELEASE_KEY") == "" {
+		return c.Next()
+	}
+	c.Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'")
+	c.Set("Referrer-Policy", "no-referrer")
+	c.Set("Cache-Control", "no-store")
+	c.Type("html", "utf-8")
+	return c.SendString(unlockPage)
+}
+
+// HandleReleasePage serves the page. Unconditionally refreshes the HttpOnly
+// session cookie on successful auth so rotating OPS_RELEASE_KEY replaces any
+// stale cookie still held by the browser.
 func HandleReleasePage(c *fiber.Ctx) error {
 	if !keyOK(c) {
 		return c.Next()
 	}
-	// The page's own script and styles, nothing else; and no Referer, so the
-	// key in this URL never follows the run link to github.com.
+	setOpsSessionCookie(c, os.Getenv("OPS_RELEASE_KEY"))
+	// The page's own script and styles, nothing else; and no Referer, so
+	// nothing leaks to github.com when following the run link.
 	c.Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'")
 	c.Set("Referrer-Policy", "no-referrer")
 	c.Set("Cache-Control", "no-store")

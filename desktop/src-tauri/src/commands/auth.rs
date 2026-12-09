@@ -162,6 +162,13 @@ const AUTH_FAILURE_HTML: &str = r##"<!DOCTYPE html>
 </body>
 </html>"##;
 
+fn validate_expected_state(expected_state: &str) -> Result<(), String> {
+    if expected_state.trim().is_empty() {
+        return Err("expected_state must not be empty".into());
+    }
+    Ok(())
+}
+
 /// Start a temporary HTTP server on 127.0.0.1:19284 to receive the OAuth
 /// callback from the system browser. Returns immediately — the server runs
 /// in a background thread and emits an `auth-callback` event when the
@@ -169,9 +176,11 @@ const AUTH_FAILURE_HTML: &str = r##"<!DOCTYPE html>
 #[tauri::command]
 pub fn start_auth_server(
     app: tauri::AppHandle,
-    expected_state: Option<String>,
+    expected_state: String,
 ) -> Result<(), String> {
     use std::net::TcpListener;
+
+    validate_expected_state(&expected_state)?;
 
     // Prevent multiple concurrent auth servers
     let running = app.state::<AuthServerRunning>();
@@ -197,7 +206,7 @@ pub fn start_auth_server(
     })?;
 
     if let Ok(mut attempt) = app.state::<AuthServerAttempt>().0.lock() {
-        *attempt = expected_state.clone();
+        *attempt = Some(expected_state.clone());
     }
 
     let running_handle = app.state::<AuthServerRunning>().inner().clone();
@@ -276,7 +285,7 @@ fn run_auth_server<F>(
     listener: std::net::TcpListener,
     running_handle: AuthServerRunning,
     stop_requested: AuthServerStop,
-    expected_state: Option<String>,
+    expected_state: String,
     emit_callback: F,
 ) where
     F: Fn(serde_json::Value),
@@ -295,7 +304,7 @@ fn run_auth_server_with_conn_timeout<F>(
     listener: std::net::TcpListener,
     running_handle: AuthServerRunning,
     stop_requested: AuthServerStop,
-    expected_state: Option<String>,
+    expected_state: String,
     conn_timeout: std::time::Duration,
     emit_callback: F,
 ) where
@@ -345,7 +354,7 @@ fn run_auth_server_with_conn_timeout<F>(
                 // (D2-12), is not ours: keep waiting for the real one.
                 let state = extract_query_param(&request, "state");
                 if !is_valid_callback_request_line(first_line)
-                    || (expected_state.is_some() && state != expected_state)
+                    || state.as_deref() != Some(expected_state.as_str())
                 {
                     let _ =
                         stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
@@ -547,6 +556,13 @@ mod tests {
     }
 
     #[test]
+    fn expected_state_validation_rejects_empty_and_whitespace() {
+        assert!(validate_expected_state("").is_err());
+        assert!(validate_expected_state("   \t\n").is_err());
+        assert!(validate_expected_state("real-state").is_ok());
+    }
+
+    #[test]
     fn auth_server_stops_when_stop_is_requested() {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind test listener");
         let running_handle = AuthServerRunning(Arc::new(Mutex::new(true)));
@@ -555,7 +571,13 @@ mod tests {
         let running_for_thread = running_handle.clone();
         let stop_for_thread = stop_requested.clone();
         let thread = thread::spawn(move || {
-            run_auth_server(listener, running_for_thread, stop_for_thread, None, |_| {});
+            run_auth_server(
+                listener,
+                running_for_thread,
+                stop_for_thread,
+                "test-state".to_string(),
+                |_| {},
+            );
         });
 
         thread::sleep(Duration::from_millis(100));
@@ -583,7 +605,7 @@ mod tests {
                 listener,
                 running_for_thread,
                 stop_for_thread,
-                None,
+                "test-state".to_string(),
                 move |payload| {
                     payloads_for_thread
                         .lock()
@@ -623,7 +645,7 @@ mod tests {
                 listener,
                 running_for_thread,
                 stop_for_thread,
-                Some("real-state".to_string()),
+                "real-state".to_string(),
                 move |payload| {
                     payloads_for_thread
                         .lock()
@@ -684,7 +706,13 @@ mod tests {
         let running_for_thread = running_handle.clone();
         let stop_for_thread = stop_requested.clone();
         let thread = thread::spawn(move || {
-            run_auth_server(listener, running_for_thread, stop_for_thread, None, |_| {});
+            run_auth_server(
+                listener,
+                running_for_thread,
+                stop_for_thread,
+                "test-state".to_string(),
+                |_| {},
+            );
         });
 
         let _stream = TcpStream::connect(addr).expect("connect to auth listener");
@@ -737,7 +765,7 @@ mod tests {
                 listener,
                 running_for_thread,
                 stop_for_thread,
-                Some("good-state".to_string()),
+                "good-state".to_string(),
                 Duration::from_millis(150),
                 move |payload| {
                     payloads_for_thread

@@ -22,7 +22,7 @@ vi.mock("./useTauriListener", () => ({
 
 import { useDashboardCDC } from "./useDashboardCDC";
 import { queryKeys } from "../api/queries";
-import { SSE_REFETCH_DELAY_MS } from "../cdc";
+import { SSE_REFETCH_DELAY_MS, SSE_REFETCH_MAX_WAIT_MS } from "../cdc";
 
 const burst = {
   payload: {
@@ -69,5 +69,39 @@ describe("dashboard safety-net refetch", () => {
     expect(requests).toBe(1);
     // The ticker windows keep the locally merged value (the main window's refetch replaces its own).
     expect(merged.slice(0, 2)).toEqual([202, 202]);
+  });
+
+  it("fires the safety-net refetch at SSE_REFETCH_MAX_WAIT_MS under continuous events instead of starving", async () => {
+    h.label = "main";
+    let requests = 0;
+    const qc = new QueryClient();
+    qc.setQueryData(queryKeys.dashboard, { data: { finance: [{ symbol: "AAPL", price: 200 }] } });
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
+    renderHook(
+      () => {
+        useDashboardCDC();
+        useQuery({
+          queryKey: queryKeys.dashboard,
+          queryFn: async () => {
+            requests++;
+            return { data: { finance: [] } };
+          },
+          staleTime: Infinity,
+        });
+      },
+      { wrapper },
+    );
+
+    // Emit an event every 200 ms (< SSE_REFETCH_DELAY_MS = 500 ms) past the max-wait cap.
+    const stepMs = 200;
+    const steps = Math.ceil(SSE_REFETCH_MAX_WAIT_MS / stepMs) + 1;
+    for (let i = 0; i < steps; i++) {
+      await act(async () => {
+        h.handler!(burst);
+        await vi.advanceTimersByTimeAsync(stepMs);
+      });
+    }
+
+    expect(requests).toBeGreaterThanOrEqual(1);
   });
 });

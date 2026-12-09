@@ -2,7 +2,8 @@ package ops
 
 // releasePage is the whole page: inline CSS and script, no build step.
 // {{VERSION}} is replaced with the release version (OPS_RELEASE_TAG without
-// "desktop-v"). The script reads the key back out of the page's own URL.
+// "desktop-v"). Status and finish calls rely on the HttpOnly ops_release_key
+// cookie set by HandleReleasePage / HandleReleaseSession — never a query key.
 const releasePage = `<!doctype html>
 <html lang="en">
 <head>
@@ -40,7 +41,6 @@ const releasePage = `<!doctype html>
 </main>
 <script>
 (function () {
-  var q = "?key=" + encodeURIComponent(new URLSearchParams(location.search).get("key") || "");
   var btn = document.getElementById("go");
   var line = document.getElementById("line");
   var since = null;     // set when this page dispatched a run
@@ -61,7 +61,7 @@ const releasePage = `<!doctype html>
   function later() { clearTimeout(timer); timer = setTimeout(poll, 15000); }
 
   function poll() {
-    fetch("/ops/release/status" + q, { cache: "no-store" })
+    fetch("/ops/release/status", { cache: "no-store", credentials: "same-origin" })
       .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
       .then(function (s) {
         if (since && (s.status === "none" || new Date(s.created_at) < since)) {
@@ -92,7 +92,7 @@ const releasePage = `<!doctype html>
   btn.addEventListener("click", function () {
     btn.disabled = true;
     show("Starting…");
-    fetch("/ops/release/finish" + q, { method: "POST" })
+    fetch("/ops/release/finish", { method: "POST", credentials: "same-origin" })
       .then(function (r) {
         if (r.status === 202) {
           return r.json().then(function (d) { since = new Date(d.since); later(); });
@@ -108,6 +108,76 @@ const releasePage = `<!doctype html>
   });
 
   poll();
+})();
+</script>
+</body>
+</html>
+`
+
+// unlockPage is served at GET /ops/release/unlock when OPS_RELEASE_KEY is set.
+// Operators can open /ops/release/unlock#key=<secret> (fragments never leave
+// the browser or enter ingress logs) or enter the key manually; the script
+// exchanges it via POST /ops/release/session for an HttpOnly cookie, clears
+// the fragment, and navigates to /ops/release.
+const unlockPage = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Scrollr Release Unlock</title>
+<style>
+  body { margin: 0; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background: #f6f7f8; color: #16181b; }
+  main { max-width: 420px; margin: 0 auto; padding: 48px 16px; }
+  h1 { font-size: 24px; margin: 0 0 12px; }
+  input { display: block; width: 100%; box-sizing: border-box; padding: 12px; margin: 12px 0; border: 1px solid #d1d5db; border-radius: 6px; font: inherit; }
+  button { display: block; width: 100%; height: 48px; border: 0; border-radius: 6px; background: #16a34a; color: #fff; font: inherit; font-weight: 700; cursor: pointer; }
+  #msg { margin-top: 12px; min-height: 1.5em; color: #b91c1c; font-weight: 600; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Release Page Unlock</h1>
+  <form id="f">
+    <label for="k">Release key</label>
+    <input id="k" type="password" autocomplete="off" required>
+    <button type="submit">Continue</button>
+  </form>
+  <div id="msg" role="status" aria-live="polite"></div>
+</main>
+<script>
+(function () {
+  var form = document.getElementById("f");
+  var input = document.getElementById("k");
+  var msg = document.getElementById("msg");
+  function exchange(key) {
+    if (!key) return;
+    msg.textContent = "Checking…";
+    fetch("/ops/release/session", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({ key: key })
+    }).then(function (r) {
+      if (r.status === 204) {
+        location.replace("/ops/release");
+      } else {
+        msg.textContent = "Invalid key.";
+      }
+    }).catch(function () {
+      msg.textContent = "Could not reach server.";
+    });
+  }
+  var hashParams = new URLSearchParams(location.hash.replace(/^#/, ""));
+  var fragKey = hashParams.get("key");
+  if (fragKey) {
+    history.replaceState(null, "", location.pathname);
+    exchange(fragKey);
+  }
+  form.addEventListener("submit", function (e) {
+    e.preventDefault();
+    exchange(input.value);
+  });
 })();
 </script>
 </body>

@@ -157,3 +157,28 @@ export function rebase<T>(node: T, delta: number): T {
   }
   return node;
 }
+
+export type EmbedRoute = "dashboard" | "finance_public" | "catalog" | "health";
+
+const EMBED_ROUTE_PATHS: Record<string, EmbedRoute> = {
+  "/dashboard": "dashboard",
+  "/public/feed": "dashboard",
+  "/finance/public": "finance_public",
+  "/catalog": "catalog",
+  "/health": "health",
+};
+
+/**
+ * Exact pathname matcher for the embed HTTP stand-in (`boot.ts`).
+ * Parses `url` so query params, foreign paths, or nested subpaths
+ * (like `/catalog/requests` or `/?next=/dashboard`) never match loosely.
+ */
+export function matchEmbedRoute(url: string, base = "https://embed.invalid"): EmbedRoute | null {
+  try {
+    let { pathname } = new URL(url, base);
+    if (pathname.length > 1 && pathname.endsWith("/")) pathname = pathname.slice(0, -1);
+    return EMBED_ROUTE_PATHS[pathname] ?? null;
+  } catch {
+    return null;
+  }
+}

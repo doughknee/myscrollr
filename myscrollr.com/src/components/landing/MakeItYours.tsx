@@ -24,7 +24,7 @@ function ControlRow<T extends string>({
 }) {
   return (
     <div className="flex items-center gap-2.5">
-      <span className="w-[76px] font-mono text-[11px] tracking-[0.14em] text-base-content/45">
+      <span className="w-[76px] font-mono text-xs tracking-[0.12em] text-base-content/70">
         {label}
       </span>
       {options.map((o) => {
@@ -35,10 +35,10 @@ function ControlRow<T extends string>({
             type="button"
             aria-pressed={active}
             onClick={() => onChange(o.id)}
-            className={`relative cursor-pointer rounded-[4px] border px-[18px] py-[9px] font-mono text-[11px] tracking-[0.1em] transition-colors duration-150 hover:border-primary ${
+            className={`relative inline-flex min-h-[36px] cursor-pointer items-center rounded-[4px] border px-4 py-2 font-mono text-xs tracking-[0.08em] transition-colors duration-150 hover:border-primary-ink ${
               active
-                ? 'border-transparent text-primary'
-                : 'border-hairline bg-transparent text-base-content/55'
+                ? 'border-transparent font-semibold text-primary-ink'
+                : 'border-hairline bg-transparent text-base-content/75'
             }`}
           >
             {/* Active chip slides between options — same segmented-
@@ -47,7 +47,7 @@ function ControlRow<T extends string>({
               <motion.span
                 aria-hidden="true"
                 layoutId={`control-${label}`}
-                className="absolute inset-0 rounded-[4px] border border-primary/45 bg-primary/10"
+                className="absolute inset-0 rounded-[4px] border border-primary-ink/50 bg-primary/10"
                 transition={{ type: 'spring', stiffness: 500, damping: 35 }}
               />
             )}
@@ -69,12 +69,12 @@ export function MakeItYours() {
         <SectionRow tag="SEC 04 ／ MAKE IT YOURS" />
         <div className="grid items-start gap-10 pb-16 pt-[52px] lg:grid-cols-2 lg:gap-16">
           <div>
-            <h2 className="type-display m-0 mb-[18px] text-[clamp(30px,3.6vw,46px)]">
+            <h2 className="type-display m-0 mb-4 text-[32px] sm:text-[48px]">
               {"It's your bar."}
               <br />
-              <span className="text-primary">Dress it, park it.</span>
+              <span className="text-primary-ink">Dress it, park it.</span>
             </h2>
-            <p className="m-0 mb-7 max-w-[440px] leading-relaxed text-base-content/60 [text-wrap:pretty]">
+            <p className="m-0 mb-7 max-w-[440px] text-base leading-relaxed text-base-content/75 [text-wrap:pretty]">
               Twenty palettes. Top or bottom of any monitor. Pages or a
               continuous scroll. Try it right here: this is the real bar,
               running live.
@@ -110,7 +110,7 @@ export function MakeItYours() {
             </div>
           </div>
           <div>
-            <div className="pb-3.5 font-mono text-[11px] tracking-[0.14em] text-base-content/45">
+            <div className="pb-3.5 font-mono text-xs tracking-[0.12em] text-base-content/70">
               THEMES — {BAR_THEMES.length} OF {APP_FAMILY_COUNT} FAMILIES
             </div>
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -125,8 +125,10 @@ export function MakeItYours() {
                     whileHover={{ y: -2 }}
                     whileTap={{ scale: 0.98 }}
                     transition={{ type: 'spring', stiffness: 400, damping: 28 }}
-                    className={`cursor-pointer rounded-[4px] border bg-transparent p-2 text-left transition-colors duration-150 hover:border-primary ${
-                      theme === fam.id ? 'border-primary/45' : 'border-hairline'
+                    className={`cursor-pointer rounded-[4px] border bg-transparent p-2 text-left transition-colors duration-150 hover:border-primary-ink ${
+                      theme === fam.id
+                        ? 'border-primary-ink/60'
+                        : 'border-hairline'
                     }`}
                   >
                     <span
@@ -142,7 +144,7 @@ export function MakeItYours() {
                         style={{ background: pal.accent }}
                       />
                       <span
-                        className="min-w-0 truncate font-mono text-[11px]"
+                        className="min-w-0 truncate font-mono text-xs"
                         style={{ color: pal.text }}
                       >
                         AAPL 253.69
@@ -150,7 +152,7 @@ export function MakeItYours() {
                         {' · NYJ 24—CHI 20'}
                       </span>
                     </span>
-                    <span className="flex justify-between px-0.5 font-mono text-[10px] tracking-[0.1em] text-base-content/45">
+                    <span className="flex justify-between px-0.5 font-mono text-xs tracking-[0.08em] text-base-content/75">
                       <span>{fam.name}</span>
                       <AnimatePresence initial={false}>
                         {theme === fam.id && (
@@ -159,7 +161,7 @@ export function MakeItYours() {
                             animate={{ opacity: 1, x: 0 }}
                             exit={{ opacity: 0, x: 6 }}
                             transition={{ duration: 0.15 }}
-                            className="text-primary"
+                            className="font-semibold text-primary-ink"
                           >
                             ● ACTIVE
                           </motion.span>
@@ -170,7 +172,7 @@ export function MakeItYours() {
                 )
               })}
             </div>
-            <div className="pt-3 font-mono text-[11px] text-base-content/30">
+            <div className="pt-3 font-mono text-xs text-base-content/70">
               + {APP_FAMILY_COUNT - BAR_THEMES.length} MORE IN THE APP · EVERY
               THEME IN LIGHT & DARK
             </div>

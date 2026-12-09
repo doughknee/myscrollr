@@ -2,7 +2,7 @@ use std::{collections::HashMap, sync::Arc, time::{Duration, Instant}, pin::Pin};
 
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use tokio::time::Sleep;
+use tokio::time::{Instant as TokioInstant, Sleep};
 use crate::database::PgPool;
 use crate::init::fatal_env;
 
@@ -57,6 +57,7 @@ pub(crate) struct TradeData {
     pub price: f64,
     pub timestamp: u64,
     pub day_volume: Option<u64>,
+    pub retries: u32,
 }
 
 #[derive(Debug, Default)]
@@ -175,6 +176,8 @@ pub(crate) struct WebSocketState {
     pub update_queue: HashMap<String, TradeData>,
     pub batch_timer: Option<Pin<Box<Sleep>>>,
     pub is_processing_batch: bool,
+    pub consecutive_batch_failures: u32,
+    pub retry_backoff_until: Option<TokioInstant>,
     pub stats: BatchStats,
     pub last_log_time: Option<Instant>,
     pub last_error_message: Option<String>,
@@ -186,6 +189,8 @@ impl WebSocketState {
             update_queue: HashMap::new(),
             batch_timer: None,
             is_processing_batch: false,
+            consecutive_batch_failures: 0,
+            retry_backoff_until: None,
             stats: BatchStats::default(),
             last_log_time: None,
             last_error_message: None,

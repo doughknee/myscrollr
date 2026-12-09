@@ -12,19 +12,37 @@
  * pay nothing.
  */
 import { useSyncExternalStore } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 
 const subscribers = new Set<() => void>();
 let interval: ReturnType<typeof setInterval> | null = null;
-let visBound = false;
+let listenersBound = false;
+let nativeVisible = true;
+let ticksSinceVisCheck = 0;
+let visGen = 0;
 let now = Date.now();
+
+/** Check native Tauri window visibility periodically while ticking so a window
+ *  hidden without a `blur` event (e.g. closing an unfocused window to tray)
+ *  still pauses within a few seconds without adding a second timer. */
+const NATIVE_VIS_CHECK_EVERY_TICKS = 5;
+
+function isHidden(): boolean {
+  return !nativeVisible || (typeof document !== "undefined" && document.hidden);
+}
 
 function notify() {
   now = Date.now();
   for (const fn of subscribers) fn();
+  ticksSinceVisCheck += 1;
+  if (ticksSinceVisCheck >= NATIVE_VIS_CHECK_EVERY_TICKS) {
+    ticksSinceVisCheck = 0;
+    checkNativeVisibility();
+  }
 }
 
 function startInterval() {
-  if (interval || typeof document !== "undefined" && document.hidden) return;
+  if (interval || isHidden()) return;
   interval = setInterval(notify, 1000);
 }
 
@@ -34,14 +52,42 @@ function stopInterval() {
   interval = null;
 }
 
-function onVisibilityChange() {
+function syncVisibility() {
   if (subscribers.size === 0) return;
-  if (document.hidden) {
+  if (isHidden()) {
     stopInterval();
   } else {
-    notify();
+    if (!interval) notify();
     startInterval();
   }
+}
+
+function checkNativeVisibility() {
+  if (subscribers.size === 0) return;
+  const gen = ++visGen;
+  try {
+    void getCurrentWindow()
+      .isVisible()
+      .then((visible) => {
+        if (gen !== visGen || subscribers.size === 0) return;
+        const next = visible !== false;
+        if (next === nativeVisible) return;
+        nativeVisible = next;
+        syncVisibility();
+      })
+      .catch(() => {});
+  } catch {
+    /* no native window (tests, plain browser) */
+  }
+}
+
+function onVisibilityChange() {
+  checkNativeVisibility();
+  syncVisibility();
+}
+
+function onWindowFocusOrBlur() {
+  checkNativeVisibility();
 }
 
 function subscribe(onChange: () => void): () => void {
@@ -51,19 +97,33 @@ function subscribe(onChange: () => void): () => void {
     // Resync on the 0→1 transition: `now` has been frozen since the last
     // unsubscribe, which may have been minutes ago on another route.
     now = Date.now();
+    nativeVisible = true;
+    ticksSinceVisCheck = 0;
     startInterval();
-    if (!visBound && typeof document !== "undefined") {
+    checkNativeVisibility();
+    if (!listenersBound && typeof document !== "undefined") {
       document.addEventListener("visibilitychange", onVisibilityChange);
-      visBound = true;
+      if (typeof window !== "undefined") {
+        window.addEventListener("focus", onWindowFocusOrBlur);
+        window.addEventListener("blur", onWindowFocusOrBlur);
+      }
+      listenersBound = true;
     }
   }
   return () => {
     subscribers.delete(onChange);
     if (subscribers.size === 0) {
+      visGen += 1;
+      nativeVisible = true;
+      ticksSinceVisCheck = 0;
       stopInterval();
-      if (visBound && typeof document !== "undefined") {
+      if (listenersBound && typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", onVisibilityChange);
-        visBound = false;
+        if (typeof window !== "undefined") {
+          window.removeEventListener("focus", onWindowFocusOrBlur);
+          window.removeEventListener("blur", onWindowFocusOrBlur);
+        }
+        listenersBound = false;
       }
     }
   };

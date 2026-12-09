@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { feedUrl, fromPublicFeed, isUtility, readFeed, rebase, resolveWidget, sportsTonight, widgetRows } from "./feed";
+import { feedUrl, fromPublicFeed, isUtility, matchEmbedRoute, readFeed, rebase, resolveWidget, sportsTonight, widgetRows } from "./feed";
 
 const NOW = Date.parse("2026-10-02T17:00:00Z");
 
@@ -78,5 +78,21 @@ describe("embed feed", () => {
     vi.useRealTimers();
     const ok = async () => new Response('{"data":{}}', { status: 200 });
     expect(await readFeed(ok as typeof fetch, "https://x")).toEqual({ data: {} });
+  });
+
+  it("matches only exact embed API pathnames, ignoring query params and rejecting loose subpaths", () => {
+    expect(matchEmbedRoute("https://api.myscrollr.com/dashboard")).toBe("dashboard");
+    expect(matchEmbedRoute("https://api.myscrollr.com/dashboard?pins=AAPL")).toBe("dashboard");
+    expect(matchEmbedRoute("https://api.myscrollr.com/dashboard/")).toBe("dashboard");
+    expect(matchEmbedRoute("https://api.myscrollr.com/public/feed?widgets=nfl")).toBe("dashboard");
+    expect(matchEmbedRoute("https://api.myscrollr.com/finance/public")).toBe("finance_public");
+    expect(matchEmbedRoute("https://api.myscrollr.com/catalog")).toBe("catalog");
+    expect(matchEmbedRoute("https://api.myscrollr.com/health")).toBe("health");
+
+    expect(matchEmbedRoute("https://api.myscrollr.com/catalog/requests")).toBeNull();
+    expect(matchEmbedRoute("https://api.myscrollr.com/healthz")).toBeNull();
+    expect(matchEmbedRoute("https://evil.example/?next=/dashboard")).toBeNull();
+    expect(matchEmbedRoute("https://api.myscrollr.com/v1/dashboard")).toBeNull();
+    expect(matchEmbedRoute("http://[::1")).toBeNull();
   });
 });

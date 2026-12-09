@@ -85,7 +85,7 @@ export function CatalogPicker() {
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -6 }}
                   transition={{ duration: 0.18, ease: EASE }}
-                  className="inline-block text-primary"
+                  className="inline-block font-semibold text-primary-ink"
                 >
                   {`PAGES ${'▓'.repeat(used)}${'░'.repeat(3 - used)} `}
                   <CountUp value={used} />
@@ -98,7 +98,7 @@ export function CatalogPicker() {
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -6 }}
                   transition={{ duration: 0.18, ease: EASE }}
-                  className="inline-block text-warning"
+                  className="inline-block font-semibold text-amber-800 dark:text-warning"
                 >
                   <CountUp value={used} />
                   {' PAGES · UPLINK TERRITORY'}
@@ -114,30 +114,39 @@ export function CatalogPicker() {
           transition={{ duration: 0.6, ease: EASE }}
           className="flex flex-wrap items-end justify-between gap-8 pb-2 pt-12"
         >
-          <h2 className="type-display m-0 text-[clamp(34px,4vw,52px)]">
+          <h2 className="type-display m-0 text-[32px] sm:text-[48px]">
             Pick widgets.
             <br />
-            <span className="text-primary">Watch the bar change.</span>
+            <span className="text-primary-ink">Watch the bar change.</span>
           </h2>
-          <p className="m-0 mb-1.5 max-w-[400px] text-[15px] text-base-content/60 [text-wrap:pretty]">
+          <p className="m-0 mb-1.5 max-w-[400px] text-base text-base-content/75 [text-wrap:pretty]">
             Start with the hits. The full catalog is one click away. Everything
             you add shows up in the bar below, immediately.
           </p>
         </motion.div>
-        <div className="pb-[18px] pt-6 font-mono text-[11px] uppercase tracking-[0.12em] text-base-content/45">
+        <div className="pb-3 pt-6 font-mono text-xs uppercase tracking-[0.1em] text-base-content/70">
           {countLine}
         </div>
         <nav
           aria-label="Explore ticker use cases"
-          className="mb-6 flex flex-wrap gap-x-5 gap-y-2 font-mono text-[11px] tracking-[0.08em]"
+          className="mb-5 flex flex-wrap gap-x-5 gap-y-0 font-mono text-xs tracking-[0.08em]"
         >
-          <Link to="/sports" className="text-primary">
+          <Link
+            to="/sports"
+            className="inline-flex min-h-[36px] items-center py-1.5 font-semibold text-primary-ink hover:underline"
+          >
             LIVE SPORTS TICKER →
           </Link>
-          <Link to="/markets" className="text-primary">
+          <Link
+            to="/markets"
+            className="inline-flex min-h-[36px] items-center py-1.5 font-semibold text-primary-ink hover:underline"
+          >
             STOCK & CRYPTO TICKER →
           </Link>
-          <Link to="/news" className="text-primary">
+          <Link
+            to="/news"
+            className="inline-flex min-h-[36px] items-center py-1.5 font-semibold text-primary-ink hover:underline"
+          >
             NEWS & RSS TICKER →
           </Link>
         </nav>
@@ -171,7 +180,7 @@ export function CatalogPicker() {
                   type="button"
                   aria-expanded={false}
                   onClick={() => setExpanded(true)}
-                  className="inline-flex cursor-pointer items-center gap-[9px] whitespace-nowrap rounded-[4px] border border-dashed border-base-content/25 bg-transparent px-[15px] py-2.5 font-mono text-xs tracking-[0.08em] text-base-content/55 transition-colors duration-150 hover:border-primary hover:text-primary"
+                  className="inline-flex min-h-[40px] cursor-pointer items-center gap-2 whitespace-nowrap rounded-[4px] border border-dashed border-base-content/30 bg-transparent px-4 py-2 font-mono text-xs tracking-[0.08em] text-base-content/75 transition-colors duration-150 hover:border-primary-ink hover:text-primary-ink"
                 >
                   ＋ {moreCount} MORE ▾
                 </button>
@@ -218,7 +227,7 @@ export function CatalogPicker() {
                       }}
                       className="pb-[22px]"
                     >
-                      <div className="pb-2.5 font-mono text-[10px] tracking-[0.14em] text-base-content/45">
+                      <div className="pb-2.5 font-mono text-xs tracking-[0.12em] text-base-content/70">
                         {`${c.label} — ${counts[c.id]}`}
                       </div>
                       <div className="flex flex-wrap gap-2">
@@ -248,7 +257,7 @@ export function CatalogPicker() {
                       transition: { duration: 0.35, ease: EASE },
                     },
                   }}
-                  className="mb-5 cursor-pointer rounded-[4px] border border-dashed border-base-content/25 bg-transparent px-[18px] py-2.5 font-mono text-xs tracking-[0.08em] text-base-content/55 transition-colors duration-150 hover:border-primary hover:text-primary"
+                  className="mb-5 inline-flex min-h-[40px] cursor-pointer items-center rounded-[4px] border border-dashed border-base-content/30 bg-transparent px-4 py-2 font-mono text-xs tracking-[0.08em] text-base-content/75 transition-colors duration-150 hover:border-primary-ink hover:text-primary-ink"
                 >
                   SHOW LESS ▴
                 </motion.button>
@@ -267,8 +276,8 @@ export function CatalogPicker() {
               transition={{ duration: 0.35, ease: EASE }}
               className="overflow-hidden"
             >
-              <div className="mb-7 flex flex-wrap items-center gap-3.5 rounded-[4px] border border-dashed border-warning/40 px-[18px] py-3.5">
-                <span className="font-mono text-xs tracking-[0.1em] text-warning">
+              <div className="mb-7 flex flex-wrap items-center gap-3.5 rounded-[4px] border border-dashed border-amber-700/40 px-4 py-3.5 dark:border-warning/40">
+                <span className="font-mono text-xs font-semibold tracking-[0.1em] text-amber-800 dark:text-warning">
                   {used} PAGES ▓ UPLINK TERRITORY
                 </span>
                 <span className="min-w-0 flex-[1_1_260px] text-sm text-base-content/75">
@@ -277,7 +286,7 @@ export function CatalogPicker() {
                 </span>
                 <Link
                   to="/uplink"
-                  className="ml-auto font-mono text-xs font-semibold tracking-[0.1em] text-warning hover:text-warning/80"
+                  className="ml-auto inline-flex min-h-[36px] items-center py-1.5 font-mono text-xs font-semibold tracking-[0.1em] text-amber-800 hover:underline dark:text-warning"
                 >
                   SEE UPLINK →
                 </Link>
@@ -307,8 +316,8 @@ function WidgetPill({
       onClick={() => onToggle(widget.id)}
       whileTap={{ scale: 0.96 }}
       transition={{ type: 'spring', stiffness: 500, damping: 30 }}
-      className={`inline-flex cursor-pointer items-center gap-[9px] rounded-[4px] border px-[15px] py-2.5 transition-colors duration-150 hover:border-primary ${
-        on ? 'border-primary/45 bg-primary/10' : 'border-hairline bg-panel'
+      className={`inline-flex min-h-[40px] cursor-pointer items-center gap-2 rounded-[4px] border px-4 py-2 transition-colors duration-150 hover:border-primary-ink ${
+        on ? 'border-primary-ink/50 bg-primary/10' : 'border-hairline bg-panel'
       }`}
     >
       <span
@@ -330,7 +339,7 @@ function WidgetPill({
           animate={{ scale: 1, opacity: 1 }}
           exit={{ scale: 0.4, opacity: 0 }}
           transition={{ duration: 0.12 }}
-          className={`inline-block w-3.5 text-center font-mono text-[11px] ${on ? 'text-primary' : 'text-base-content/45'}`}
+          className={`inline-block w-3.5 text-center font-mono text-xs ${on ? 'text-primary-ink' : 'text-base-content/70'}`}
         >
           {on ? '●' : '＋'}
         </motion.span>

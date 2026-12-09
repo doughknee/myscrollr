@@ -42,12 +42,12 @@ export function PromiseSection({
         <SectionRow tag={tag} />
         <div className="grid items-start gap-10 pb-10 pt-[52px] lg:grid-cols-[1.1fr_1fr] lg:gap-16">
           <div>
-            <h2 className="type-display m-0 mb-[18px] text-[clamp(30px,3.6vw,46px)] [text-wrap:balance]">
+            <h2 className="type-display m-0 mb-4 text-[32px] sm:text-[48px] [text-wrap:balance]">
               Every line of code is public.
               <br />
-              <span className="text-primary">So is the promise.</span>
+              <span className="text-primary-ink">So is the promise.</span>
             </h2>
-            <p className="m-0 mb-7 max-w-[460px] leading-relaxed text-base-content/60 [text-wrap:pretty]">
+            <p className="m-0 mb-7 max-w-[460px] text-base leading-relaxed text-base-content/75 [text-wrap:pretty]">
               {
                 'No advertising trackers. Operational diagnostics and authentication logs are used to run and secure the service. Website analytics default on only in the US after a local country check; elsewhere the site asks first. They are easy to turn off in the footer. Signed-in desktop analytics are on by default with an opt-out. All analytics are coarse and described in the Privacy Policy.'
               }
@@ -55,18 +55,18 @@ export function PromiseSection({
             <a
               href={GITHUB_URL}
               rel="noopener noreferrer"
-              className="inline-block rounded-[4px] border border-base-content/25 px-6 py-[13px] text-[15px] font-semibold text-base-content transition-colors duration-150 hover:border-primary hover:text-base-content"
+              className="inline-flex min-h-[44px] items-center rounded-[4px] border border-base-content/30 px-6 py-3 text-base font-semibold text-base-content transition-colors duration-150 hover:border-primary-ink hover:text-base-content"
             >
               Read the source on GitHub ↗
             </a>
             {showStats && stats != null && (
-              <div className="pt-4 font-mono text-xs tracking-[0.08em] text-base-content/45">
+              <div className="pt-4 font-mono text-xs tracking-[0.08em] text-base-content/70">
                 {ghLine(stats)}
               </div>
             )}
           </div>
           <div>
-            <div className="border-b border-hairline pb-3 font-mono text-[11px] tracking-[0.14em] text-base-content/45">
+            <div className="border-b border-hairline pb-3 font-mono text-xs tracking-[0.12em] text-base-content/70">
               WHAT SCROLLR WILL NEVER DO
             </div>
             {REFUSALS.map((r, i) => (
@@ -80,13 +80,13 @@ export function PromiseSection({
               >
                 <span
                   aria-hidden="true"
-                  className="font-mono text-[13px] font-semibold text-[#ff4757]"
+                  className="font-mono text-sm font-semibold text-[#c81e30] dark:text-[#ff4757]"
                 >
                   ✕
                 </span>
                 {/* The strike draws itself across each refusal once the
                     row lands — replaces the static line-through. */}
-                <span className="relative font-semibold text-base-content/75">
+                <span className="relative text-base font-semibold text-base-content/85">
                   {r}
                   <motion.span
                     aria-hidden="true"

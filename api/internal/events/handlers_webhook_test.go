@@ -113,3 +113,18 @@ func TestSequinWebhook_RejectsWrongSecret(t *testing.T) {
 		}
 	}
 }
+
+func TestSequinWebhook_SingleRecordAndBatchParse(t *testing.T) {
+	mr, cleanup := testsupport.MiniRedis(t)
+	defer cleanup()
+	_ = mr
+
+	single := `{"action":"update","record":{"symbol":"MSFT","price":420},"metadata":{"table_name":"trades"}}`
+	if got := postSequin(t, single); got != http.StatusOK {
+		t.Fatalf("single record payload: want 200, got %d", got)
+	}
+	multi := `{"data":[{"action":"update","record":{"symbol":"AAPL","price":1},"metadata":{"table_name":"trades"}},{"action":"update","record":{"symbol":"NVDA","price":2},"metadata":{"table_name":"trades"}}]}`
+	if got := postSequin(t, multi); got != http.StatusOK {
+		t.Fatalf("multi-record batch payload: want 200, got %d", got)
+	}
+}

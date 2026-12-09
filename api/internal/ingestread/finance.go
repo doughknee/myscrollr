@@ -18,6 +18,12 @@ import (
 
 	"github.com/brandon-relentnet/myscrollr/api/internal/platform"
 	"github.com/gofiber/fiber/v2"
+	"golang.org/x/sync/singleflight"
+)
+
+var (
+	financePublicGroup  singleflight.Group
+	financeCatalogGroup singleflight.Group
 )
 
 const (
@@ -117,8 +123,14 @@ func RegisterFinanceRoutes(app *fiber.App) {
 }
 
 // handleGetFinance returns the latest trades for every tracked symbol.
+// Serves cached JSON bytes directly on a Redis hit to avoid decode+re-encode.
 func handleGetFinance(c *fiber.Ctx) error {
-	trades, hit, err := PublicFinance(context.Background())
+	ctx := context.Background()
+	if raw, ok := cacheGetRaw(ctx, CacheKeyFinance); ok {
+		c.Set("X-Cache", "HIT")
+		return c.Type("json").Send(raw)
+	}
+	trades, hit, err := PublicFinance(ctx)
 	if err != nil {
 		log.Printf("[Finance] getFinance query failed: %v", err)
 		return c.Status(fiber.StatusInternalServerError).JSON(platform.ErrorResponse{
@@ -142,26 +154,61 @@ func PublicFinance(ctx context.Context) (trades []Trade, cacheHit bool, err erro
 	if cacheGetJSON(ctx, CacheKeyFinance, &trades) {
 		return trades, true, nil
 	}
-	trades, err = queryTrades(ctx)
+	val, err, _ := financePublicGroup.Do(CacheKeyFinance, func() (interface{}, error) {
+		var cached []Trade
+		if cacheGetJSON(ctx, CacheKeyFinance, &cached) {
+			return cached, nil
+		}
+		loaded, qErr := queryTrades(ctx)
+		if qErr != nil {
+			return nil, qErr
+		}
+		cacheSetJSON(ctx, CacheKeyFinance, loaded, FinanceCacheTTL)
+		return loaded, nil
+	})
 	if err != nil {
 		return nil, false, err
 	}
-	cacheSetJSON(ctx, CacheKeyFinance, trades, FinanceCacheTTL)
-	return trades, false, nil
+	return val.([]Trade), false, nil
 }
 
 // handleGetSymbolCatalog returns all enabled tracked symbols for the
 // dashboard symbol browser.
 func handleGetSymbolCatalog(c *fiber.Ctx) error {
 	ctx := context.Background()
-	var catalog []TrackedSymbol
-	if cacheGetJSON(ctx, CacheKeyFinanceCatalog, &catalog) {
+	if raw, ok := cacheGetRaw(ctx, CacheKeyFinanceCatalog); ok {
 		c.Set("X-Cache", "HIT")
-		return c.JSON(catalog)
+		return c.Type("json").Send(raw)
 	}
 
-	rows, err := platform.DBPool.Query(ctx,
-		"SELECT symbol, COALESCE(name, symbol), COALESCE(category, 'Other') FROM tracked_symbols WHERE is_enabled = true ORDER BY category, symbol")
+	val, err, _ := financeCatalogGroup.Do(CacheKeyFinanceCatalog, func() (interface{}, error) {
+		if raw, ok := cacheGetRaw(ctx, CacheKeyFinanceCatalog); ok {
+			return raw, nil
+		}
+		rows, err := platform.DBPool.Query(ctx,
+			"SELECT symbol, COALESCE(name, symbol), COALESCE(category, 'Other') FROM tracked_symbols WHERE is_enabled = true ORDER BY category, symbol")
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+
+		catalog := make([]TrackedSymbol, 0)
+		for rows.Next() {
+			var s TrackedSymbol
+			if err := rows.Scan(&s.Symbol, &s.Name, &s.Category); err != nil {
+				log.Printf("[Finance] Catalog scan error: %v", err)
+				continue
+			}
+			catalog = append(catalog, s)
+		}
+
+		data, err := json.Marshal(catalog)
+		if err != nil {
+			return nil, err
+		}
+		cacheSetRaw(ctx, CacheKeyFinanceCatalog, data, FinanceCatalogCacheTTL)
+		return data, nil
+	})
 	if err != nil {
 		log.Printf("[Finance] Catalog query failed: %v", err)
 		return c.Status(fiber.StatusInternalServerError).JSON(platform.ErrorResponse{
@@ -169,21 +216,8 @@ func handleGetSymbolCatalog(c *fiber.Ctx) error {
 			Error:  "Failed to fetch symbol catalog",
 		})
 	}
-	defer rows.Close()
-
-	catalog = make([]TrackedSymbol, 0)
-	for rows.Next() {
-		var s TrackedSymbol
-		if err := rows.Scan(&s.Symbol, &s.Name, &s.Category); err != nil {
-			log.Printf("[Finance] Catalog scan error: %v", err)
-			continue
-		}
-		catalog = append(catalog, s)
-	}
-
-	cacheSetJSON(ctx, CacheKeyFinanceCatalog, catalog, FinanceCatalogCacheTTL)
 	c.Set("X-Cache", "MISS")
-	return c.JSON(catalog)
+	return c.Type("json").Send(val.([]byte))
 }
 
 // handleFinanceHealth proxies the Rust finance service's full health

@@ -12,6 +12,8 @@ func TestRSSFeedURLSafety(t *testing.T) {
 		"http://metadata.google.internal/", "http://kubernetes.default.svc/", "http://user:pass@example.com/",
 		"http://[2001:db8::1]/", "http://[2002:7f00:1::]/", "http://[3fff::1]/", "http://224.0.0.1/",
 		"http://example.com:25/feed", "https://example.com:8443/rss", "http://8.8.8.8:6379/feed",
+		"http://0x7f.0.0.1/", "http://0x7f.1/", "http://0177.0x0.0.1/", "http://0xa9.0xfe.0xa9.0xfe/",
+		"http://router.lan/rss", "http://nas.home.arpa/rss", "http://host.localdomain/rss",
 	} {
 		if validateFeedURL(raw) == nil {
 			t.Errorf("accepted %q", raw)

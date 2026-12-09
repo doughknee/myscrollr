@@ -20,10 +20,9 @@ func GetActiveViewers(c *fiber.Ctx) error {
 }
 
 // StreamEvents handles authenticated Server-Sent Events (SSE).
-// Accepts token via Authorization: Bearer header (preferred) or
-// ?token= query parameter (fallback for browser EventSource).
+// Requires an Authorization: Bearer header (query-string tokens are rejected
+// so credentials never enter ingress/proxy access logs).
 func StreamEvents(c *fiber.Ctx) error {
-	// 1. Extract token — prefer Authorization header, fall back to query param
 	tokenString := ""
 	if authHeader := c.Get("Authorization"); authHeader != "" {
 		parts := strings.Split(authHeader, " ")
@@ -32,12 +31,9 @@ func StreamEvents(c *fiber.Ctx) error {
 		}
 	}
 	if tokenString == "" {
-		tokenString = c.Query("token")
-	}
-	if tokenString == "" {
 		return c.Status(fiber.StatusUnauthorized).JSON(platform.ErrorResponse{
 			Status: "unauthorized",
-			Error:  "Missing token parameter",
+			Error:  "Missing authorization header",
 		})
 	}
 
@@ -64,7 +60,7 @@ func StreamEvents(c *fiber.Ctx) error {
 		})
 	}
 
-	log.Printf("[SSE] Client connected: user=%s ip=%s", userID, c.IP())
+	log.Printf("[SSE] Client connected: user=%s ip=%s", platform.HashUserSub(userID), c.IP())
 	expires, _ := claims.GetExpirationTime()
 	return streamToClient(c, RegisterClient(userID), userID, userID, expires.Time)
 }

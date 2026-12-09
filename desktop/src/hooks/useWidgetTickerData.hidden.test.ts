@@ -25,6 +25,7 @@ vi.mock("../lib/store", () => ({
 }));
 
 import { useWidgetTickerData } from "./useWidgetTickerData";
+import { fetchSysmonData } from "./useSysmonData";
 
 const UNITS: UnitsPrefs = { temperature: "fahrenheit", timeFormat: "12h" };
 const prefs = {
@@ -72,5 +73,38 @@ describe("utilities on a hidden bar", () => {
       await vi.advanceTimersByTimeAsync(2_100);
     });
     expect(h.probes - atHide, "one immediate refresh on return, then the poll resumes").toBeGreaterThanOrEqual(1);
+  });
+
+  it("skips overlapping 2s sysmon polls while a previous fetch is still in flight", async () => {
+    let release!: () => void;
+    vi.mocked(fetchSysmonData).mockImplementation(() => {
+      h.probes++;
+      return new Promise((resolve) => {
+        release = () => resolve({} as never);
+      });
+    });
+
+    try {
+      renderHook(() => useWidgetTickerData(prefs, UNITS));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6_500);
+      });
+      // Initial fetch is still pending; the 2s interval must not stack more calls.
+      expect(h.probes).toBe(1);
+
+      await act(async () => {
+        release();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expect(h.probes).toBe(2);
+    } finally {
+      vi.mocked(fetchSysmonData).mockImplementation(async () => {
+        h.probes++;
+        return {} as never;
+      });
+    }
   });
 });

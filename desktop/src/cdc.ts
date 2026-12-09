@@ -85,3 +85,9 @@ export const POLL_INTERVALS: Record<SubscriptionTier, number> = {
  * the backend time to propagate the update before we query.
  */
 export const SSE_REFETCH_DELAY_MS = 500;
+
+/**
+ * Maximum wait before the safety-net refetch fires under a continuous stream
+ * of SSE events so trailing-edge debouncing can never starve consistency.
+ */
+export const SSE_REFETCH_MAX_WAIT_MS = 5_000;

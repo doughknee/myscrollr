@@ -66,58 +66,52 @@ function FooterLink({
 export default function Footer() {
   const year = new Date().getFullYear()
   const linkClass =
-    'text-base-content/40 transition-colors hover:text-primary hover:opacity-100'
+    'inline-flex min-h-[36px] items-center py-1.5 text-base-content/75 transition-colors hover:text-primary-ink hover:opacity-100'
+  const secondaryLinkClass =
+    'inline-flex min-h-[36px] items-center py-1.5 text-base-content/70 transition-colors hover:text-primary-ink hover:opacity-100'
 
   return (
     <footer className="border-t border-hairline bg-base-75">
-      <div className="mx-auto flex max-w-[1280px] flex-wrap items-center justify-between gap-5 px-5 pb-4 pt-7 sm:px-8">
+      <div className="mx-auto flex max-w-[1280px] flex-wrap items-center justify-between gap-4 px-5 pb-3 pt-6 sm:px-8">
         <Link
           to="/"
-          className="flex items-center gap-2 text-base font-extrabold tracking-[-0.02em] text-base-content hover:text-base-content hover:opacity-100"
+          className="inline-flex min-h-[36px] items-center gap-2 text-base font-extrabold tracking-[-0.02em] text-base-content hover:text-base-content hover:opacity-100"
         >
           <ScrollrSVG width={20} height={20} />
           <span className="flex items-baseline">
             scrollr
-            <span className="text-primary">.</span>
+            <span className="text-primary-ink">.</span>
           </span>
         </Link>
 
         <nav
           aria-label="Footer"
-          className="flex flex-wrap gap-x-6 gap-y-2 font-mono text-[11px] tracking-[0.1em]"
+          className="flex flex-wrap gap-x-5 gap-y-0 font-mono text-xs tracking-[0.08em]"
         >
           {PRIMARY_LINKS.map((l) => (
             <FooterLink key={l.label} {...l} className={linkClass} />
           ))}
         </nav>
 
-        {/* /65, not /30 — the /30 tier measures 1.92:1 in light mode,
-            failing WCAG AA for these functional links; /65 clears 4.5:1
-            in both themes (/60 measured 4.41:1 in light) while staying
-            visibly de-emphasized. */}
-        <div className="font-mono text-[11px] tracking-[0.1em] text-base-content/65">
+        <div className="font-mono text-xs tracking-[0.08em] text-base-content/70">
           NO ADS · PRIVACY CONTROLS
         </div>
       </div>
 
-      <div className="mx-auto flex max-w-[1280px] flex-wrap items-center justify-between gap-4 border-t border-hairline-minor px-5 py-4 sm:px-8">
-        <div className="font-mono text-[10px] tracking-[0.1em] text-base-content/65">
+      <div className="mx-auto flex max-w-[1280px] flex-wrap items-center justify-between gap-4 border-t border-hairline-minor px-5 py-3 sm:px-8">
+        <div className="font-mono text-xs tracking-[0.08em] text-base-content/70">
           © {year} SCROLLR · OPEN SOURCE · V{LATEST_DESKTOP_VERSION}
         </div>
         <nav
           aria-label="Secondary"
-          className="flex flex-wrap gap-x-5 gap-y-2 font-mono text-[10px] tracking-[0.1em]"
+          className="flex flex-wrap items-center gap-x-5 gap-y-0 font-mono text-xs tracking-[0.08em]"
         >
           {SECONDARY_LINKS.map((l) => (
-            <FooterLink
-              key={l.label}
-              {...l}
-              className="text-base-content/65 transition-colors hover:text-primary hover:opacity-100"
-            />
+            <FooterLink key={l.label} {...l} className={secondaryLinkClass} />
           ))}
           <button
             type="button"
-            className="text-base-content/65 transition-colors hover:text-primary"
+            className="inline-flex min-h-[36px] cursor-pointer items-center py-1.5 text-base-content/70 transition-colors hover:text-primary-ink"
             onClick={() =>
               window.dispatchEvent(new CustomEvent('scrollr:manage-analytics'))
             }
@@ -128,7 +122,7 @@ export default function Footer() {
             href="https://db-ip.com"
             target="_blank"
             rel="noreferrer"
-            className="hover:text-primary"
+            className={secondaryLinkClass}
           >
             IP GEOLOCATION BY DB-IP
           </a>

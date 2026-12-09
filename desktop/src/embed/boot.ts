@@ -30,6 +30,7 @@ import {
   feedUrl,
   fromPublicFeed,
   isUtility,
+  matchEmbedRoute,
   readFeed,
   rebase,
   resolveWidget,
@@ -67,19 +68,41 @@ const EMBED_FIXTURES: Record<string, () => Promise<{ default: Row }>> = {
   "github.board": () => import("../dev/__fixtures__/github.board.json"),
 };
 
+const fixtureCache = new Map<string, Promise<Row | null>>();
+
+function loadRawFixture(name: string): Promise<Row | null> {
+  let pending = fixtureCache.get(name);
+  if (!pending) {
+    const load = EMBED_FIXTURES[name];
+    if (!load) return Promise.resolve(null);
+    pending = load()
+      .then((m) => m.default)
+      .catch((err) => {
+        fixtureCache.delete(name);
+        throw err;
+      });
+    fixtureCache.set(name, pending);
+  }
+  return pending;
+}
+
 /** A bundled fixture, its timestamps shifted as if captured just now. */
 async function fixture(name: string): Promise<Row | null> {
-  const load = EMBED_FIXTURES[name];
-  if (!load) return null;
-  const j = (await load()).default;
+  const j = await loadRawFixture(name);
+  if (!j) return null;
   const captured = Date.parse(String(j._captured_at));
   return Number.isNaN(captured) ? j : rebase(j, Date.now() - captured);
 }
 
 /** News rows for when the public feed has none: the default fixture's, unlinked. */
 async function newsRows(): Promise<Row[]> {
-  const rss = ((await fixture("dashboard.default"))?.data as Row | undefined)?.rss as Row[] | undefined;
-  return (rss ?? []).map((r) => ({ ...r, link: "" }));
+  const raw = await loadRawFixture("dashboard.default");
+  if (!raw) return [];
+  const rss = (raw.data as Row | undefined)?.rss as Row[] | undefined;
+  if (!rss?.length) return [];
+  const captured = Date.parse(String(raw._captured_at));
+  const rows = Number.isNaN(captured) ? rss : rebase(rss, Date.now() - captured);
+  return rows.map((r) => ({ ...r, link: "" }));
 }
 
 /**
@@ -93,10 +116,14 @@ async function live(): Promise<EmbedDashboard | null> {
   try {
     const body = await readFeed(nativeFetch, feedUrl(FEED_URL, ids));
     if (!body) return null;
+    const data = body?.data as { finance?: unknown[]; sports?: { sports?: unknown[] }; rss?: unknown[] } | undefined;
+    const hasRss = Array.isArray(data?.rss) && data.rss.length > 0;
+    const hasAnyData = hasRss || Boolean(data?.finance?.length) || Boolean(data?.sports?.sports?.length);
+    if (!hasAnyData) return null;
     ids ??= [sportsTonight(body?.data?.sports?.sports ?? [], Date.now()), ...STARTER].filter(
       (id): id is string => id !== null,
     );
-    return fromPublicFeed(body, ids, await newsRows());
+    return fromPublicFeed(body, ids, hasRss ? [] : await newsRows());
   } catch {
     return null;
   }
@@ -163,12 +190,19 @@ function deliver(event: string, payload: unknown) {
 }
 
 async function reply(url: string): Promise<[number, unknown]> {
-  if (/\/dashboard|\/public\/feed/.test(url)) return [200, await current];
-  // The whole market (SCROLLR-292): what a short watchlist fills from.
-  if (/\/finance\/public/.test(url)) return [200, (await current).data.finance ?? []];
-  if (/\/catalog/.test(url)) return [200, { widgets: [] }];
-  if (/\/health/.test(url)) return [200, { status: "healthy", database: "healthy", redis: "healthy", services: {} }];
-  return [404, { error: "not in the embed" }];
+  switch (matchEmbedRoute(url, location.origin)) {
+    case "dashboard":
+      return [200, await current];
+    case "finance_public":
+      // The whole market (SCROLLR-292): what a short watchlist fills from.
+      return [200, (await current).data.finance ?? []];
+    case "catalog":
+      return [200, { widgets: [] }];
+    case "health":
+      return [200, { status: "healthy", database: "healthy", redis: "healthy", services: {} }];
+    default:
+      return [404, { error: "not in the embed" }];
+  }
 }
 
 const requests = new Map<number, string | Uint8Array | null>();
@@ -247,7 +281,7 @@ async function invoke(cmd: string, args: Args = {}): Promise<unknown> {
       return !document.hidden;
 
     // The bar is docked in the page: what the shared ticker asks Rust
-    // for at boot (useTickerDisplay). Keep embed.test.ts in step.
+    // for at boot (useTickerDisplay). Keep boot.test.ts in step.
     case "ticker_display":
       return { mode: "docked", readingSize: 100, monitor: "Browser", suspended: false, pageLeader: true };
     // Window, tray, stream and presence commands: nothing to do in a page.
@@ -267,8 +301,9 @@ async function invoke(cmd: string, args: Args = {}): Promise<unknown> {
     case "get_system_info":
       return null;
   }
-  // Window, tray, stream and webview commands: Rust's work in the app,
-  // nothing to do in a page.
+  if (import.meta.env.DEV) {
+    console.warn(`[Scrollr embed] Unhandled Tauri command: ${cmd}`, args);
+  }
   return null;
 }
 

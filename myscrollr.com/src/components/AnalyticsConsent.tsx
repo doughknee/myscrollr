@@ -47,42 +47,47 @@ export default function AnalyticsConsent({
     setManaging(false)
   }
 
-  const buttonClass =
-    'rounded-lg border border-base-300 px-4 py-2 text-sm font-semibold hover:bg-base-200'
-
   return (
     <section
       aria-label="Analytics privacy choice"
-      className={`fixed inset-x-4 ${
-        offsetForBottomBar ? 'bottom-20' : 'bottom-4'
-      } z-[110] mx-auto max-w-xl rounded-xl border border-base-300 bg-base-100 p-4 shadow-xl`}
+      className={`fixed inset-x-0 ${
+        offsetForBottomBar ? 'bottom-16' : 'bottom-0'
+      } z-[110] border-t border-hairline bg-base-100/95 backdrop-blur-md`}
     >
-      <h2 className="text-sm font-bold">Analytics</h2>
-      <p className="mt-1 text-sm text-base-content/75">
-        Usage analytics help us improve Scrollr. PostHog counts public-page
-        visits, signups, and downloads—never replay or page content. Scrollr
-        checks your country locally to decide whether to ask first; PostHog
-        receives no IP or location.{' '}
-        <a className="underline hover:text-primary" href="/legal?doc=privacy">
-          Privacy details
-        </a>
-        .
-      </p>
-      <div className="mt-4 grid grid-cols-2 gap-3">
-        <button
-          type="button"
-          className={buttonClass}
-          onClick={() => choose('declined')}
-        >
-          Decline
-        </button>
-        <button
-          type="button"
-          className={buttonClass}
-          onClick={() => choose('enabled')}
-        >
-          Allow
-        </button>
+      <div className="mx-auto flex max-w-[1280px] flex-col gap-2.5 px-5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-6 sm:px-8">
+        <div className="flex min-w-0 flex-col gap-0.5 sm:flex-row sm:items-baseline sm:gap-3">
+          <h2 className="shrink-0 font-mono text-xs font-bold uppercase tracking-[0.12em] text-base-content">
+            Analytics
+          </h2>
+          <p className="text-xs leading-snug text-base-content/75">
+            Usage analytics help us improve Scrollr. PostHog counts public-page
+            visits, signups, and downloads—never replay, IP, or location
+            (checked locally).{' '}
+            <a
+              className="inline-flex min-h-[24px] items-center font-semibold text-primary-ink underline underline-offset-2 hover:opacity-100"
+              href="/legal?doc=privacy"
+            >
+              Privacy details
+            </a>
+            .
+          </p>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            className="inline-flex min-h-[36px] flex-1 cursor-pointer items-center justify-center rounded-[4px] border border-base-content/30 bg-transparent px-4 py-1.5 font-mono text-xs font-semibold uppercase tracking-[0.08em] text-base-content transition-colors hover:border-base-content/60 hover:bg-base-200 sm:flex-none"
+            onClick={() => choose('declined')}
+          >
+            Decline
+          </button>
+          <button
+            type="button"
+            className="inline-flex min-h-[36px] flex-1 cursor-pointer items-center justify-center rounded-[4px] border border-primary bg-primary px-4 py-1.5 font-mono text-xs font-bold uppercase tracking-[0.08em] text-primary-content transition-[filter] hover:brightness-105 sm:flex-none"
+            onClick={() => choose('enabled')}
+          >
+            Allow
+          </button>
+        </div>
       </div>
     </section>
   )
