@@ -20,4 +20,14 @@ describe("formatterFor", () => {
     expect(() => formatterFor("en-US", { timeZone: "Not/AZone" })).toThrow(RangeError);
     expect(() => formatterFor("en-US", { timeZone: "Not/AZone" })).toThrow(RangeError);
   });
+
+  it("caches formatters for the default system locale (undefined)", () => {
+    const spy = vi.spyOn(Intl, "DateTimeFormat");
+    const opts = { hour: "numeric", minute: "2-digit" } as const;
+    const a = formatterFor(undefined, opts);
+    const b = formatterFor(undefined, { ...opts });
+    expect(b).toBe(a);
+    expect(spy).toHaveBeenCalledTimes(1);
+    spy.mockRestore();
+  });
 });

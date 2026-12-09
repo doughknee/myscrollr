@@ -57,6 +57,10 @@ export function useSharedSSE({ tickerShown, onReconnect }: Options): SharedSSE {
   );
   const ownsRef = useRef(false);
   const activeRef = useRef(false);
+  // Incremented on stopSSE(), ownership loss, and unmount so an in-flight
+  // startSSE() awaiting getValidToken() or start_sse never resurrects a
+  // stopped stream, clobbers a newer start, or schedules a stale retry.
+  const lifecycleGenRef = useRef(0);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const attemptRef = useRef(0);
   const startRef = useRef<() => Promise<void>>(async () => {});
@@ -98,6 +102,7 @@ export function useSharedSSE({ tickerShown, onReconnect }: Options): SharedSSE {
     // Claim before the first await: mount and the auth listener can both
     // land here in the same tick, and two `start_sse` calls are two logins.
     activeRef.current = true;
+    const lifecycle = lifecycleGenRef.current;
     // Demo mode talks to the no-auth bridge, which ignores the Bearer —
     // use a placeholder so the SSE stream still starts without Logto.
     // After a 401 the stored token is wrong whatever its local expiry says
@@ -106,9 +111,15 @@ export function useSharedSSE({ tickerShown, onReconnect }: Options): SharedSSE {
     forceRefreshRef.current = false;
     const gen = signOutGeneration();
     const token = DEMO ? "demo" : await getValidToken(force, startedTokenRef.current);
-    // Ownership can move while the silent refresh is in flight, and the
-    // user can sign out (D2-6): a stream started now would outlive it.
-    if (!token || !ownsRef.current || gen !== signOutGeneration()) {
+    // stopSSE(), ownership loss, or unmount while getValidToken() was in flight
+    // supersedes this attempt: bail out without touching activeRef (a newer
+    // start may already own it) and without scheduling a retry.
+    if (lifecycle !== lifecycleGenRef.current || !ownsRef.current) {
+      return;
+    }
+    // The user can sign out while the silent refresh is in flight (D2-6):
+    // a stream started now would outlive it.
+    if (!token || gen !== signOutGeneration()) {
       activeRef.current = false;
       forceRefreshRef.current = force; // the refresh did not happen: still owed
       scheduleRetry(); // a refresh that failed once may work in a moment
@@ -117,6 +128,7 @@ export function useSharedSSE({ tickerShown, onReconnect }: Options): SharedSSE {
     setDeliveryMode("sse");
     startedTokenRef.current = token;
     await invoke("start_sse", { token, apiBase: API_BASE }).catch(() => {
+      if (lifecycle !== lifecycleGenRef.current) return;
       activeRef.current = false;
       setDeliveryMode("polling");
       scheduleRetry();
@@ -126,13 +138,14 @@ export function useSharedSSE({ tickerShown, onReconnect }: Options): SharedSSE {
 
   const stopSSE = useCallback(async () => {
     if (!ownsRef.current) return;
+    lifecycleGenRef.current += 1;
     clearRetry();
     attemptRef.current = 0;
     oversizeAbortsRef.current = 0;
     activeRef.current = false;
     setDeliveryMode("polling");
     await invoke("stop_sse").catch(() => {});
-  }, []);
+  }, [clearRetry]);
 
   // ── Election ──────────────────────────────────────────────────
   //
@@ -149,14 +162,20 @@ export function useSharedSSE({ tickerShown, onReconnect }: Options): SharedSSE {
       // (ticker destroyed on a monitor change, main taking over) arms it now.
       rearmRefresh();
       await startSSE();
-    }
-    else {
+    } else {
+      lifecycleGenRef.current += 1;
       clearRetry();
       activeRef.current = false;
     }
   }, [startSSE, clearRetry]);
 
-  useEffect(() => clearRetry, [clearRetry]);
+  useEffect(
+    () => () => {
+      lifecycleGenRef.current += 1;
+      clearRetry();
+    },
+    [clearRetry],
+  );
 
   // A monitor came or went; `sync_ticker_windows` finished creating or
   // destroying ticker windows; this ticker was told to re-place itself.

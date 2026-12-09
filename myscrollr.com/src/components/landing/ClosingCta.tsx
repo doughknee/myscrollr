@@ -36,17 +36,17 @@ export function ClosingCta() {
   return (
     <section className="border-b border-hairline">
       <TerminalContainer>
-        <div className="pb-7 pt-[72px]">
-          <h2 className="type-display m-0 text-[clamp(44px,6vw,84px)]">
+        <div className="pb-7 pt-16">
+          <h2 className="type-display m-0 text-[36px] sm:text-[48px] lg:text-[72px]">
             Put it on
             <br />
             <span className="type-outline">your desktop.</span>
           </h2>
-          <p className="m-0 mt-[18px] font-mono text-base-content/60">
+          <p className="m-0 mt-4 font-mono text-base text-base-content/75">
             three pages free, forever · nothing between you and the download
           </p>
         </div>
-        <div className="pb-[72px]">
+        <div className="pb-16">
           {PLATFORMS.map((p) => (
             <DeparturesRow
               key={p.os}
@@ -54,7 +54,7 @@ export function ClosingCta() {
               label={p.label}
               tag={detected === p.platform ? 'YOURS' : undefined}
               meta={
-                <span className="font-mono text-xs tracking-[0.06em] text-base-content/40">
+                <span className="font-mono text-xs tracking-[0.06em] text-base-content/70">
                   {p.meta}
                 </span>
               }

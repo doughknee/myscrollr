@@ -17,7 +17,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useTauriListener } from "./useTauriListener";
 import { queryKeys } from "../api/queries";
-import { CDC_TABLES, SSE_REFETCH_DELAY_MS } from "../cdc";
+import { CDC_TABLES, SSE_REFETCH_DELAY_MS, SSE_REFETCH_MAX_WAIT_MS } from "../cdc";
 import type { CDCTableConfig } from "../cdc";
 import { isTickerLabel } from "../lib/windowRole";
 import type { DashboardResponse } from "../types";
@@ -134,12 +134,16 @@ export function useDashboardCDC(): void {
   // can hit ~47 events/sec; without coalescing, every event scheduled its
   // own `setTimeout(invalidate, 500)` and we'd queue ~24 simultaneous
   // refetch timers per burst. Trailing-edge debounce collapses a burst
-  // into one refetch fired after the storm settles.
+  // into one refetch fired after the storm settles, capped by a max-wait
+  // deadline so a continuous stream cannot starve the refetch forever.
   const pendingSafetyRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const safetyDeadlineRef = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
       if (pendingSafetyRef.current) clearTimeout(pendingSafetyRef.current);
+      pendingSafetyRef.current = null;
+      safetyDeadlineRef.current = null;
     };
   }, []);
 
@@ -212,11 +216,27 @@ export function useDashboardCDC(): void {
       // window refetching too turned a burst into N+1 identical requests
       // (SCROLLR-463). Every window still applies the merge above.
       if (isTickerLabel(getCurrentWindow().label)) return;
+      const now = Date.now();
+      if (safetyDeadlineRef.current === null) {
+        safetyDeadlineRef.current = now + SSE_REFETCH_MAX_WAIT_MS;
+      }
+      const remaining = safetyDeadlineRef.current - now;
+      if (remaining <= 0) {
+        if (pendingSafetyRef.current) {
+          clearTimeout(pendingSafetyRef.current);
+          pendingSafetyRef.current = null;
+        }
+        safetyDeadlineRef.current = null;
+        queryClient.invalidateQueries({ queryKey: queryKeys.dashboard });
+        return;
+      }
       if (pendingSafetyRef.current) clearTimeout(pendingSafetyRef.current);
+      const delay = Math.min(SSE_REFETCH_DELAY_MS, remaining);
       pendingSafetyRef.current = setTimeout(() => {
         pendingSafetyRef.current = null;
+        safetyDeadlineRef.current = null;
         queryClient.invalidateQueries({ queryKey: queryKeys.dashboard });
-      }, SSE_REFETCH_DELAY_MS);
+      }, delay);
     },
     [queryClient],
   );

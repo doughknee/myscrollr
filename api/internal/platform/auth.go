@@ -45,6 +45,14 @@ func InitAuth() {
 		}
 		log.Fatal("[Auth] LOGTO_JWKS_URL is required")
 	}
+	if os.Getenv("ENVIRONMENT") != "development" {
+		if strings.TrimSpace(os.Getenv("LOGTO_URL")) == "" {
+			log.Fatal("[Auth] LOGTO_URL is required")
+		}
+		if strings.TrimSpace(os.Getenv("API_URL")) == "" {
+			log.Fatal("[Auth] API_URL is required")
+		}
+	}
 
 	log.Printf("[Auth] Initializing with JWKS: %s", jwksURL)
 	var err error
@@ -70,7 +78,20 @@ func ValidateToken(tokenString string) (sub string, claims jwt.MapClaims, err er
 		return "", nil, fmt.Errorf("JWKS not initialized")
 	}
 
-	token, err := jwt.Parse(tokenString, jwks.Keyfunc, jwt.WithExpirationRequired())
+	expectedIssuer := strings.TrimSpace(os.Getenv("LOGTO_URL"))
+	expectedAudience := strings.TrimSpace(os.Getenv("API_URL"))
+	if expectedIssuer == "" || expectedAudience == "" {
+		return "", nil, fmt.Errorf("auth issuer/audience not configured")
+	}
+
+	token, err := jwt.Parse(
+		tokenString,
+		jwks.Keyfunc,
+		jwt.WithValidMethods([]string{"ES256", "ES384", "ES512", "RS256", "RS384", "RS512"}),
+		jwt.WithIssuer(expectedIssuer),
+		jwt.WithAudience(expectedAudience),
+		jwt.WithExpirationRequired(),
+	)
 	if err != nil {
 		return "", nil, fmt.Errorf("JWT parse failed: %w", err)
 	}
@@ -85,31 +106,10 @@ func ValidateToken(tokenString string) (sub string, claims jwt.MapClaims, err er
 	}
 
 	sub, ok = mapClaims["sub"].(string)
-	if !ok {
+	if !ok || strings.TrimSpace(sub) == "" {
 		return "", nil, fmt.Errorf("token missing 'sub' claim")
 	}
 
-	expectedIssuer := os.Getenv("LOGTO_URL")
-	if expectedIssuer != "" && mapClaims["iss"] != expectedIssuer {
-		return "", nil, fmt.Errorf("invalid token issuer")
-	}
-
-	expectedAudience := os.Getenv("API_URL")
-	audValid := false
-	switch audClaim := mapClaims["aud"].(type) {
-	case string:
-		audValid = audClaim == expectedAudience
-	case []interface{}:
-		for _, a := range audClaim {
-			if s, ok := a.(string); ok && s == expectedAudience {
-				audValid = true
-				break
-			}
-		}
-	}
-	if expectedAudience != "" && !audValid {
-		return "", nil, fmt.Errorf("invalid token audience")
-	}
 	if err := CheckAccountAccess(sub); err != nil {
 		return "", nil, err
 	}
@@ -144,10 +144,6 @@ func ValidateAuth(c *fiber.Ctx) error {
 		if len(parts) == 2 && strings.ToLower(parts[0]) == "bearer" {
 			tokenString = parts[1]
 		}
-	}
-
-	if tokenString == "" {
-		tokenString = c.Cookies("access_token")
 	}
 
 	if tokenString == "" {

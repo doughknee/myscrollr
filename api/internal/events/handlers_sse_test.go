@@ -66,6 +66,26 @@ func TestSuspendedStreamUsesBackoffInsteadOfTokenRefresh(t *testing.T) {
 			t.Fatalf("status %d; want %d", resp.StatusCode, tc.status)
 		}
 	}
+
+	// Query-string ?token= fallback must be rejected so JWTs never enter ingress logs.
+	validToken := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+		"sub": "stream-test", "iss": "https://auth.example/oidc",
+		"aud": "https://api.example", "exp": time.Now().Add(time.Hour).Unix(),
+	})
+	validToken.Header["kid"] = "sse-test"
+	signedValid, err := validToken.SignedString(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	qReq := httptest.NewRequest("GET", "/stream?token="+signedValid, nil)
+	qResp, err := app.Test(qReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	qResp.Body.Close()
+	if qResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("query token fallback allowed: status=%d, want 401", qResp.StatusCode)
+	}
 }
 
 func TestOpenStreamsCloseOnExpirySuspensionAndAuthorityFailure(t *testing.T) {

@@ -41,7 +41,7 @@ export function SectionRow({
   stat?: ReactNode
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-1 border-b border-hairline py-5 font-mono text-[11px] uppercase tracking-[0.14em] text-base-content/45">
+    <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-1 border-b border-hairline py-4 font-mono text-xs uppercase tracking-[0.12em] text-base-content/70">
       <span>{tag}</span>
       {stat != null && <span className="text-right">{stat}</span>}
     </div>
@@ -71,15 +71,12 @@ export function PageHeader({
   /** 'lg' = landing-hero scale, 'md' = interior pages. */
   size?: 'md' | 'lg'
 }) {
-  // The max-sm overrides keep the clamp floors from exceeding what a
-  // ~280px content column can fit — otherwise the h1's last-resort
-  // overflow-wrap:break-word splits words mid-glyph on small phones.
   const headline =
     size === 'lg'
-      ? 'text-[clamp(56px,8.5vw,118px)] max-sm:text-[clamp(34px,11vw,56px)]'
-      : 'text-[clamp(44px,6.5vw,96px)] max-sm:text-[clamp(34px,10.5vw,44px)]'
+      ? 'text-[36px] sm:text-[56px] lg:text-[96px] max-sm:[font-stretch:100%]'
+      : 'text-[32px] sm:text-[48px] lg:text-[72px] max-sm:[font-stretch:100%]'
   return (
-    <section className="relative overflow-hidden border-b border-hairline px-5 pb-14 pt-16 sm:px-8">
+    <section className="relative overflow-hidden border-b border-hairline px-5 pb-10 pt-8 sm:px-8 sm:pb-12 sm:pt-12">
       {/* Soft accent radial glow behind the header — follows the active
           theme family's primary. */}
       <div
@@ -93,7 +90,7 @@ export function PageHeader({
       <div className="relative mx-auto max-w-[1280px]">
         <motion.div
           {...riseIn(0)}
-          className="mb-10 flex flex-wrap justify-between gap-2 font-mono text-[11px] uppercase tracking-[0.14em] text-base-content/45"
+          className="mb-5 flex flex-wrap justify-between gap-x-4 gap-y-1 font-mono text-xs uppercase tracking-[0.06em] text-base-content/70 sm:mb-8 sm:tracking-[0.12em]"
         >
           <span>{eyebrowLeft}</span>
           {eyebrowRight != null && <span>{eyebrowRight}</span>}
@@ -105,9 +102,9 @@ export function PageHeader({
         </motion.h1>
         <motion.div
           {...riseIn(3)}
-          className="mt-10 flex flex-wrap items-end justify-between gap-10"
+          className="mt-6 flex flex-wrap items-end justify-between gap-6 sm:mt-8 sm:gap-10"
         >
-          <p className="m-0 max-w-[480px] text-lg leading-relaxed text-base-content/60 [text-wrap:pretty]">
+          <p className="m-0 max-w-[480px] text-base leading-relaxed text-base-content/75 [text-wrap:pretty]">
             {sub}
           </p>
           {actions != null && <div className="min-w-0">{actions}</div>}
@@ -145,7 +142,7 @@ export function DeparturesRow({
   const inner = (
     <>
       <span className="flex flex-wrap items-baseline gap-5">
-        <span className="font-mono text-xs text-base-content/40">
+        <span className="font-mono text-xs text-base-content/70">
           ↳ {index}
         </span>
         <span
@@ -160,16 +157,16 @@ export function DeparturesRow({
             initial={{ opacity: 0, scale: 0.5 }}
             animate={{ opacity: 1, scale: 1 }}
             transition={{ type: 'spring', stiffness: 420, damping: 20 }}
-            className="rounded-[3px] border border-primary/40 px-2 py-[3px] font-mono text-[10px] tracking-[0.12em] text-primary"
+            className="rounded-[3px] border border-primary-ink/40 px-2 py-0.5 font-mono text-xs font-semibold tracking-[0.1em] text-primary-ink"
           >
             {tag}
           </motion.span>
         )}
         {meta != null && (
-          <span className="text-sm text-base-content/55">{meta}</span>
+          <span className="text-xs text-base-content/70">{meta}</span>
         )}
       </span>
-      <span className="whitespace-nowrap font-mono text-sm text-primary transition-transform duration-150 group-hover:translate-x-1">
+      <span className="whitespace-nowrap font-mono text-sm font-semibold text-primary-ink transition-transform duration-150 group-hover:translate-x-1">
         {action}
       </span>
     </>
@@ -226,13 +223,13 @@ export function StepsGrid({ steps }: { steps: Array<TerminalStep> }) {
           transition={{ duration: 0.55, ease: EASE, delay: i * 0.12 }}
           className="steps-cell border-hairline-minor px-8 pb-12 pt-10 lg:border-r lg:last:border-r-0"
         >
-          <div className="type-display type-ghost mb-[18px] text-7xl">
+          <div className="type-display type-ghost mb-4 text-[72px] leading-none">
             {s.num}
           </div>
-          <div className="mb-2.5 text-[19px] font-bold uppercase tracking-[0.02em]">
+          <div className="mb-2.5 text-xl font-bold uppercase tracking-[0.02em]">
             {s.title}
           </div>
-          <div className="max-w-[340px] text-[14.5px] leading-relaxed text-base-content/60 [text-wrap:pretty]">
+          <div className="max-w-[340px] text-sm leading-relaxed text-base-content/75 [text-wrap:pretty]">
             {s.body}
           </div>
         </motion.div>

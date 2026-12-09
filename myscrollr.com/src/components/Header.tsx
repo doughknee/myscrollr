@@ -122,7 +122,7 @@ export default function Header({
         <Wordmark />
 
         {/* Desktop navigation */}
-        <nav className="hidden items-center gap-6 font-mono text-xs tracking-[0.08em] lg:flex">
+        <nav className="hidden items-center gap-3 font-mono text-sm tracking-[0.06em] lg:flex">
           {NAV_LINKS.map((l) => (
             <NavLink key={l.to} to={l.to}>
               {l.label}
@@ -135,7 +135,7 @@ export default function Header({
           {/* Download owns the corner */}
           <Link
             to="/download"
-            className="rounded-[4px] bg-primary px-[18px] py-2 font-semibold text-primary-content transition-[filter] hover:brightness-110 hover:text-primary-content hover:opacity-100"
+            className="inline-flex min-h-[40px] items-center rounded-[4px] bg-primary px-4 py-2 font-bold text-primary-content transition-[filter] hover:brightness-105 hover:text-primary-content hover:opacity-100"
           >
             DOWNLOAD ↓
           </Link>
@@ -228,7 +228,7 @@ function Wordmark() {
   return (
     <Link
       to="/"
-      className="group flex items-center gap-2.5 text-xl font-extrabold tracking-[-0.02em] text-base-content hover:text-base-content hover:opacity-100"
+      className="group inline-flex min-h-[40px] items-center gap-2.5 text-xl font-extrabold tracking-[-0.02em] text-base-content hover:text-base-content hover:opacity-100"
       aria-label="Scrollr home"
     >
       <ScrollrSVG
@@ -238,7 +238,7 @@ function Wordmark() {
       />
       <span className="flex items-baseline">
         scrollr
-        <span className="text-primary">.</span>
+        <span className="text-primary-ink">.</span>
       </span>
     </Link>
   )
@@ -256,18 +256,18 @@ function DesktopAccountLink() {
       <button
         type="button"
         onClick={() => signIn('/account')}
-        className="font-semibold text-primary hover:underline"
+        className="inline-flex min-h-[40px] cursor-pointer items-center rounded-[4px] border border-base-content/30 px-3.5 py-2 font-semibold text-base-content transition-colors hover:border-primary-ink hover:text-primary-ink"
       >
         SIGN IN
       </button>
     )
   return (
-    <div className="flex items-center gap-4">
+    <div className="flex items-center gap-2">
       <NavLink to="/account">ACCOUNT</NavLink>
       <button
         type="button"
         onClick={() => signOut(window.location.origin)}
-        className="text-base-content/60 hover:text-primary"
+        className="inline-flex min-h-[40px] cursor-pointer items-center px-2 py-2 text-base-content/75 transition-colors hover:text-primary-ink"
       >
         SIGN OUT
       </button>
@@ -283,7 +283,7 @@ function MobileAccountLink({ onNavigate }: { onNavigate: () => void }) {
       <button
         type="button"
         onClick={() => signIn('/account')}
-        className="block w-full rounded px-4 py-3 text-left font-semibold text-primary"
+        className="block w-full cursor-pointer rounded-[4px] border border-base-content/25 px-4 py-3 text-left font-semibold text-base-content hover:border-primary-ink hover:text-primary-ink"
       >
         SIGN IN
       </button>
@@ -296,7 +296,7 @@ function MobileAccountLink({ onNavigate }: { onNavigate: () => void }) {
       <button
         type="button"
         onClick={() => signOut(window.location.origin)}
-        className="block w-full rounded px-4 py-3 text-left text-base-content/70 hover:bg-base-200"
+        className="block w-full cursor-pointer rounded-[4px] px-4 py-3 text-left text-base-content/75 hover:bg-base-200"
       >
         SIGN OUT
       </button>
@@ -312,10 +312,10 @@ function NavLink({ to, children }: { to: string; children: React.ReactNode }) {
   return (
     <Link
       to={to}
-      className={`relative transition-colors hover:opacity-100 ${
+      className={`relative inline-flex min-h-[40px] items-center px-2.5 py-2 transition-colors hover:opacity-100 ${
         isActive
-          ? 'text-primary'
-          : 'text-base-content/55 hover:text-base-content'
+          ? 'font-semibold text-primary-ink'
+          : 'text-base-content/75 hover:text-base-content'
       }`}
     >
       {children}
@@ -324,7 +324,7 @@ function NavLink({ to, children }: { to: string; children: React.ReactNode }) {
         <m.span
           aria-hidden="true"
           layoutId="nav-underline"
-          className="absolute -bottom-1.5 left-0 right-0 h-px bg-primary"
+          className="absolute bottom-1 left-2.5 right-2.5 h-[2px] bg-primary-ink"
           transition={{ type: 'spring', stiffness: 500, damping: 40 }}
         />
       )}
@@ -350,7 +350,7 @@ function MobileNavLink({
       to={to}
       onClick={onClick}
       className={`block rounded-[4px] px-4 py-3 transition-colors hover:bg-base-200 hover:opacity-100 ${
-        isActive ? 'text-primary' : 'text-base-content/70'
+        isActive ? 'font-semibold text-primary-ink' : 'text-base-content/75'
       }`}
     >
       {children}

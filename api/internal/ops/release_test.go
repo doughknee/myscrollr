@@ -70,15 +70,21 @@ func setup(t *testing.T, gh *fakeGitHub) *fiber.App {
 	t.Setenv("OPS_RELEASE_TAG", "")
 
 	app := fiber.New()
+	app.Get("/ops/release/unlock", HandleReleaseUnlock)
+	app.Post("/ops/release/session", HandleReleaseSession)
 	app.Get("/ops/release", HandleReleasePage)
 	app.Post("/ops/release/finish", HandleReleaseFinish)
 	app.Get("/ops/release/status", HandleReleaseStatus)
 	return app
 }
 
-func do(t *testing.T, app *fiber.App, method, url string) (int, string, http.Header) {
+func do(t *testing.T, app *fiber.App, method, url string, key string) (int, string, http.Header) {
 	t.Helper()
-	resp, err := app.Test(httptest.NewRequest(method, url, nil), -1)
+	req := httptest.NewRequest(method, url, nil)
+	if key != "" {
+		req.Header.Set("X-Ops-Key", key)
+	}
+	resp, err := app.Test(req, -1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,18 +103,23 @@ func run(title, status, conclusion string) string {
 func TestWrongKeyIs404(t *testing.T) {
 	gh := &fakeGitHub{}
 	app := setup(t, gh)
-	for _, url := range []string{"/ops/release", "/ops/release?key=nope", "/ops/release/status?key=", "/ops/release/finish?key=nope"} {
-		method := http.MethodGet
-		if strings.Contains(url, "finish") {
-			method = http.MethodPost
-		}
-		if code, body, _ := do(t, app, method, url); code != http.StatusNotFound || strings.Contains(body, "I did it") {
-			t.Errorf("%s %s: got %d, want 404", method, url, code)
+	// Query-string keys must be rejected even when the value matches OPS_RELEASE_KEY.
+	for _, tc := range []struct {
+		method, url, key string
+	}{
+		{http.MethodGet, "/ops/release", ""},
+		{http.MethodGet, "/ops/release", "nope"},
+		{http.MethodGet, "/ops/release?key=" + testKey, ""},
+		{http.MethodGet, "/ops/release/status?key=" + testKey, ""},
+		{http.MethodPost, "/ops/release/finish?key=" + testKey, ""},
+	} {
+		if code, body, _ := do(t, app, tc.method, tc.url, tc.key); code != http.StatusNotFound || strings.Contains(body, "I did it") {
+			t.Errorf("%s %s (key=%q): got %d, want 404", tc.method, tc.url, tc.key, code)
 		}
 	}
-	// An unset key disables the page, even for an empty ?key=.
+	// An unset key disables the page, even with a header.
 	t.Setenv("OPS_RELEASE_KEY", "")
-	if code, _, _ := do(t, app, http.MethodGet, "/ops/release?key="); code != http.StatusNotFound {
+	if code, _, _ := do(t, app, http.MethodGet, "/ops/release", ""); code != http.StatusNotFound {
 		t.Errorf("unset key: got %d, want 404", code)
 	}
 	if len(gh.auth) != 0 {
@@ -118,7 +129,7 @@ func TestWrongKeyIs404(t *testing.T) {
 
 func TestPageWithKey(t *testing.T) {
 	app := setup(t, &fakeGitHub{})
-	code, body, h := do(t, app, http.MethodGet, "/ops/release?key="+testKey)
+	code, body, h := do(t, app, http.MethodGet, "/ops/release", testKey)
 	if code != http.StatusOK {
 		t.Fatalf("got %d", code)
 	}
@@ -127,11 +138,58 @@ func TestPageWithKey(t *testing.T) {
 			t.Errorf("page missing %q", want)
 		}
 	}
-	if strings.Contains(body, testKey) {
-		t.Error("page embeds the key")
+	if strings.Contains(body, testKey) || strings.Contains(body, "?key=") {
+		t.Error("page embeds key or query-string auth")
 	}
 	if h.Get("Referrer-Policy") != "no-referrer" || !strings.Contains(h.Get("Content-Security-Policy"), "script-src 'unsafe-inline'") {
 		t.Errorf("headers: %v", h)
+	}
+	if !strings.Contains(h.Get("Set-Cookie"), opsCookieName+"=") || !strings.Contains(h.Get("Set-Cookie"), "HttpOnly") {
+		t.Errorf("expected HttpOnly session cookie, got %q", h.Get("Set-Cookie"))
+	}
+}
+
+func TestSessionExchangeCookieAuth(t *testing.T) {
+	app := setup(t, &fakeGitHub{})
+	req := httptest.NewRequest(http.MethodPost, "/ops/release/session", strings.NewReader(`{"key":"`+testKey+`"}`))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := app.Test(req, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("session exchange: got %d, want 204", resp.StatusCode)
+	}
+	cookies := resp.Cookies()
+	if len(cookies) == 0 || cookies[0].Name != opsCookieName || !cookies[0].HttpOnly {
+		t.Fatalf("expected HttpOnly %s cookie, got %+v", opsCookieName, cookies)
+	}
+	statusReq := httptest.NewRequest(http.MethodGet, "/ops/release/status", nil)
+	statusReq.AddCookie(cookies[0])
+	statusResp, err := app.Test(statusReq, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if statusResp.StatusCode != http.StatusOK {
+		t.Fatalf("status with session cookie: got %d, want 200", statusResp.StatusCode)
+	}
+
+	// Browser unlock page is served when OPS_RELEASE_KEY is set and never leaks the key.
+	unlockCode, unlockBody, _ := do(t, app, http.MethodGet, "/ops/release/unlock", "")
+	if unlockCode != http.StatusOK || !strings.Contains(unlockBody, "/ops/release/session") || strings.Contains(unlockBody, testKey) {
+		t.Fatalf("unlock page: code=%d body_ok=%v", unlockCode, strings.Contains(unlockBody, "/ops/release/session"))
+	}
+
+	// Rotating the key replaces a stale cookie when authenticating with the new header.
+	staleReq := httptest.NewRequest(http.MethodGet, "/ops/release", nil)
+	staleReq.Header.Set("X-Ops-Key", testKey)
+	staleReq.AddCookie(&http.Cookie{Name: opsCookieName, Value: "old-rotated-key"})
+	staleResp, err := app.Test(staleReq, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if staleResp.StatusCode != http.StatusOK || !strings.Contains(staleResp.Header.Get("Set-Cookie"), opsCookieName+"="+testKey) {
+		t.Fatalf("stale cookie not replaced: status=%d set-cookie=%q", staleResp.StatusCode, staleResp.Header.Get("Set-Cookie"))
 	}
 }
 
@@ -145,7 +203,7 @@ func TestFinishDispatchesThenRateLimits(t *testing.T) {
 	gh := &fakeGitHub{runs: run("Finish desktop-v1.6.10", "in_progress", "") + "," + run("Finish desktop-v1.7.0", "completed", "failure")}
 	app := setup(t, gh)
 
-	code, body, _ := do(t, app, http.MethodPost, "/ops/release/finish?key="+testKey)
+	code, body, _ := do(t, app, http.MethodPost, "/ops/release/finish", testKey)
 	if code != http.StatusAccepted {
 		t.Fatalf("got %d %s", code, body)
 	}
@@ -162,7 +220,7 @@ func TestFinishDispatchesThenRateLimits(t *testing.T) {
 		}
 	}
 
-	if code, _, _ := do(t, app, http.MethodPost, "/ops/release/finish?key="+testKey); code != http.StatusTooManyRequests {
+	if code, _, _ := do(t, app, http.MethodPost, "/ops/release/finish", testKey); code != http.StatusTooManyRequests {
 		t.Errorf("second press: got %d, want 429", code)
 	}
 	if len(gh.dispatches) != 1 {
@@ -176,7 +234,7 @@ func TestFinishDispatchesThenRateLimits(t *testing.T) {
 func TestFinishWhileRunningIs409(t *testing.T) {
 	gh := &fakeGitHub{runs: run("Finish desktop-v1.7.0", "in_progress", "")}
 	app := setup(t, gh)
-	if code, _, _ := do(t, app, http.MethodPost, "/ops/release/finish?key="+testKey); code != http.StatusConflict {
+	if code, _, _ := do(t, app, http.MethodPost, "/ops/release/finish", testKey); code != http.StatusConflict {
 		t.Errorf("got %d, want 409", code)
 	}
 	if len(gh.dispatches) != 0 {
@@ -190,7 +248,7 @@ func TestStatus(t *testing.T) {
 		jobs: `{"jobs":[{"steps":[{"name":"Set up job","status":"completed"},{"name":"Complete the bound build","status":"in_progress"},{"name":"Publish verified release","status":"queued"}]}]}`,
 	}
 	app := setup(t, gh)
-	code, body, _ := do(t, app, http.MethodGet, "/ops/release/status?key="+testKey)
+	code, body, _ := do(t, app, http.MethodGet, "/ops/release/status", testKey)
 	var s statusResponse
 	json.Unmarshal([]byte(body), &s)
 	if code != http.StatusOK || s.Status != "in_progress" || s.Step != "Complete the bound build" || s.Label != "Completing builds…" || s.URL == "" {
@@ -198,7 +256,7 @@ func TestStatus(t *testing.T) {
 	}
 
 	gh.runs = run("Finish desktop-v1.6.10", "completed", "success")
-	_, body, _ = do(t, app, http.MethodGet, "/ops/release/status?key="+testKey)
+	_, body, _ = do(t, app, http.MethodGet, "/ops/release/status", testKey)
 	if !strings.Contains(body, `"status":"none"`) {
 		t.Errorf("another tag's run leaked into this release's status: %s", body)
 	}

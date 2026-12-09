@@ -20,6 +20,13 @@ import (
 	"github.com/brandon-relentnet/myscrollr/api/internal/platform"
 	"github.com/gofiber/fiber/v2"
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/singleflight"
+)
+
+var (
+	sportsPublicGroup       singleflight.Group
+	sportsMetaGroup         singleflight.Group
+	sportsStandingsMapGroup singleflight.Group
 )
 
 const (
@@ -49,6 +56,19 @@ const (
 
 	// CacheKeySportsCatalog is the Redis key for the cached league catalog.
 	CacheKeySportsCatalog = "cache:sports:catalog"
+
+	// CacheKeySportsLeagueMeta is the Redis key for the shared per-league
+	// metadata map, avoiding duplicate tracked_leagues + games aggregate queries
+	// across per-user cache misses.
+	CacheKeySportsLeagueMeta = "cache:sports:league_meta"
+
+	// CacheKeySportsStandingsMapPrefix caches a league's latest-season team ->
+	// TeamStanding map so Sequin CDC AttachStandings does not hit Postgres per game.
+	CacheKeySportsStandingsMapPrefix = "cache:sports:standings:map:"
+
+	// standingsMapCacheTTL keeps CDC standings fresh within a minute while
+	// eliminating N-per-batch Postgres lookups during live games.
+	standingsMapCacheTTL = 60 * time.Second
 
 	// SportsCacheTTL is how long game data is cached.
 	SportsCacheTTL = 10 * time.Second
@@ -146,29 +166,32 @@ type TeamStanding struct {
 }
 
 // standingsJoin attaches each side's current-season standings row to a
-// games query. `g` must be the alias of the games-shaped relation.
+// games query. `g` must be the alias of the games-shaped relation, and the
+// enclosing query must define the `latest_standings_season (league, season)`
+// CTE so max(season) is computed once per league instead of twice per game row.
 //
-// LATERAL rather than a plain LEFT JOIN so the season filter is applied per
-// row -- the standings table keeps last season beside this one, and a bare
-// join on (league, team_name) doubled every game. The season is the newest
-// one with a REAL row in it: an ingester can write a season's first row as a
-// blank team with zeros (NCAA Football 2026 was exactly one such row beside
-// 293 real 2025 rows), and a bare max(season) then picks the empty season and
-// every game in that league joins to nothing. Lexical max(season) is
-// exact for every league's format (see handleGetStandings).
+// LATERAL rather than a plain LEFT JOIN so each team gets at most one row --
+// the standings table keeps last season beside this one, and a bare join on
+// (league, team_name) doubled every game. The season is the newest one with a
+// REAL row in it: an ingester can write a season's first row as a blank team
+// with zeros (NCAA Football 2026 was exactly one such row beside 293 real 2025
+// rows), and a bare max(season) then picks the empty season and every game in
+// that league joins to nothing. Lexical max(season) is exact for every
+// league's format (see handleGetStandings).
 const standingsJoin = `
+		LEFT JOIN latest_standings_season ls ON ls.league = g.league
 		LEFT JOIN LATERAL (
 			SELECT rank, wins, losses, draws, points, goal_diff, points_for, points_against, otl
 			FROM standings s
 			WHERE s.league = g.league AND s.team_name = g.home_team_name
-			  AND s.season = (SELECT max(season) FROM standings s2 WHERE s2.league = g.league AND s2.team_name <> '')
+			  AND s.season = ls.season
 			LIMIT 1
 		) hs ON TRUE
 		LEFT JOIN LATERAL (
 			SELECT rank, wins, losses, draws, points, goal_diff, points_for, points_against, otl
 			FROM standings s
 			WHERE s.league = g.league AND s.team_name = g.away_team_name
-			  AND s.season = (SELECT max(season) FROM standings s2 WHERE s2.league = g.league AND s2.team_name <> '')
+			  AND s.season = ls.season
 			LIMIT 1
 		) aw ON TRUE`
 
@@ -337,8 +360,14 @@ func handleGetSports(c *fiber.Ctx) error {
 }
 
 // handleGetSportsPublic returns all games + meta for every enabled league.
+// Serves raw cached JSON bytes directly on a Redis hit to avoid decode+re-encode.
 func handleGetSportsPublic(c *fiber.Ctx) error {
-	resp, hit, err := PublicSports(context.Background())
+	ctx := context.Background()
+	if raw, ok := cacheGetRaw(ctx, CacheKeySports); ok {
+		c.Set("X-Cache", "HIT")
+		return c.Type("json").Send(raw)
+	}
+	resp, hit, err := PublicSports(ctx)
 	if err != nil {
 		log.Printf("[Sports] getSports query failed: %v", err)
 		return c.Status(fiber.StatusInternalServerError).JSON(platform.ErrorResponse{
@@ -360,15 +389,25 @@ func PublicSports(ctx context.Context) (resp SportsResponse, cacheHit bool, err 
 	if cacheGetJSON(ctx, CacheKeySports, &resp) {
 		return resp, true, nil
 	}
-	leagues := allEnabledLeagueNames(ctx)
-	games, err := queryGamesByLeagues(ctx, leagues, PublicSportsPerLeague*len(leagues), nil, true)
+	val, err, _ := sportsPublicGroup.Do(CacheKeySports, func() (interface{}, error) {
+		var cached SportsResponse
+		if cacheGetJSON(ctx, CacheKeySports, &cached) {
+			return cached, nil
+		}
+		leagues := allEnabledLeagueNames(ctx)
+		games, qErr := queryGamesByLeagues(ctx, leagues, PublicSportsPerLeague*len(leagues), nil, true)
+		if qErr != nil {
+			return nil, qErr
+		}
+		meta, _ := loadLeagueMeta(ctx, leagues)
+		built := SportsResponse{Sports: games, Meta: SportsMeta{Leagues: meta}}
+		cacheSetJSON(ctx, CacheKeySports, built, SportsCacheTTL)
+		return built, nil
+	})
 	if err != nil {
 		return SportsResponse{}, false, err
 	}
-	meta, _ := loadLeagueMeta(ctx, leagues)
-	resp = SportsResponse{Sports: games, Meta: SportsMeta{Leagues: meta}}
-	cacheSetJSON(ctx, CacheKeySports, resp, SportsCacheTTL)
-	return resp, false, nil
+	return val.(SportsResponse), false, nil
 }
 
 // leagueStatus holds the per-league activity computed from the games table.
@@ -432,12 +471,67 @@ func loadLeagueMeta(ctx context.Context, names []string) ([]LeagueMeta, error) {
 		return []LeagueMeta{}, nil
 	}
 
+	// Share one cached all-leagues meta map across users when Redis is available
+	// so per-user 10s cache misses don't repeat the games GROUP BY aggregate.
+	if platform.Rdb != nil {
+		if allMeta, err := loadAllLeagueMetaCached(ctx); err == nil {
+			out := make([]LeagueMeta, 0, len(names))
+			for _, name := range names {
+				if m, ok := allMeta[name]; ok {
+					out = append(out, m)
+				}
+			}
+			return out, nil
+		}
+	}
+
+	return queryLeagueMeta(ctx, names)
+}
+
+func loadAllLeagueMetaCached(ctx context.Context) (map[string]LeagueMeta, error) {
+	var cached map[string]LeagueMeta
+	if cacheGetJSON(ctx, CacheKeySportsLeagueMeta, &cached) {
+		return cached, nil
+	}
+	val, err, _ := sportsMetaGroup.Do(CacheKeySportsLeagueMeta, func() (interface{}, error) {
+		var hit map[string]LeagueMeta
+		if cacheGetJSON(ctx, CacheKeySportsLeagueMeta, &hit) {
+			return hit, nil
+		}
+		list, qErr := queryLeagueMeta(ctx, nil)
+		if qErr != nil {
+			return nil, qErr
+		}
+		byName := make(map[string]LeagueMeta, len(list))
+		for _, m := range list {
+			byName[m.Name] = m
+		}
+		cacheSetJSON(ctx, CacheKeySportsLeagueMeta, byName, SportsCacheTTL)
+		return byName, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return val.(map[string]LeagueMeta), nil
+}
+
+func queryLeagueMeta(ctx context.Context, names []string) ([]LeagueMeta, error) {
 	currentMonth := int32(time.Now().Month())
 
-	rows, err := platform.DBPool.Query(ctx, `
-		SELECT name, offseason_months, last_poll_success_at
-		FROM tracked_leagues
-		WHERE name = ANY($1)`, names)
+	var (
+		rows pgx.Rows
+		err  error
+	)
+	if len(names) > 0 {
+		rows, err = platform.DBPool.Query(ctx, `
+			SELECT name, offseason_months, last_poll_success_at
+			FROM tracked_leagues
+			WHERE name = ANY($1)`, names)
+	} else {
+		rows, err = platform.DBPool.Query(ctx, `
+			SELECT name, offseason_months, last_poll_success_at
+			FROM tracked_leagues`)
+	}
 	if err != nil {
 		log.Printf("[Sports] loadLeagueMeta tracked_leagues query failed: %v", err)
 		return []LeagueMeta{}, err
@@ -762,13 +856,19 @@ func queryGamesByLeagues(ctx context.Context, leagues []string, limit int, favor
 					) AS side_rn
 				FROM games
 				WHERE league = ANY($1) AND %s
+			),
+			latest_standings_season AS (
+				SELECT league, max(season) AS season
+				FROM standings
+				WHERE league = ANY($1) AND team_name <> ''
+				GROUP BY league
 			)
-			SELECT id, league, COALESCE(sport, ''), external_game_id, COALESCE(link, ''),
+			SELECT id, g.league, COALESCE(sport, ''), external_game_id, COALESCE(link, ''),
 				home_team_name, COALESCE(home_team_logo, ''), COALESCE(home_team_score::text, ''), COALESCE(home_team_code, ''),
 				away_team_name, COALESCE(away_team_logo, ''), COALESCE(away_team_score::text, ''), COALESCE(away_team_code, ''),
 				start_time, COALESCE(short_detail, ''), state,
 				COALESCE(status_short, ''), COALESCE(status_long, ''),
-				COALESCE(timer, ''), COALESCE(venue, ''), COALESCE(season, ''), g.updated_at`+standingsColumns+`
+				COALESCE(timer, ''), COALESCE(venue, ''), COALESCE(g.season, ''), g.updated_at`+standingsColumns+`
 			FROM ranked g`+standingsJoin+`
 			WHERE (upcoming_side AND side_rn <= %d)
 			   OR (NOT upcoming_side AND side_rn <= %d)
@@ -781,14 +881,20 @@ func queryGamesByLeagues(ctx context.Context, leagues []string, limit int, favor
 	} else {
 		// No per-league cap. Show every game for every selected league.
 		query = fmt.Sprintf(`
-			SELECT id, league, COALESCE(sport, ''), external_game_id, COALESCE(link, ''),
+			WITH latest_standings_season AS (
+				SELECT league, max(season) AS season
+				FROM standings
+				WHERE league = ANY($1) AND team_name <> ''
+				GROUP BY league
+			)
+			SELECT id, g.league, COALESCE(sport, ''), external_game_id, COALESCE(link, ''),
 				home_team_name, COALESCE(home_team_logo, ''), COALESCE(home_team_score::text, ''), COALESCE(home_team_code, ''),
 				away_team_name, COALESCE(away_team_logo, ''), COALESCE(away_team_score::text, ''), COALESCE(away_team_code, ''),
 				start_time, COALESCE(short_detail, ''), state,
 				COALESCE(status_short, ''), COALESCE(status_long, ''),
-				COALESCE(timer, ''), COALESCE(venue, ''), COALESCE(season, ''), g.updated_at`+standingsColumns+`
+				COALESCE(timer, ''), COALESCE(venue, ''), COALESCE(g.season, ''), g.updated_at`+standingsColumns+`
 			FROM games g`+standingsJoin+`
-			WHERE league = ANY($1) AND %s
+			WHERE g.league = ANY($1) AND %s
 			ORDER BY
 				CASE state WHEN 'in' THEN 0 WHEN 'pre' THEN 1 ELSE 2 END,
 				CASE WHEN home_team_name = ANY($2) OR away_team_name = ANY($2) THEN 0 ELSE 1 END,
@@ -859,6 +965,61 @@ func standingFrom(c [9]*int) *TeamStanding {
 // back (REL-235). Same join, same presence rule as scanGames; a side with
 // no row stays absent, as it is in the polled payload. A lookup failure
 // leaves the record as it came -- a stale chip beats a dropped event.
+func loadLeagueStandingsMap(ctx context.Context, league string) (map[string]TeamStanding, error) {
+	cacheKey := CacheKeySportsStandingsMapPrefix + league
+	var cached map[string]TeamStanding
+	if cacheGetJSON(ctx, cacheKey, &cached) {
+		return cached, nil
+	}
+	val, err, _ := sportsStandingsMapGroup.Do(cacheKey, func() (interface{}, error) {
+		var hit map[string]TeamStanding
+		if cacheGetJSON(ctx, cacheKey, &hit) {
+			return hit, nil
+		}
+		if platform.DBPool == nil {
+			return map[string]TeamStanding{}, nil
+		}
+		rows, qErr := platform.DBPool.Query(ctx, `
+			WITH latest_standings_season AS (
+				SELECT max(season) AS season
+				FROM standings
+				WHERE league = $1 AND team_name <> ''
+			)
+			SELECT s.team_name, s.rank, s.wins, s.losses, s.draws, s.points,
+			       s.goal_diff, s.points_for, s.points_against, s.otl
+			FROM standings s
+			JOIN latest_standings_season ls ON s.season = ls.season
+			WHERE s.league = $1 AND s.team_name <> ''`, league)
+		if qErr != nil {
+			return nil, qErr
+		}
+		defer rows.Close()
+
+		byTeam := make(map[string]TeamStanding)
+		for rows.Next() {
+			var team string
+			var cols [9]*int
+			if err := rows.Scan(&team, &cols[0], &cols[1], &cols[2], &cols[3], &cols[4], &cols[5], &cols[6], &cols[7], &cols[8]); err != nil {
+				return nil, fmt.Errorf("scan standings map for %s: %w", league, err)
+			}
+			if st := standingFrom(cols); st != nil {
+				if _, exists := byTeam[team]; !exists {
+					byTeam[team] = *st
+				}
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		cacheSetJSON(ctx, cacheKey, byTeam, standingsMapCacheTTL)
+		return byTeam, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return val.(map[string]TeamStanding), nil
+}
+
 func AttachStandings(ctx context.Context, record map[string]interface{}) {
 	league, _ := record["league"].(string)
 	home, _ := record["home_team_name"].(string)
@@ -866,10 +1027,38 @@ func AttachStandings(ctx context.Context, record map[string]interface{}) {
 	if league == "" || home == "" || away == "" {
 		return
 	}
+	// Fast path: resolve standings from the per-league Redis cache (1h TTL) so
+	// a Sequin CDC batch of N games never triggers N Postgres queries.
+	if platform.Rdb != nil {
+		if byTeam, err := loadLeagueStandingsMap(ctx, league); err == nil {
+			delete(record, "home_standing")
+			delete(record, "away_standing")
+			if s, ok := byTeam[home]; ok {
+				copyS := s
+				record["home_standing"] = &copyS
+			}
+			if s, ok := byTeam[away]; ok {
+				copyS := s
+				record["away_standing"] = &copyS
+			}
+			return
+		} else {
+			log.Printf("[Sports] cached standings lookup for CDC game %v failed: %v", record["id"], err)
+		}
+	}
+	if platform.DBPool == nil {
+		return
+	}
 	var h, a [9]*int
 	// standingsColumns opens with the comma that follows a games SELECT
 	// list; here it is the whole list.
-	err := platform.DBPool.QueryRow(ctx, `SELECT`+standingsColumns[1:]+`
+	err := platform.DBPool.QueryRow(ctx, `
+		WITH latest_standings_season AS (
+			SELECT $1::text AS league, max(season) AS season
+			FROM standings
+			WHERE league = $1 AND team_name <> ''
+		)
+		SELECT`+standingsColumns[1:]+`
 		FROM (SELECT $1::text AS league, $2::text AS home_team_name, $3::text AS away_team_name) g`+standingsJoin,
 		league, home, away).Scan(
 		&h[0], &h[1], &h[2], &h[3], &h[4], &h[5], &h[6], &h[7], &h[8],

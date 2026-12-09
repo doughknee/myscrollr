@@ -85,4 +85,32 @@ func TestProtectedRoutesRejectSuspendedAndExpiredTokens(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("rejects access_token cookie fallback", func(t *testing.T) {
+		checkErr = nil
+		before := hits
+		req := httptest.NewRequest("POST", "/protected", nil)
+		req.Header.Set("Cookie", "access_token="+valid)
+		resp, err := app.Test(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 401 || hits != before {
+			t.Fatalf("cookie fallback allowed: status=%d hits=%d", resp.StatusCode, hits-before)
+		}
+	})
+
+	t.Run("fails closed when LOGTO_URL or API_URL is unset", func(t *testing.T) {
+		checkErr = nil
+		t.Setenv("API_URL", "")
+		if _, _, err := ValidateToken(valid); err == nil {
+			t.Fatal("expected error when API_URL is empty")
+		}
+		t.Setenv("API_URL", "https://api.example")
+		t.Setenv("LOGTO_URL", "")
+		if _, _, err := ValidateToken(valid); err == nil {
+			t.Fatal("expected error when LOGTO_URL is empty")
+		}
+	})
 }

@@ -81,19 +81,19 @@ export function DesktopProof({
           transition={{ duration: 0.6, ease: EASE }}
           className="flex flex-wrap items-end justify-between gap-8 pb-3 pt-12"
         >
-          <h2 className="type-display m-0 text-[clamp(34px,4vw,52px)]">
+          <h2 className="type-display m-0 text-[32px] sm:text-[48px]">
             This is the app.
             <br />
-            <span className="text-primary">Not a mockup.</span>
+            <span className="text-primary-ink">Not a mockup.</span>
           </h2>
-          <p className="m-0 mb-1.5 max-w-[400px] text-[15px] text-base-content/60 [text-wrap:pretty]">
+          <p className="m-0 mb-1.5 max-w-[400px] text-base text-base-content/75 [text-wrap:pretty]">
             The bar, drawn by the same code that runs on your desktop: a score
             lands, the page turns. The bar at the edge of this page is that code
             too, live.
           </p>
         </motion.div>
         <div className="grid items-start gap-10 pb-14 pt-7 md:grid-cols-[220px_1fr]">
-          <div className="flex flex-col gap-[22px] font-mono text-xs leading-[1.6] text-base-content/55 md:pt-[18px]">
+          <div className="flex flex-col gap-5 font-mono text-xs leading-[1.6] text-base-content/75 md:pt-4">
             {ANNOTATIONS.map(([head, body], i) => (
               <motion.div
                 key={head}
@@ -106,7 +106,7 @@ export function DesktopProof({
                   delay: 0.2 + i * 0.12,
                 }}
               >
-                <span className="text-primary">{head}</span>
+                <span className="font-semibold text-primary-ink">{head}</span>
                 <br />
                 {body}
               </motion.div>
@@ -130,7 +130,7 @@ export function DesktopProof({
               alt={LOOP_ALT}
               className="hidden h-auto w-full rounded-[8px] border border-hairline motion-reduce:block"
             />
-            <div className="flex flex-wrap justify-between gap-2 px-1 pt-3 font-mono text-[10px] uppercase tracking-[0.12em] text-base-content/45">
+            <div className="flex flex-wrap justify-between gap-2 px-1 pt-3 font-mono text-xs uppercase tracking-[0.1em] text-base-content/70">
               <span>FIG. 01 — THE BAR · A SCORE, THEN THE SWIPE</span>
               <span>LOOP · NO EDITS</span>
             </div>

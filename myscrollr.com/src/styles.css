@@ -89,7 +89,8 @@
   --color-error: #ef4444;
 
   /* Light-mode base palette */
-  --color-primary-content: #ffffff;
+  --color-primary-content: #090b10;
+  --color-primary-ink: #047857;
   --color-secondary-content: #ffffff;
   --color-accent-content: #ffffff;
   --color-info-content: #ffffff;
@@ -145,7 +146,8 @@
    ========================================================================== */
 
 .dark {
-  --color-primary-content: #141420;
+  --color-primary-content: #090b10;
+  --color-primary-ink: #34d399;
   --color-secondary-content: #141420;
   --color-accent-content: #141420;
   --color-info-content: #141420;
@@ -192,7 +194,8 @@
   --glow-info-subtle: rgba(0, 184, 219, 0.02);
   /* Terminal-editorial decorations */
   --scanline-color: rgba(26, 27, 46, 0.02);
-  --outline-stroke: #059669;
+  --outline-stroke: #047857;
+  --outline-fill: color-mix(in srgb, #047857 12%, transparent);
   --ghost-stroke: #c4c6d4;
 }
 
@@ -204,6 +207,7 @@
   --glow-info-subtle: rgba(0, 212, 255, 0.04);
   --scanline-color: rgba(226, 226, 236, 0.012);
   --outline-stroke: #34d399;
+  --outline-fill: transparent;
   --ghost-stroke: #2e2e42;
 }
 
@@ -231,10 +235,12 @@
   --color-hairline: #ccd0da;
   --color-hairline-minor: color-mix(in srgb, #ccd0da 55%, #e6e9ef);
   --color-primary: #40a02b;
+  --color-primary-ink: #2b7a1a;
   --color-secondary: #d20f39;
   --color-info: #04a5e5;
   --color-accent: #8839ef;
-  --outline-stroke: #40a02b;
+  --outline-stroke: #2b7a1a;
+  --outline-fill: color-mix(in srgb, #2b7a1a 12%, transparent);
   --ghost-stroke: #9ca0b0;
 }
 .dark[data-theme-family='catppuccin'] {
@@ -251,10 +257,12 @@
   --color-hairline: #313244;
   --color-hairline-minor: color-mix(in srgb, #313244 55%, #181825);
   --color-primary: #a6e3a1;
+  --color-primary-ink: #a6e3a1;
   --color-secondary: #f38ba8;
   --color-info: #89dceb;
   --color-accent: #cba6f7;
   --outline-stroke: #a6e3a1;
+  --outline-fill: transparent;
   --ghost-stroke: #45475a;
 }
 
@@ -273,10 +281,12 @@
   --color-hairline: #c2c2b2;
   --color-hairline-minor: color-mix(in srgb, #c2c2b2 55%, #efefe6);
   --color-primary: #2a9d6f;
+  --color-primary-ink: #187551;
   --color-secondary: #c43a3a;
   --color-info: #2a8aa5;
   --color-accent: #7a52d8;
-  --outline-stroke: #2a9d6f;
+  --outline-stroke: #187551;
+  --outline-fill: color-mix(in srgb, #187551 12%, transparent);
   --ghost-stroke: #a8a89a;
 }
 .dark[data-theme-family='dracula'] {
@@ -293,10 +303,12 @@
   --color-hairline: #44475a;
   --color-hairline-minor: color-mix(in srgb, #44475a 55%, #21222c);
   --color-primary: #50fa7b;
+  --color-primary-ink: #50fa7b;
   --color-secondary: #ff5555;
   --color-info: #8be9fd;
   --color-accent: #bd93f9;
   --outline-stroke: #50fa7b;
+  --outline-fill: transparent;
   --ghost-stroke: #6272a4;
 }
 
@@ -315,10 +327,12 @@
   --color-hairline: #c4c8da;
   --color-hairline-minor: color-mix(in srgb, #c4c8da 55%, #d5d6dc);
   --color-primary: #2e7de9;
+  --color-primary-ink: #1d5bbf;
   --color-secondary: #f52a65;
   --color-info: #007197;
   --color-accent: #9854f1;
-  --outline-stroke: #2e7de9;
+  --outline-stroke: #1d5bbf;
+  --outline-fill: color-mix(in srgb, #1d5bbf 12%, transparent);
   --ghost-stroke: #8990af;
 }
 .dark[data-theme-family='tokyo-night'] {
@@ -335,10 +349,12 @@
   --color-hairline: #2f334d;
   --color-hairline-minor: color-mix(in srgb, #2f334d 55%, #16161e);
   --color-primary: #7aa2f7;
+  --color-primary-ink: #7aa2f7;
   --color-secondary: #f7768e;
   --color-info: #7dcfff;
   --color-accent: #bb9af7;
   --outline-stroke: #7aa2f7;
+  --outline-fill: transparent;
   --ghost-stroke: #414868;
 }
 
@@ -357,10 +373,12 @@
   --color-hairline: #d8dee9;
   --color-hairline-minor: color-mix(in srgb, #d8dee9 55%, #e5e9f0);
   --color-primary: #5e81ac;
+  --color-primary-ink: #395a82;
   --color-secondary: #bf616a;
   --color-info: #5d8eaf;
   --color-accent: #9c6c8d;
-  --outline-stroke: #5e81ac;
+  --outline-stroke: #395a82;
+  --outline-fill: color-mix(in srgb, #395a82 12%, transparent);
   --ghost-stroke: #9aa3b4;
 }
 .dark[data-theme-family='nord'] {
@@ -377,10 +395,12 @@
   --color-hairline: #3b4252;
   --color-hairline-minor: color-mix(in srgb, #3b4252 55%, #292e39);
   --color-primary: #88c0d0;
+  --color-primary-ink: #88c0d0;
   --color-secondary: #bf616a;
   --color-info: #81a1c1;
   --color-accent: #b48ead;
   --outline-stroke: #88c0d0;
+  --outline-fill: transparent;
   --ghost-stroke: #4c566a;
 }
 
@@ -399,10 +419,13 @@
   --color-hairline: #ebdbb2;
   --color-hairline-minor: color-mix(in srgb, #ebdbb2 55%, #f2e5bc);
   --color-primary: #79740e;
+  --color-primary-content: #ffffff;
+  --color-primary-ink: #5c5808;
   --color-secondary: #9d0006;
   --color-info: #076678;
   --color-accent: #8f3f71;
-  --outline-stroke: #79740e;
+  --outline-stroke: #5c5808;
+  --outline-fill: color-mix(in srgb, #5c5808 12%, transparent);
   --ghost-stroke: #a89984;
 }
 .dark[data-theme-family='gruvbox'] {
@@ -419,10 +442,13 @@
   --color-hairline: #3c3836;
   --color-hairline-minor: color-mix(in srgb, #3c3836 55%, #282828);
   --color-primary: #b8bb26;
+  --color-primary-content: #090b10;
+  --color-primary-ink: #b8bb26;
   --color-secondary: #fb4934;
   --color-info: #83a598;
   --color-accent: #d3869b;
   --outline-stroke: #b8bb26;
+  --outline-fill: transparent;
   --ghost-stroke: #504945;
 }
 
@@ -462,8 +488,9 @@
 
 @supports (-webkit-text-stroke: 1px black) {
   .type-outline {
-    color: transparent;
-    -webkit-text-stroke: 1.5px var(--outline-stroke);
+    color: var(--outline-fill, transparent);
+    -webkit-text-stroke: 1.75px var(--outline-stroke);
+    paint-order: stroke fill;
   }
   .type-ghost {
     color: transparent;
@@ -908,7 +935,7 @@ pre,
 
 @layer base {
   a {
-    @apply text-primary transition-colors duration-200;
+    @apply text-primary-ink transition-colors duration-200;
   }
 
   a:hover {

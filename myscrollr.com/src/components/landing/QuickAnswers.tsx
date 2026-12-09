@@ -52,13 +52,13 @@ export function QuickAnswers({
               >
                 {String(i + 1).padStart(2, '0')}
               </div>
-              <h3 className="type-display relative m-0 mb-3 max-w-[86%] text-[clamp(19px,1.7vw,24px)]">
-                <span className="mr-3 font-mono text-xs font-normal tracking-[0.1em] text-primary">
+              <h3 className="type-display relative m-0 mb-3 max-w-[86%] text-xl">
+                <span className="mr-3 font-mono text-xs font-semibold tracking-[0.1em] text-primary-ink">
                   Q.{String(i + 1).padStart(2, '0')}
                 </span>
                 {f.question}
               </h3>
-              <div className="relative text-[14.5px] leading-relaxed text-base-content/60 [text-wrap:pretty]">
+              <div className="relative text-sm leading-relaxed text-base-content/75 [text-wrap:pretty]">
                 {f.answer}
                 {i === last && (
                   <span

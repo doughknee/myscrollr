@@ -244,14 +244,35 @@ func invalidateUserCatalogCache(ctx context.Context, userSub string) {
 }
 
 // invalidateAllCatalogCaches drops every per-user catalog cache entry.
-// Used on the broad janitor cleanup. Implemented as a SCAN+DEL so we
-// don't rely on knowing which users currently have cached entries.
+// Used on the broad janitor cleanup. Implemented as a batched SCAN+UNLINK so
+// Redis doesn't pay one synchronous round trip per key.
 func invalidateAllCatalogCaches(ctx context.Context) {
-	prefix := CacheKeyRSSCatalog + ":"
-	iter := platform.Rdb.Scan(ctx, 0, prefix+"*", 0).Iterator()
-	for iter.Next(ctx) {
-		platform.Rdb.Del(ctx, iter.Val())
+	if platform.Rdb == nil {
+		return
 	}
+	const (
+		scanCount = 1000
+		batchSize = 100
+	)
+	prefix := CacheKeyRSSCatalog + ":"
+	iter := platform.Rdb.Scan(ctx, 0, prefix+"*", scanCount).Iterator()
+	batch := make([]string, 0, batchSize)
+	flush := func() {
+		if len(batch) == 0 {
+			return
+		}
+		if err := platform.Rdb.Unlink(ctx, batch...).Err(); err != nil {
+			log.Printf("[RSS] catalog cache unlink batch failed: %v", err)
+		}
+		batch = batch[:0]
+	}
+	for iter.Next(ctx) {
+		batch = append(batch, iter.Val())
+		if len(batch) >= batchSize {
+			flush()
+		}
+	}
+	flush()
 	if err := iter.Err(); err != nil {
 		log.Printf("[RSS] catalog cache scan-delete failed: %v", err)
 	}

@@ -18,7 +18,7 @@ export function TerminalHero() {
     <PageHeader
       size="lg"
       eyebrowLeft="／／ LIVE DESKTOP TICKER"
-      eyebrowRight="FREE · OPEN SOURCE · MACOS / WINDOWS / LINUX"
+      eyebrowRight="FREE · OPEN SOURCE · MAC / WIN / LINUX"
       line1="Your live desktop ticker"
       line2="for everything you follow"
       sub={
@@ -63,12 +63,10 @@ function HeroActions() {
           whileHover={{ y: -2 }}
           whileTap={{ scale: 0.97 }}
           transition={{ type: 'spring', stiffness: 400, damping: 25 }}
-          className="relative cursor-pointer rounded-[4px] bg-primary px-8 py-4 font-bold text-primary-content shadow-[0_0_60px_color-mix(in_srgb,var(--color-primary)_18%,transparent)] transition-[filter] duration-150 hover:brightness-110"
+          className="relative inline-flex min-h-[48px] cursor-pointer items-center justify-center rounded-[4px] bg-primary px-6 py-3.5 text-base font-bold text-primary-content shadow-[0_0_60px_color-mix(in_srgb,var(--color-primary)_18%,transparent)] transition-[filter] duration-150 hover:brightness-105 sm:px-8"
         >
           {label}
-          {/* Corner sticker — dark ink chip with the accent text, the
-              inverse of the button (same pairing as the bar chips).
-              Springs in slightly overshot once the header settles. */}
+          {/* Corner sticker — high-contrast inverted ink chip */}
           <motion.span
             initial={{ scale: 0, rotate: -18 }}
             animate={{ scale: 1, rotate: 7 }}
@@ -78,7 +76,7 @@ function HeroActions() {
               damping: 16,
               delay: 0.55,
             }}
-            className="absolute -right-2.5 -top-2.5 rounded-[3px] bg-base-100 px-2 py-0.5 font-mono text-[10px] font-semibold tracking-[0.14em] text-primary shadow-[0_2px_8px_rgba(0,0,0,.35)]"
+            className="absolute -right-2.5 -top-3 rounded-[3px] bg-base-content px-2 py-0.5 font-mono text-xs font-bold tracking-[0.1em] text-base-100 shadow-[0_2px_8px_rgba(0,0,0,.35)]"
           >
             FREE
           </motion.span>
@@ -92,12 +90,12 @@ function HeroActions() {
               .getElementById('catalog')
               ?.scrollIntoView({ behavior: 'smooth' })
           }
-          className="cursor-pointer rounded-[4px] border border-base-content/25 px-[26px] py-4 font-semibold text-base-content transition-colors duration-150 hover:border-primary hover:text-base-content"
+          className="inline-flex min-h-[48px] cursor-pointer items-center justify-center rounded-[4px] border border-base-content/30 px-5 py-3.5 text-base font-semibold text-base-content transition-colors duration-150 hover:border-primary-ink hover:text-base-content sm:px-6"
         >
           See the widgets ↓
         </button>
       </div>
-      <div className="text-left font-mono text-xs leading-[1.7] text-base-content/45 sm:text-right">
+      <div className="text-left font-mono text-xs leading-[1.7] text-base-content/70 sm:text-right">
         {'the ticker is already running at the bottom of this page ↓'}
         <br />
         {"that's the app. it stays on top of everything, including this site"}

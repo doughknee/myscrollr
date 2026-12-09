@@ -10,13 +10,11 @@ metadata:
     # TLS via cert-manager
     cert-manager.io/cluster-issuer: letsencrypt-prod
 
-    # SSE support: disable buffering, long timeouts
-    nginx.ingress.kubernetes.io/proxy-buffering: "off"
-    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
-    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
-
-    # Allow large request bodies (file uploads, bulk operations)
-    nginx.ingress.kubernetes.io/proxy-body-size: "10m"
+    # Standard API timeouts and body cap (SSE long-lived streams live on
+    # scrollr-ingress-sse below so normal endpoints don't hold 1h connections).
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "60"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "60"
+    nginx.ingress.kubernetes.io/proxy-body-size: "4m"
 spec:
   tls:
     - hosts:
@@ -61,12 +59,52 @@ spec:
                 port:
                   number: 3000
 
-    # Core API (gateway for all backend traffic)
+    # Core API (gateway for all backend traffic; /internal/support/* is
+    # intentionally reachable by external osTicket automation via
+    # SCROLLR_WEBHOOK_SECRET header auth).
     - host: api.myscrollr.com
       http:
         paths:
           - path: /
             pathType: Prefix
+            backend:
+              service:
+                name: core-api
+                port:
+                  number: 8080
+---
+# Dedicated Ingress for Server-Sent Events streams so proxy-buffering=off and
+# 3600s timeouts apply only to streaming endpoints, not the entire API surface.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: scrollr-ingress-sse
+  namespace: scrollr
+  annotations:
+    kubernetes.io/ingress.class: nginx
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-body-size: "1m"
+spec:
+  tls:
+    - hosts:
+        - api.myscrollr.com
+      secretName: scrollr-tls
+  rules:
+    - host: api.myscrollr.com
+      http:
+        paths:
+          - path: /events
+            pathType: Exact
+            backend:
+              service:
+                name: core-api
+                port:
+                  number: 8080
+          - path: /admin/support/stream
+            pathType: Exact
             backend:
               service:
                 name: core-api

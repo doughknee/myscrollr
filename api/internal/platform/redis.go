@@ -39,6 +39,34 @@ func PublishRaw(channel string, data []byte) error {
 	return Rdb.Publish(context.Background(), channel, data).Err()
 }
 
+// PubMessage pairs a Redis pub/sub channel with its pre-serialised payload.
+type PubMessage struct {
+	Channel string
+	Data    []byte
+}
+
+// PublishMessages publishes multiple channel/payload pairs in a single Redis
+// pipeline round-trip. Returns the first publish error encountered.
+func PublishMessages(ctx context.Context, msgs []PubMessage) error {
+	if len(msgs) == 0 {
+		return nil
+	}
+	pipe := Rdb.Pipeline()
+	for _, m := range msgs {
+		pipe.Publish(ctx, m.Channel, m.Data)
+	}
+	cmds, err := pipe.Exec(ctx)
+	if err != nil && err != redis.Nil {
+		return err
+	}
+	for _, cmd := range cmds {
+		if cmd.Err() != nil {
+			return cmd.Err()
+		}
+	}
+	return nil
+}
+
 // PublishBatch publishes the same payload to multiple Redis channels in a single
 // pipeline round-trip. Returns the number of errors encountered.
 func PublishBatch(channels []string, data []byte) int {
@@ -75,7 +103,7 @@ func PSubscribe(ctx context.Context, patterns ...string) *redis.PubSub {
 // Called after widget CRUD or preference updates to ensure the next poll gets fresh data.
 func InvalidateDashboardCache(userSub string) {
 	if err := Rdb.Del(context.Background(), RedisDashboardCachePrefix+userSub).Err(); err != nil {
-		log.Printf("[Cache] Failed to invalidate dashboard cache for %s: %v", userSub, err)
+		log.Printf("[Cache] Failed to invalidate dashboard cache for %s: %v", HashUserSub(userSub), err)
 	}
 }
 

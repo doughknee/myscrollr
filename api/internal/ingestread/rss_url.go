@@ -21,6 +21,45 @@ var blockedFeedNetworks = []netip.Prefix{
 	netip.MustParsePrefix("3fff::/20"),
 }
 
+// isNumericOrHexIPLabel reports whether a hostname label looks like a decimal,
+// octal, or hexadecimal IPv4 component (e.g. "0x7f", "0177", "1").
+func isNumericOrHexIPLabel(label string) bool {
+	if label == "" {
+		return false
+	}
+	if strings.HasPrefix(label, "0x") {
+		if len(label) == 2 {
+			return false
+		}
+		for i := 2; i < len(label); i++ {
+			c := label[i]
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+				return false
+			}
+		}
+		return true
+	}
+	for i := 0; i < len(label); i++ {
+		if label[i] < '0' || label[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isObfuscatedIPv4Host(host string) bool {
+	parts := strings.Split(host, ".")
+	if len(parts) == 0 || len(parts) > 4 {
+		return false
+	}
+	for _, p := range parts {
+		if !isNumericOrHexIPLabel(p) {
+			return false
+		}
+	}
+	return true
+}
+
 func validateFeedURL(raw string) error {
 	if len(raw) > 4096 {
 		return fmt.Errorf("RSS feed URL is too long")
@@ -44,10 +83,10 @@ func validateFeedURL(raw string) error {
 		}
 		return nil
 	}
-	if !strings.Contains(host, ".") || !strings.ContainsAny(host, "abcdefghijklmnopqrstuvwxyz") {
+	if !strings.Contains(host, ".") || !strings.ContainsAny(host, "abcdefghijklmnopqrstuvwxyz") || isObfuscatedIPv4Host(host) {
 		return fmt.Errorf("RSS feed destination must be a public hostname")
 	}
-	for _, suffix := range []string{"localhost", "local", "internal", "svc", "cluster.local"} {
+	for _, suffix := range []string{"localhost", "local", "localdomain", "lan", "home.arpa", "internal", "svc", "cluster.local", "corp"} {
 		if host == suffix || strings.HasSuffix(host, "."+suffix) {
 			return fmt.Errorf("RSS feed destination must be public")
 		}

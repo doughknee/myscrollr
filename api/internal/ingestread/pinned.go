@@ -220,14 +220,20 @@ func pinnedGame(ctx context.Context, leagues []string, team string) interface{} 
 		return nil
 	}
 	rows, err := platform.DBPool.Query(ctx, `
-		SELECT id, league, COALESCE(sport, ''), external_game_id, COALESCE(link, ''),
+		WITH latest_standings_season AS (
+			SELECT league, max(season) AS season
+			FROM standings
+			WHERE league = ANY($1) AND team_name <> ''
+			GROUP BY league
+		)
+		SELECT id, g.league, COALESCE(sport, ''), external_game_id, COALESCE(link, ''),
 			home_team_name, COALESCE(home_team_logo, ''), COALESCE(home_team_score::text, ''), COALESCE(home_team_code, ''),
 			away_team_name, COALESCE(away_team_logo, ''), COALESCE(away_team_score::text, ''), COALESCE(away_team_code, ''),
 			start_time, COALESCE(short_detail, ''), state,
 			COALESCE(status_short, ''), COALESCE(status_long, ''),
-			COALESCE(timer, ''), COALESCE(venue, ''), COALESCE(season, ''), g.updated_at`+standingsColumns+`
+			COALESCE(timer, ''), COALESCE(venue, ''), COALESCE(g.season, ''), g.updated_at`+standingsColumns+`
 		FROM games g`+standingsJoin+`
-		WHERE league = ANY($1)
+		WHERE g.league = ANY($1)
 		  AND (home_team_name = $2 OR away_team_name = $2)
 		  AND `+notStaleUpcoming+`
 		ORDER BY

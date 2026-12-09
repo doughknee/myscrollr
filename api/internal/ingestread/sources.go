@@ -234,9 +234,35 @@ func proxyIngestionHealth(c *fiber.Ctx, internalURL string) error {
 
 // --- Small JSON cache helpers shared by local sources ---
 
+// cacheGetRaw retrieves raw cached JSON bytes from Redis without decoding.
+// Returns (bytes, true) on a usable hit.
+func cacheGetRaw(ctx context.Context, key string) ([]byte, bool) {
+	if platform.Rdb == nil {
+		return nil, false
+	}
+	val, err := platform.Rdb.Get(ctx, key).Bytes()
+	if err != nil || len(val) == 0 {
+		return nil, false
+	}
+	return val, true
+}
+
+// cacheSetRaw stores pre-serialized JSON bytes in Redis with an expiration.
+func cacheSetRaw(ctx context.Context, key string, data []byte, expiration time.Duration) {
+	if platform.Rdb == nil {
+		return
+	}
+	if err := platform.Rdb.Set(ctx, key, data, expiration).Err(); err != nil {
+		log.Printf("[Sources] Failed to set cache for %s: %v", key, err)
+	}
+}
+
 // cacheGetJSON retrieves and deserializes a value from Redis. Returns
 // true on a usable hit.
 func cacheGetJSON(ctx context.Context, key string, target interface{}) bool {
+	if platform.Rdb == nil {
+		return false
+	}
 	val, err := platform.Rdb.Get(ctx, key).Result()
 	if err != nil {
 		return false
@@ -246,12 +272,13 @@ func cacheGetJSON(ctx context.Context, key string, target interface{}) bool {
 
 // cacheSetJSON serializes and stores a value in Redis with an expiration.
 func cacheSetJSON(ctx context.Context, key string, value interface{}, expiration time.Duration) {
+	if platform.Rdb == nil {
+		return
+	}
 	data, err := json.Marshal(value)
 	if err != nil {
 		log.Printf("[Sources] Failed to marshal cache data for %s: %v", key, err)
 		return
 	}
-	if err := platform.Rdb.Set(ctx, key, data, expiration).Err(); err != nil {
-		log.Printf("[Sources] Failed to set cache for %s: %v", key, err)
-	}
+	cacheSetRaw(ctx, key, data, expiration)
 }

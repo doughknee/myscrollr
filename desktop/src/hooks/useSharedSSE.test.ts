@@ -198,3 +198,106 @@ describe("useSharedSSE after a sign-out mid-start", () => {
     expect(startCalls()).toBe(0);
   });
 });
+
+describe("useSharedSSE stopSSE during pending startSSE", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.mocked(invoke).mockClear();
+    vi.mocked(getValidToken).mockClear();
+    h.owns = true;
+    h.token = "tok";
+    h.signedOut = false;
+  });
+  afterEach(() => {
+    vi.mocked(getValidToken).mockImplementation(async () => h.token);
+    vi.useRealTimers();
+  });
+
+  it("cancels an in-flight startSSE when stopSSE is called before getValidToken resolves", async () => {
+    let resolveToken!: (value: string | null) => void;
+    vi.mocked(getValidToken).mockImplementation(
+      () => new Promise<string | null>((res) => { resolveToken = res; }),
+    );
+
+    const { result } = renderHook(() => useSharedSSE({ tickerShown: true }));
+    // Flush elect() up to the pending getValidToken() await.
+    await act(async () => {});
+    expect(startCalls()).toBe(0);
+
+    // Stop while startSSE is still awaiting getValidToken().
+    await act(async () => {
+      await result.current.stopSSE();
+    });
+
+    // Late token resolution must NOT call start_sse or schedule any retry.
+    await act(async () => {
+      resolveToken("late-tok");
+      await Promise.resolve();
+    });
+    expect(startCalls()).toBe(0);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120_000);
+    });
+    expect(startCalls()).toBe(0);
+  });
+
+  it("does not schedule a retry when a stopped in-flight startSSE resolves to null", async () => {
+    let resolveToken!: (value: string | null) => void;
+    vi.mocked(getValidToken).mockImplementationOnce(
+      () => new Promise<string | null>((res) => { resolveToken = res; }),
+    );
+
+    const { result } = renderHook(() => useSharedSSE({ tickerShown: true }));
+    await act(async () => {});
+
+    await act(async () => {
+      await result.current.stopSSE();
+    });
+
+    await act(async () => {
+      resolveToken(null);
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120_000);
+    });
+    expect(startCalls()).toBe(0);
+  });
+
+  it("ignores a stale startSSE resolution after stopSSE + fresh startSSE", async () => {
+    const resolvers: Array<(value: string | null) => void> = [];
+    vi.mocked(getValidToken).mockImplementation(
+      () => new Promise<string | null>((res) => { resolvers.push(res); }),
+    );
+
+    const { result } = renderHook(() => useSharedSSE({ tickerShown: true }));
+    await act(async () => {});
+    expect(resolvers).toHaveLength(1);
+
+    await act(async () => {
+      await result.current.stopSSE();
+      void result.current.startSSE();
+    });
+    expect(resolvers).toHaveLength(2);
+
+    // First (stale) start finishes first with a token — must be ignored.
+    await act(async () => {
+      resolvers[0]("stale-tok");
+      await Promise.resolve();
+    });
+    expect(startCalls()).toBe(0);
+
+    // Second (current) start finishes — starts once with fresh-tok.
+    await act(async () => {
+      resolvers[1]("fresh-tok");
+      await Promise.resolve();
+    });
+    expect(startCalls()).toBe(1);
+    expect(invoke).toHaveBeenLastCalledWith("start_sse", {
+      token: "fresh-tok",
+      apiBase: "http://x",
+    });
+  });
+});

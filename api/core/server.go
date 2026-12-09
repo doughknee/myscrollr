@@ -209,8 +209,11 @@ func (s *Server) setupRoutes() {
 	s.App.Post("/extension/token/refresh", extLimit, accounts.HandleExtensionTokenRefresh)
 
 	// The "I did it" page that finishes a stalled desktop release
-	// (SCROLLR-305). No JWT: OPS_RELEASE_KEY in the query gates all three,
-	// and a wrong key 404s like an unknown route.
+	// (SCROLLR-305). No JWT: OPS_RELEASE_KEY via X-Ops-Key / Authorization
+	// header or HttpOnly session cookie (obtained via /ops/release/unlock or
+	// POST /ops/release/session, never query string) gates the release routes.
+	s.App.Get("/ops/release/unlock", ops.HandleReleaseUnlock)
+	s.App.Post("/ops/release/session", ops.HandleReleaseSession)
 	s.App.Get("/ops/release", ops.HandleReleasePage)
 	s.App.Post("/ops/release/finish", ops.HandleReleaseFinish)
 	s.App.Get("/ops/release/status", ops.HandleReleaseStatus)

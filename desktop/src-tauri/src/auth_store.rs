@@ -26,6 +26,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager};
 use tokio::sync::{Mutex, RwLock};
 
@@ -137,6 +138,21 @@ struct RefreshBlob {
     user_sub: Option<String>,
     expires_at: i64,
     refreshed_at: Option<i64>,
+    /// Short SHA-256 hex digest binding `ENTRY_ACCESS` to this `RefreshBlob`
+    /// so a stale or mismatched access slot is detected and discarded on read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    access_hash: Option<String>,
+}
+
+/// 128-bit (32 hex char) SHA-256 prefix of an access token for `RefreshBlob` binding.
+fn access_token_hash(token: &str) -> String {
+    use std::fmt::Write as _;
+    let digest = Sha256::digest(token.as_bytes());
+    let mut hex = String::with_capacity(32);
+    for b in &digest[..16] {
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
 }
 
 struct SplitBackend<S: Slots> {
@@ -165,13 +181,23 @@ impl<S: Slots> TokenBackend for SplitBackend<S> {
         };
         let blob: RefreshBlob = serde_json::from_str(&raw)
             .map_err(|e| Self::unavailable(format!("corrupt keyring payload: {e}")))?;
-        let access = self
+        let mut access = self
             .slots
             .get(ENTRY_ACCESS)
             .ok()
             .flatten()
             .unwrap_or_default();
-        // No stored access token: report it expired so the first caller refreshes.
+        if !access.is_empty() {
+            if let Some(expected) = blob.access_hash.as_deref() {
+                if access_token_hash(&access) != expected {
+                    log::warn!(
+                        "[auth] discarding mismatched keyring access token; forcing refresh"
+                    );
+                    access.clear();
+                }
+            }
+        }
+        // No stored (or matching) access token: report it expired so the first caller refreshes.
         let have_access = !access.is_empty();
         Ok(StoredTokens {
             access_token: access,
@@ -183,11 +209,14 @@ impl<S: Slots> TokenBackend for SplitBackend<S> {
     }
 
     fn write(&self, tokens: &StoredTokens) -> Result<(), BackendError> {
+        let access_hash =
+            (!tokens.access_token.is_empty()).then(|| access_token_hash(&tokens.access_token));
         let blob = serde_json::to_string(&RefreshBlob {
             refresh_token: tokens.refresh_token.clone(),
             user_sub: tokens.user_sub.clone(),
             expires_at: tokens.expires_at,
             refreshed_at: tokens.refreshed_at,
+            access_hash,
         })
         .map_err(|e| Self::unavailable(format!("serialize tokens: {e}")))?;
         self.slots.set(ENTRY_REFRESH, &blob).map_err(Self::unavailable)?;
@@ -1115,6 +1144,58 @@ mod tests {
         assert!(b.slots.get(ENTRY_REFRESH).unwrap().is_some());
         b.delete().unwrap();
         assert!(matches!(b.read(), Err(BackendError::NotFound)));
+    }
+
+    #[test]
+    fn split_backend_discards_stale_or_mismatched_access_token() {
+        let b = SplitBackend { slots: CappedSlots(Default::default()) };
+        let session_a = StoredTokens {
+            access_token: "access-for-user-a".into(),
+            refresh_token: Some("refresh-a".into()),
+            expires_at: now_ms() + 3_600_000,
+            user_sub: Some("user-a".into()),
+            refreshed_at: Some(now_ms()),
+        };
+        let session_b = StoredTokens {
+            access_token: "access-for-user-b".into(),
+            refresh_token: Some("refresh-b".into()),
+            expires_at: now_ms() + 7_200_000,
+            user_sub: Some("user-b".into()),
+            refreshed_at: Some(now_ms()),
+        };
+
+        b.write(&session_b).unwrap();
+        // Simulate a partial write / crash where ENTRY_ACCESS still holds an
+        // older session's token while ENTRY_REFRESH moved to session_b.
+        b.slots.set(ENTRY_ACCESS, &session_a.access_token).unwrap();
+
+        let read_back = b.read().unwrap();
+        assert!(read_back.access_token.is_empty(), "mismatched access token must be discarded");
+        assert_eq!(read_back.expires_at, 0, "mismatched access token must report expired");
+        assert_eq!(read_back.refreshed_at, None);
+        assert_eq!(read_back.refresh_token, session_b.refresh_token);
+        assert_eq!(read_back.user_sub, session_b.user_sub);
+    }
+
+    #[test]
+    fn split_backend_accepts_legacy_refresh_blob_without_access_hash() {
+        let b = SplitBackend { slots: CappedSlots(Default::default()) };
+        let expires = now_ms() + 3_600_000;
+        let legacy_blob = serde_json::json!({
+            "refreshToken": "rt-legacy",
+            "userSub": "u-legacy",
+            "expiresAt": expires,
+            "refreshedAt": null
+        })
+        .to_string();
+        b.slots.set(ENTRY_REFRESH, &legacy_blob).unwrap();
+        b.slots.set(ENTRY_ACCESS, "tok-legacy").unwrap();
+
+        let read_back = b.read().unwrap();
+        assert_eq!(read_back.access_token, "tok-legacy");
+        assert_eq!(read_back.refresh_token.as_deref(), Some("rt-legacy"));
+        assert_eq!(read_back.expires_at, expires);
+        assert_eq!(read_back.user_sub.as_deref(), Some("u-legacy"));
     }
 
     fn serve_once(body: String, delay_ms: u64) -> (String, std::thread::JoinHandle<()>) {
