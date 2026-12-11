@@ -95,6 +95,11 @@ const CONTRACT: &[(&str, &[(&str, &str)])] = &[
         ("season_format", "character varying"),
         ("offseason_months", "ARRAY"),
     ]),
+    ("user_widgets", &[
+        ("widget_type", "text"),
+        ("enabled", "boolean"),
+        ("config", "jsonb"),
+    ]),
 ];
 
 #[tokio::test]
