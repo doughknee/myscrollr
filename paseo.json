@@ -1,0 +1,24 @@
+{
+  "scripts": {
+    "site": {
+      "type": "service",
+      "command": "npm --prefix myscrollr.com run dev -- --port $PASEO_PORT"
+    },
+    "desktop": {
+      "type": "service",
+      "command": "npm --prefix desktop run dev -- --port $PASEO_PORT"
+    },
+    "test:site": {
+      "command": "npm --prefix myscrollr.com test"
+    },
+    "test:desktop": {
+      "command": "npm --prefix desktop test"
+    },
+    "build:site": {
+      "command": "npm --prefix myscrollr.com run build"
+    },
+    "build:desktop": {
+      "command": "npm --prefix desktop run build"
+    }
+  }
+}

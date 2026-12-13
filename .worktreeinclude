@@ -1,0 +1,4 @@
+# Local environment files copied into new Paseo worktrees (matches api/.env, desktop/.env, myscrollr.com/.env)
+.env
+.env.local
+.env.*.local
