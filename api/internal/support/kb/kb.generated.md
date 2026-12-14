@@ -4,9 +4,9 @@
 
 This is the authoritative product reference for support replies. Anything stated here is ground truth; the Policies section says what may and may not be repeated to a user.
 
-Current desktop version: **1.8.0**.
+Current desktop version: **1.9.0**.
 
-<!-- source: github.com/doughknee/myscrollr/releases (newest published desktop release per channel) @ desktop-v1.8.0 -->
+<!-- source: github.com/doughknee/myscrollr/releases (newest published desktop release per channel) @ desktop-v1.9.0 -->
 
 ## Policies
 
@@ -785,8 +785,18 @@ Order matters here. Today the page opens with *Scroll mode*, which is the fourth
 
 ## Recent release notes
 
-<!-- source: github.com/doughknee/myscrollr/releases @ desktop-v1.8.0 -->
+<!-- source: github.com/doughknee/myscrollr/releases @ desktop-v1.9.0 -->
 The last 8 published releases, newest first, as users read them.
+
+### Scrollr 1.9.0 — One-Click Uplink & 14-Day Free Trial (`desktop-v1.9.0`, 2026-12-14)
+
+#### What's New in Scrollr 1.9.0
+
+- **1-Click Upgrade & Live Unlock:** Upgrade straight from the desktop app without logging in again in your browser or restarting Scrollr — your ticker unlocks immediately over your live connection.
+- **14-Day Free Trial (No Card Required):** Ready to add a 4th widget? Start a 14-day Uplink Unlimited trial right inside the widget catalog with no credit card. If you don't subscribe when it ends, nothing is charged and extra widgets are simply paused (never deleted).
+- **Simpler Uplink Pricing:** One Uplink Unlimited plan at **$6.99/mo** or **$59/yr**. All themes and window pinning remain free, and any existing saved multi-monitor or Fill-display setups are grandfathered.
+
+See the [full changelog](https://github.com/doughknee/myscrollr/commits/desktop-v1.9.0) for details.
 
 ### Scrollr 1.8.0 — Fill your display (`desktop-v1.8.0`, 2026-12-01)
 
@@ -873,11 +883,3 @@ Website error reports no longer include sign-in navigation details, and automate
 Profile email changes are temporarily unavailable while a verified mailbox-change flow is built. Display-name changes, sign-in, and existing feeds remain available.
 
 Discord support actions now require Administrator or Manage Server permission. Staff can also use the website support console.
-
-### Server update - Complete feed data cleanup (`server-2026.10.23.1`, 2026-10-23)
-
-Account data exports now include your saved custom feeds, with their names, categories, URLs, and saved dates.
-
-When an account is permanently deleted after the existing undo period, its saved-feed associations and creator attribution are removed too. Shared feeds, articles, and other users' settings remain intact.
-
-This is a server update; no desktop download is required.
