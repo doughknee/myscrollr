@@ -16,7 +16,7 @@ export const FAQ_ITEMS: Array<FAQItem> = [
   {
     question: 'Is Scrollr free?',
     answer:
-      'Yes. Your bar has room for three pages on the free tier (each widget is one page), and Clock and Weather sit on its edge for free. No account is required to download or look around; sign in to add live data widgets and sync settings. Uplink plans fit more pages, from $6.67/mo.',
+      'Yes. Your bar has room for three pages on the free tier (each widget is one page), and Clock and Weather sit on its edge for free. No account is required to download or look around; sign in to add live data widgets and sync settings. Uplink removes the page limit: $6.99/mo, or $59/yr ($4.92/mo) billed annually.',
   },
   {
     question: "Does it affect my computer's performance?",

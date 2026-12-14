@@ -390,7 +390,7 @@ export default function SubscriptionStatus({
           </button>
         )}
 
-        {/* Active / Trialing: manage, change plan, cancel */}
+        {/* Active / Trialing: manage (card, invoices, monthly/annual) + cancel */}
         {(subscription.status === 'active' ||
           subscription.status === 'trialing') &&
           !subscription.lifetime && (
@@ -404,14 +404,6 @@ export default function SubscriptionStatus({
                 <CreditCard size={12} />
                 {openingPortal ? 'Opening...' : 'Manage Subscription'}
               </button>
-              <Link
-                to="/uplink"
-                search={{ session_id: undefined }}
-                className="flex-1 flex items-center justify-center gap-1.5 py-2.5 text-xs font-semibold border border-base-content/10 rounded-lg
-                         text-base-content/40 hover:text-primary hover:border-primary/30 transition-colors"
-              >
-                Change Plan <ArrowRight size={12} />
-              </Link>
               <button
                 onClick={() => setShowCancelModal(true)}
                 disabled={canceling}
@@ -427,7 +419,7 @@ export default function SubscriptionStatus({
             </>
           )}
 
-        {/* Canceling: manage (to resume) + change plan */}
+        {/* Canceling: manage (to resume) */}
         {subscription.status === 'canceling' && !subscription.lifetime && (
           <>
             <button
@@ -439,14 +431,6 @@ export default function SubscriptionStatus({
               <CreditCard size={12} />
               {openingPortal ? 'Opening...' : 'Resume Subscription'}
             </button>
-            <Link
-              to="/uplink"
-              search={{ session_id: undefined }}
-              className="flex-1 flex items-center justify-center gap-1.5 py-2.5 text-xs font-semibold border border-base-content/10 rounded-lg
-                         text-base-content/40 hover:text-primary hover:border-primary/30 transition-colors"
-            >
-              Change Plan <ArrowRight size={12} />
-            </Link>
           </>
         )}
 

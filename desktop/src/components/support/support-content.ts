@@ -61,12 +61,12 @@ export const FAQ_ITEMS: FAQItem[] = [
   {
     question: "How does live data work vs. polling?",
     answer:
-      "Every plan gets the same persistent SSE connection, so updates arrive the instant data changes on the server. Polling is the fallback for when that connection drops, and it is faster on paid plans: 60s on Free, 30s on Uplink, 10s on Uplink Pro (Ultimate polls at 30s because SSE carries it). The current mode shows in the title bar next to the Pin button — a green dot means Live, a normal dot means Polling.",
+      "Every plan gets the same persistent SSE connection, so updates arrive the instant data changes on the server. Polling is the fallback for when that connection drops: every 60 seconds on Free, every 30 seconds on Uplink. The current mode shows in the title bar next to the Pin button — a green dot means Live, a normal dot means Polling.",
   },
   {
-    question: "What's the difference between Uplink tiers?",
+    question: "What's the difference between Free and Uplink?",
     answer:
-      "Plans differ by how many widgets run at once, and how many ticker rows you get. Free: 3 widgets, 1 row. Uplink: 6 widgets, 2 rows. Uplink Pro: 12 widgets, 3 rows. Uplink Ultimate: unlimited widgets, 3 rows with per-row speed and direction. Every plan gets every widget and unlimited items inside each one.",
+      "The plans differ by how many widgets run at once. Free: 3 widgets. Uplink: unlimited. Clock and Weather sit on the edge of the bar and are free on both. Every plan gets every widget and unlimited items inside each one; Uplink adds priority support and early access to new builds. If your account shows an older plan name (Uplink Pro or Uplink Ultimate), it is unlimited too and keeps working as it is.",
   },
 ];
 
@@ -137,7 +137,7 @@ export const TROUBLESHOOTING_ARTICLES: TroubleshootingArticle[] = [
       "Yesterday's games still showing as live",
     ],
     steps: [
-      "Scores stream live over SSE on every plan. If that connection drops the app falls back to polling, which is plan-based: 60s on Free, 30s on Uplink, 10s on Uplink Pro.",
+      "Scores stream live over SSE on every plan. If that connection drops the app falls back to polling: every 60 seconds on Free, every 30 seconds on Uplink.",
       "Check your current delivery mode in the title bar (next to the Pin button) — green dot is Live, normal dot is Polling.",
       "Try switching to a different widget and back.",
     ],
@@ -254,12 +254,12 @@ export const BILLING_FAQ: FAQItem[] = [
   {
     question: "What happens when my trial ends?",
     answer:
-      "Your card is charged automatically at the plan rate you selected during checkout. During the trial, you get full Uplink Ultimate access regardless of which plan you chose.",
+      "Your card is charged automatically at the rate you selected during checkout, monthly or annual. During the trial you get full Uplink access.",
   },
   {
     question: "Can I change my plan?",
     answer:
-      "Yes. Upgrades take effect immediately with prorated billing. Downgrades take effect at the end of your current billing period.",
+      "There is one paid plan, Uplink, billed monthly or annually. Open \"Manage Subscription\" on your Account page (avatar chip in the sidebar footer) to see your billing options or cancel. An older plan (Uplink Pro or Uplink Ultimate) keeps working as it is.",
   },
   {
     question: "How do I update my payment method?",

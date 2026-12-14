@@ -40,8 +40,18 @@ data:
   LOGTO_SUPER_USER_ROLE_ID: "saaf40fy2iaxu1bwhy0m8"
 
   # Stripe price IDs (not secret) — LIVE mode
+  # STRIPE_PRICE_MONTHLY / _ANNUAL are the ONLY prices a customer can buy.
+  # They still hold the old $9.99/mo and $79.99/yr prices: when the $6.99/mo
+  # and $59/yr prices exist in Stripe, put their IDs here (and in the
+  # VITE_STRIPE_PRICE_* build secrets). Until then checkout charges the old
+  # amounts.
   STRIPE_PRICE_MONTHLY: "price_1TMyBUFk6czwHVgrocQKaBHD"
   STRIPE_PRICE_ANNUAL: "price_1TMyBUFk6czwHVgr2AysFrfL"
+  # The old $9.99/mo and $79.99/yr prices existing subscribers renew on. Not
+  # purchasable; they keep those renewals mapped to monthly/annual after the
+  # two lines above change. Leave these as they are.
+  STRIPE_PRICE_LEGACY_MONTHLY: "price_1TMyBUFk6czwHVgrocQKaBHD"
+  STRIPE_PRICE_LEGACY_ANNUAL: "price_1TMyBUFk6czwHVgr2AysFrfL"
   # $999 one-time, permanent Ultimate (repriced 2026-07-02). The old $399
   # price (price_1TMyBWFk6czwHVgr5Y2xteB7) stays purchasable until this
   # deploys — archive it in the Stripe dashboard afterwards.

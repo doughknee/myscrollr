@@ -5,10 +5,12 @@ import { Suspense, lazy, useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, CheckCircle2, Loader2, ShieldAlert } from 'lucide-react'
 
 import type { SubscriptionStatus, TierLimitsResponse } from '@/api/client'
+import type { SubLookup } from '@/lib/uplinkCta'
 import { seo } from '@/lib/seo'
 import { faqPage, organization, productOffers } from '@/lib/structured-data'
 import { EASE } from '@/lib/animations'
 import { FALLBACK_LIMITS } from '@/lib/fallbackTierLimits'
+import { uplinkCta } from '@/lib/uplinkCta'
 import { useScrollrAuth } from '@/hooks/useScrollrAuth'
 import { useGetToken } from '@/hooks/useGetToken'
 import { billingApi, tierLimitsApi } from '@/api/client'
@@ -239,17 +241,6 @@ const MONTHLY_LABEL = `$${UPLINK_PRICING.monthly.price}/MO`
 const ANNUAL_LABEL = `$${UPLINK_PRICING.annual.price}/YR`
 const ANNUAL_SAVINGS = UPLINK_PRICING.annual.savings
 
-function hasActivePaidSubscription(sub: SubscriptionStatus | null): boolean {
-  if (!sub) return false
-  if (sub.lifetime) return true
-  if (sub.plan === 'free') return false
-  return (
-    sub.status === 'active' ||
-    sub.status === 'trialing' ||
-    sub.status === 'canceling'
-  )
-}
-
 // ── Hooks ──────────────────────────────────────────────────────
 
 function useTierLimits(): TierLimitsResponse {
@@ -357,26 +348,66 @@ function UplinkPage() {
   // Annual is the default view: it is the plan we want most people on.
   const [billingPeriod, setBillingPeriod] = useState<PlanKey>('annual')
   const [currentSub, setCurrentSub] = useState<SubscriptionStatus | null>(null)
+  const [subLookup, setSubLookup] = useState<SubLookup>('idle')
+  const [openingPortal, setOpeningPortal] = useState(false)
   const [planChangeError, setPlanChangeError] = useState<string | null>(null)
   const [showTrialCancelModal, setShowTrialCancelModal] = useState(false)
   const [trialCanceling, setTrialCanceling] = useState(false)
   const [openFaq, setOpenFaq] = useState<number | null>(null)
 
-  const isAlreadyPaid = hasActivePaidSubscription(currentSub)
   const isTrialing = currentSub?.status === 'trialing'
-  const hadPriorSub = currentSub?.had_prior_sub ?? false
+  const cta = uplinkCta({
+    isAuthenticated,
+    sub: currentSub,
+    lookup: subLookup,
+  })
 
-  // Fetch subscription status on mount (when authenticated)
+  // Nothing to click for a lifetime member, while the portal opens, or until
+  // a signed-in account's subscription is known (a subscriber must never be
+  // shown a checkout button for the moment the lookup is in flight).
+  const uplinkButtonBusy =
+    cta.kind === 'lifetime' || openingPortal || subLookup === 'loading'
+
+  // Fetch subscription status on mount (when authenticated). A failed lookup
+  // is remembered: the page must not promise a trial it could not confirm.
   useEffect(() => {
     if (!isAuthenticated) {
       setCurrentSub(null)
+      setSubLookup('idle')
       return
     }
+    let cancelled = false
+    setSubLookup('loading')
     billingApi
       .getSubscription(getToken)
-      .then(setCurrentSub)
-      .catch(() => {})
+      .then((sub) => {
+        if (cancelled) return
+        setCurrentSub(sub)
+        setSubLookup('loaded')
+      })
+      .catch(() => {
+        if (!cancelled) setSubLookup('error')
+      })
+    return () => {
+      cancelled = true
+    }
   }, [isAuthenticated, getToken, checkoutSuccess])
+
+  // Existing subscribers manage what they have in the Stripe billing portal
+  // (card, invoices, monthly/annual, cancel) instead of a second checkout.
+  const openBillingPortal = async () => {
+    setPlanChangeError(null)
+    setOpeningPortal(true)
+    try {
+      const { url } = await billingApi.createPortalSession(getToken)
+      window.location.href = url
+    } catch (err) {
+      setPlanChangeError(
+        err instanceof Error ? err.message : 'Failed to open billing portal',
+      )
+      setOpeningPortal(false)
+    }
+  }
 
   const handleSelectUplink = (plan: PlanKey) => {
     if (!isAuthenticated) {
@@ -394,13 +425,6 @@ function UplinkPage() {
       interval: plan,
       perMonth: periodPricing.perMonth,
     })
-  }
-
-  const getUplinkCtaLabel = (): string => {
-    if (currentSub?.lifetime) return 'Lifetime active'
-    if (isTrialing) return 'Trial active'
-    if (isAlreadyPaid) return 'Current plan'
-    return hadPriorSub ? 'Subscribe to Uplink' : 'Start 7-day free trial'
   }
 
   const billingTabs: Array<{ id: PlanKey; label: string }> = [
@@ -427,7 +451,6 @@ function UplinkPage() {
         >
           <CheckoutModal
             plan={checkoutPlan}
-            hasTrial={!hadPriorSub}
             getToken={getToken}
             onSuccess={() => {
               setCheckoutPlan(null)
@@ -798,22 +821,34 @@ function UplinkPage() {
 
                 <button
                   type="button"
-                  disabled={isAlreadyPaid}
-                  onClick={() => handleSelectUplink(billingPeriod)}
+                  disabled={uplinkButtonBusy}
+                  onClick={() =>
+                    cta.kind === 'manage'
+                      ? void openBillingPortal()
+                      : handleSelectUplink(billingPeriod)
+                  }
                   className={`mt-auto block rounded-[4px] bg-primary py-[13px] text-center text-[15px] font-bold text-primary-content transition-[filter] hover:brightness-110 ${
-                    isAlreadyPaid
+                    uplinkButtonBusy
                       ? 'cursor-default opacity-50'
                       : 'cursor-pointer'
                   }`}
                 >
-                  {getUplinkCtaLabel()}
+                  {openingPortal ? 'Opening…' : cta.label}
                 </button>
 
-                {!isAlreadyPaid && (
-                  <div className="pt-2.5 text-center font-mono text-[10.5px] text-base-content/45">
-                    {hadPriorSub
-                      ? `${billingPeriod === 'annual' ? ANNUAL_LABEL : MONTHLY_LABEL} · CANCEL ANYTIME`
-                      : `7 DAYS FREE, THEN ${billingPeriod === 'annual' ? ANNUAL_LABEL : MONTHLY_LABEL}`}
+                {cta.kind !== 'lifetime' && (
+                  <div
+                    className={`pt-2.5 text-center font-mono text-[10.5px] ${
+                      currentSub?.status === 'past_due'
+                        ? 'text-error'
+                        : 'text-base-content/45'
+                    }`}
+                  >
+                    {cta.kind === 'manage'
+                      ? cta.note
+                      : cta.trial
+                        ? `7 DAYS FREE, THEN ${billingPeriod === 'annual' ? ANNUAL_LABEL : MONTHLY_LABEL}`
+                        : `${billingPeriod === 'annual' ? ANNUAL_LABEL : MONTHLY_LABEL} · CANCEL ANYTIME`}
                   </div>
                 )}
               </motion.div>

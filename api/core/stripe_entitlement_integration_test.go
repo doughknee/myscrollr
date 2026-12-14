@@ -290,7 +290,7 @@ func postSubscribeWith(t *testing.T, sub, setupIntentID string) (int, string) {
 	t.Helper()
 	app := asUser(fiber.MethodPost, "/checkout/subscribe", sub, billing.HandleConfirmSubscription)
 	req := httptest.NewRequest(fiber.MethodPost, "/checkout/subscribe",
-		strings.NewReader(`{"setup_intent_id":"`+setupIntentID+`","price_id":"price_ultimate_monthly_t"}`))
+		strings.NewReader(`{"setup_intent_id":"`+setupIntentID+`","price_id":"price_monthly_t"}`))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := app.Test(req, -1)
 	if err != nil {
@@ -343,8 +343,8 @@ func TestIntegrationSubscribeActiveGrantsWithIdempotencyKey(t *testing.T) {
 	if status != fiber.StatusOK {
 		t.Fatalf("status = %d (%s), want 200", status, body)
 	}
-	if stripeStub.idempotencyKey != "subscribe-seti_1-price_ultimate_monthly_t" {
-		t.Errorf("Idempotency-Key = %q, want subscribe-seti_1-price_ultimate_monthly_t", stripeStub.idempotencyKey)
+	if stripeStub.idempotencyKey != "subscribe-seti_1-price_monthly_t" {
+		t.Errorf("Idempotency-Key = %q, want subscribe-seti_1-price_monthly_t", stripeStub.idempotencyKey)
 	}
 	if len(stripeStub.canceled) != 0 {
 		t.Errorf("canceled at Stripe = %v, want none", stripeStub.canceled)
@@ -353,8 +353,8 @@ func TestIntegrationSubscribeActiveGrantsWithIdempotencyKey(t *testing.T) {
 		t.Errorf("assigned roles = %v, want [%s:%s]", got, sub, stubRoleUltimate)
 	}
 	row := readStripeCustomer(t, sub)
-	if row.Plan != "ultimate_monthly" || row.Status != "active" || row.SubscriptionID == nil || *row.SubscriptionID != "sub_new" {
-		t.Errorf("row = %+v, want ultimate_monthly active sub_new", row)
+	if row.Plan != "monthly" || row.Status != "active" || row.SubscriptionID == nil || *row.SubscriptionID != "sub_new" {
+		t.Errorf("row = %+v, want monthly active sub_new", row)
 	}
 }
 
@@ -421,6 +421,10 @@ func TestIntegrationSubscriptionPageKeepsRowThroughStripeError(t *testing.T) {
 			if missing {
 				if !strings.Contains(string(body), `"plan":"free"`) || row.Plan != "free" || row.SubscriptionID != nil {
 					t.Errorf("body = %s, row = %+v; want the row reset to free", body, row)
+				}
+				// It did subscribe once: the reset must not hand it a second trial.
+				if !strings.Contains(string(body), `"had_prior_sub":true`) {
+					t.Errorf("body = %s, want had_prior_sub true after the reset", body)
 				}
 				return
 			}
@@ -520,7 +524,7 @@ func TestIntegrationStripeCustomerReplacedOnlyWhenMissing(t *testing.T) {
 			})
 
 			app := asUser(fiber.MethodPost, "/checkout/setup-intent", sub, billing.HandleCreateSetupIntent)
-			req := httptest.NewRequest(fiber.MethodPost, "/checkout/setup-intent", strings.NewReader(`{"price_id":"price_ultimate_monthly_t"}`))
+			req := httptest.NewRequest(fiber.MethodPost, "/checkout/setup-intent", strings.NewReader(`{"price_id":"price_monthly_t"}`))
 			req.Header.Set("Content-Type", "application/json")
 			resp, err := app.Test(req, -1)
 			if err != nil {
@@ -578,5 +582,178 @@ func TestIntegrationConcurrentSubscribesCreateOne(t *testing.T) {
 	}
 	if ok != 1 || conflict != 1 {
 		t.Errorf("statuses = %v, want one 200 and one 409", statuses)
+	}
+}
+
+// =============================================================================
+// Pricing reset (2026-12): one plan on sale, older plans still billed
+// =============================================================================
+
+// postJSONAs posts body to handler as the given user and returns status + body.
+func postJSONAs(t *testing.T, sub, path, body string, h fiber.Handler) (int, string) {
+	t.Helper()
+	req := httptest.NewRequest(fiber.MethodPost, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := asUser(fiber.MethodPost, path, sub, h).Test(req, -1)
+	if err != nil {
+		t.Fatalf("POST %s: %v", path, err)
+	}
+	out, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(out)
+}
+
+// failOnAnyStripeCall stubs Stripe so that reaching it at all fails the test.
+func failOnAnyStripeCall(t *testing.T) {
+	t.Helper()
+	stubStripeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected Stripe call %s %s", r.Method, r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","code":"resource_missing","message":"No such subscription"}}`))
+	})
+}
+
+// A past-due subscription is still a live Stripe subscription. Every way of
+// starting a new one is refused before Stripe is touched, with the message
+// that sends the customer to fix the card on the one they have.
+func TestIntegrationPastDueCannotStartSecondSubscription(t *testing.T) {
+	liveSubscriptionBlocksCheckout(t, "past_due", "Update your payment method")
+}
+
+// A subscription set to cancel still runs to the end of its paid period. It
+// is resumed from the billing portal, never doubled up with a second one.
+func TestIntegrationCancelingCannotStartSecondSubscription(t *testing.T) {
+	liveSubscriptionBlocksCheckout(t, "canceling", "Resume it")
+}
+
+func liveSubscriptionBlocksCheckout(t *testing.T, status, wantMessage string) {
+	t.Helper()
+	setupIntegrationDB(t)
+	logto := newLogtoStub(t)
+	setStripePriceEnv(t)
+	sub := "user_" + status + "_buy"
+	seedStripeCustomer(t, sub, "cus_"+status+"_buy", "monthly", status, false)
+	testsupport.MustExec(t, `UPDATE stripe_customers SET stripe_subscription_id = 'sub_failing' WHERE logto_sub = $1`, sub)
+	failOnAnyStripeCall(t)
+
+	for _, tc := range []struct {
+		path, body string
+		handler    fiber.Handler
+	}{
+		{"/checkout/session", `{"price_id":"price_annual_t"}`, billing.HandleCreateCheckoutSession},
+		{"/checkout/setup-intent", `{"price_id":"price_annual_t"}`, billing.HandleCreateSetupIntent},
+		{"/checkout/subscribe", `{"setup_intent_id":"seti_1","price_id":"price_annual_t"}`, billing.HandleConfirmSubscription},
+	} {
+		status, body := postJSONAs(t, sub, tc.path, tc.body, tc.handler)
+		if status != fiber.StatusConflict {
+			t.Errorf("%s: status = %d (%s), want 409", tc.path, status, body)
+		}
+		if !strings.Contains(body, wantMessage) {
+			t.Errorf("%s: body = %s, want it to contain %q", tc.path, body, wantMessage)
+		}
+	}
+	row := readStripeCustomer(t, sub)
+	if row.Plan != "monthly" || row.Status != status || row.SubscriptionID == nil || *row.SubscriptionID != "sub_failing" {
+		t.Errorf("row = %+v, want the %s subscription untouched", row, status)
+	}
+	if got := logto.assignedRoles(); len(got) != 0 {
+		t.Errorf("assigned roles = %v, want none", got)
+	}
+}
+
+// Retired prices (Pro, Ultimate, lifetime, the old Uplink prices) are still
+// recognised for renewals, but nobody can buy or switch to one.
+func TestIntegrationRetiredPricesCannotBePurchased(t *testing.T) {
+	setupIntegrationDB(t)
+	newLogtoStub(t)
+	setStripePriceEnv(t)
+	t.Setenv("STRIPE_PRICE_LEGACY_MONTHLY", "price_legacy_monthly_t")
+	t.Setenv("STRIPE_PRICE_LEGACY_ANNUAL", "price_legacy_annual_t")
+	const sub = "user_retired_price"
+	seedStripeCustomer(t, sub, "cus_retired_price", "free", "canceled", false)
+	failOnAnyStripeCall(t)
+
+	for _, price := range []string{
+		"price_pro_monthly_t", "price_pro_annual_t",
+		"price_ultimate_monthly_t", "price_ultimate_annual_t",
+		"price_legacy_monthly_t", "price_legacy_annual_t",
+		"price_lifetime_t", "price_made_up",
+	} {
+		for _, tc := range []struct {
+			path, body string
+			handler    fiber.Handler
+		}{
+			{"/checkout/session", `{"price_id":"` + price + `"}`, billing.HandleCreateCheckoutSession},
+			{"/checkout/setup-intent", `{"price_id":"` + price + `"}`, billing.HandleCreateSetupIntent},
+			{"/checkout/subscribe", `{"setup_intent_id":"seti_1","price_id":"` + price + `"}`, billing.HandleConfirmSubscription},
+		} {
+			if status, body := postJSONAs(t, sub, tc.path, tc.body, tc.handler); status != fiber.StatusBadRequest {
+				t.Errorf("%s with %s: status = %d (%s), want 400", tc.path, price, status, body)
+			}
+		}
+	}
+	if row := readStripeCustomer(t, sub); row.Plan != "free" || row.SubscriptionID != nil {
+		t.Errorf("row = %+v, want untouched", row)
+	}
+}
+
+// A renewal on a retired price keeps its plan name once the current price IDs
+// have replaced it in STRIPE_PRICE_MONTHLY/ANNUAL.
+func TestIntegrationLegacyPriceRenewalKeepsItsPlan(t *testing.T) {
+	setupIntegrationDB(t)
+	logto := newLogtoStub(t)
+	setStripePriceEnv(t)
+	t.Setenv("STRIPE_PRICE_LEGACY_ANNUAL", "price_legacy_annual_t")
+	const sub = "user_legacy_annual"
+	seedStripeCustomer(t, sub, "cus_legacy_annual", "annual", "active", false)
+	testsupport.MustExec(t, `UPDATE stripe_customers SET stripe_subscription_id = 'sub_legacy' WHERE logto_sub = $1`, sub)
+
+	if err := deliverSubscriptionUpdate(t, `{"id": "sub_legacy", "object": "subscription", "status": "active",
+		"cancel_at_period_end": false, "customer": "cus_legacy_annual",
+		"items": {"object": "list", "data": [{"id": "si_1", "object": "subscription_item",
+			"current_period_end": 1781136000, "price": {"id": "price_legacy_annual_t", "object": "price"}}]}}`); err != nil {
+		t.Fatalf("handler: %v", err)
+	}
+	if row := readStripeCustomer(t, sub); row.Plan != "annual" || row.Status != "active" {
+		t.Errorf("row = %+v, want annual/active (not unknown)", row)
+	}
+	if got := logto.assignedRoles(); len(got) != 1 || got[0] != sub+":"+stubRoleUltimate {
+		t.Errorf("assigned roles = %v, want [%s:%s]", got, sub, stubRoleUltimate)
+	}
+}
+
+// A lifetime member's subscription page never asks Stripe about a leftover
+// subscription ID and never lets its absence reset the row to free.
+func TestIntegrationSubscriptionPageNeverResetsLifetime(t *testing.T) {
+	setupIntegrationDB(t)
+	const sub = "user_life_page"
+	// A member who held an annual subscription before going lifetime: the old
+	// plan, a stale status and the old subscription ID are all still on the row.
+	seedStripeCustomer(t, sub, "cus_life_page", "annual", "past_due", true)
+	testsupport.MustExec(t, `UPDATE stripe_customers SET stripe_subscription_id = 'sub_gone' WHERE logto_sub = $1`, sub)
+	failOnAnyStripeCall(t)
+
+	resp, err := asUser(fiber.MethodGet, "/users/me/subscription", sub, billing.HandleGetSubscription).
+		Test(httptest.NewRequest(fiber.MethodGet, "/users/me/subscription", nil), -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	var body struct {
+		Plan     string `json:"plan"`
+		Status   string `json:"status"`
+		Lifetime bool   `json:"lifetime"`
+		Amount   int64  `json:"amount"`
+		Interval string `json:"interval"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatalf("decode %s: %v", raw, err)
+	}
+	if body.Plan != "lifetime" || body.Status != "active" || !body.Lifetime || body.Amount != 0 || body.Interval != "" {
+		t.Errorf("body = %s, want lifetime/active with no recurring amount", raw)
+	}
+	row := readStripeCustomer(t, sub)
+	if !row.Lifetime || row.Plan != "annual" || row.SubscriptionID == nil || *row.SubscriptionID != "sub_gone" {
+		t.Errorf("row = %+v, want the lifetime row untouched", row)
 	}
 }
