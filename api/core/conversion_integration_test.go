@@ -3,8 +3,11 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -217,5 +220,107 @@ func TestIntegrationSubscriptionEndKeepsRunningTrial(t *testing.T) {
 	}
 	if got := enabledWidgets(t, sub); !got["sports_nba"] {
 		t.Errorf("widgets = %v, want none paused while the trial runs", got)
+	}
+}
+
+// SCROLLR-507: someone on the cardless trial (no Stripe subscription) buys
+// Uplink. Every purchase path must let them through, and none may stack the
+// 7-day Stripe trial on top of the 14-day cardless one.
+func TestIntegrationCardlessTrialUserCanSubscribe(t *testing.T) {
+	setupIntegrationDB(t)
+	newLogtoStub(t)
+	setStripePriceEnv(t)
+	const sub = "user_trial_buys"
+
+	var mu sync.Mutex
+	posted := map[string]string{} // Stripe path -> last form body
+	stubStripeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if r.Method == http.MethodPost {
+			mu.Lock()
+			posted[r.URL.Path] = string(body)
+			mu.Unlock()
+		}
+		w.Header().Set("Content-Type", "application/json")
+		var out string
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/v1/customers"):
+			out = `{"id":"cus_buys","object":"customer","email":"t@example.com"}`
+		case r.URL.Path == "/v1/checkout/sessions":
+			out = `{"id":"cs_buys","object":"checkout.session","url":"https://checkout.example/cs_buys","client_secret":"cs_secret"}`
+		case r.URL.Path == "/v1/setup_intents":
+			out = `{"id":"seti_buys","object":"setup_intent","client_secret":"seti_secret"}`
+		case strings.HasPrefix(r.URL.Path, "/v1/setup_intents/"):
+			out = `{"id":"seti_buys","object":"setup_intent","status":"succeeded",
+				"metadata":{"logto_sub":"` + sub + `"},"payment_method":"pm_buys","customer":"cus_buys"}`
+		case strings.HasPrefix(r.URL.Path, "/v1/prices/"):
+			out = `{"id":"price_annual_t","object":"price","unit_amount":5900,"currency":"usd","recurring":{"interval":"year"}}`
+		case strings.HasPrefix(r.URL.Path, "/v1/payment_methods/"):
+			out = `{"id":"pm_buys","object":"payment_method"}`
+		case r.URL.Path == "/v1/subscriptions":
+			out = `{"id":"sub_buys","object":"subscription","status":"active"}`
+		default:
+			t.Errorf("unexpected Stripe call %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			out = `{"error":{"message":"not stubbed"}}`
+		}
+		_, _ = w.Write([]byte(out))
+	})
+	noStripeTrial := func(path string) {
+		t.Helper()
+		mu.Lock()
+		defer mu.Unlock()
+		body, ok := posted[path]
+		if !ok {
+			t.Errorf("no Stripe POST to %s", path)
+		}
+		if strings.Contains(body, "trial_period_days") {
+			t.Errorf("POST %s stacks a Stripe trial on the cardless one: %s", path, body)
+		}
+	}
+
+	start := asUser("POST", "/users/me/trial/start", sub, billing.HandleStartTrial)
+	if code, body := postJSON(t, start, "POST", "/users/me/trial/start", ""); code != 200 {
+		t.Fatalf("start trial = %d %v", code, body)
+	}
+
+	// The pricing page reads this: trialing, cardless, and no Stripe trial on offer.
+	getSub := asUser("GET", "/users/me/subscription", sub, billing.HandleGetSubscription)
+	if code, body := postJSON(t, getSub, "GET", "/users/me/subscription", ""); code != 200 ||
+		body["plan"] != "free" || body["status"] != "trialing" || body["cardless_trial"] != true || body["had_prior_sub"] != true {
+		t.Fatalf("subscription during trial = %d %v, want free/trialing/cardless/had_prior_sub", code, body)
+	}
+
+	// Desktop one-click checkout.
+	dc := asUser("POST", "/users/me/subscription/desktop-checkout", sub, billing.HandleDesktopCheckout)
+	if code, body := postJSON(t, dc, "POST", "/users/me/subscription/desktop-checkout", `{"plan":"annual"}`); code != 200 || body["url"] == nil {
+		t.Fatalf("desktop checkout = %d %v, want 200 with a url", code, body)
+	}
+	noStripeTrial("/v1/checkout/sessions")
+
+	// Website embedded checkout.
+	mu.Lock()
+	delete(posted, "/v1/checkout/sessions")
+	mu.Unlock()
+	co := asUser("POST", "/checkout", sub, billing.HandleCreateCheckoutSession)
+	if code, body := postJSON(t, co, "POST", "/checkout", `{"price_id":"price_annual_t"}`); code != 200 {
+		t.Fatalf("website checkout = %d %v, want 200", code, body)
+	}
+	noStripeTrial("/v1/checkout/sessions")
+
+	// Website card form: setup-intent, then confirm.
+	si := asUser("POST", "/checkout/setup-intent", sub, billing.HandleCreateSetupIntent)
+	code, body := postJSON(t, si, "POST", "/checkout/setup-intent", `{"price_id":"price_annual_t"}`)
+	if code != 200 || body["has_trial"] != false {
+		t.Fatalf("setup-intent = %d %v, want 200, has_trial false", code, body)
+	}
+	confirm := asUser("POST", "/checkout/subscribe", sub, billing.HandleConfirmSubscription)
+	code, body = postJSON(t, confirm, "POST", "/checkout/subscribe", `{"setup_intent_id":"seti_buys","price_id":"price_annual_t"}`)
+	if code != 200 || body["status"] != "active" || body["plan"] != "annual" {
+		t.Fatalf("confirm = %d %v, want 200 active annual", code, body)
+	}
+	noStripeTrial("/v1/subscriptions")
+	if row := readStripeCustomer(t, sub); row.Plan != "annual" || row.Status != "active" {
+		t.Errorf("stripe_customers = %+v, want annual/active", row)
 	}
 }

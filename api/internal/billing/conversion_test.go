@@ -96,6 +96,17 @@ func TestWithCardlessTrial(t *testing.T) {
 	if got.Status != "trialing" || !got.CardlessTrial || got.TrialEnd == nil || *got.TrialEnd != ends.Unix() {
 		t.Errorf("running trial = %+v, want trialing with trial_end", got)
 	}
+	// Checkout grants no 7-day Stripe trial after the cardless one, so the
+	// pricing page must not promise one.
+	if !got.HadPriorSub {
+		t.Errorf("running trial = %+v, want had_prior_sub", got)
+	}
+	expired := now.Add(-time.Minute)
+	got = withCardlessTrial(platform.SubscriptionResponse{Plan: "free", Status: "none"},
+		trialState{StartedAt: &started, EndsAt: &expired, ExpiredAt: &expired}, false, now)
+	if got.Status != "none" || got.CardlessTrial || !got.HadPriorSub {
+		t.Errorf("used trial = %+v, want none, had_prior_sub", got)
+	}
 
 	// A paid plan is reported as it is, trial or not.
 	got = withCardlessTrial(platform.SubscriptionResponse{Plan: "annual", Status: "active"}, running, false, now)
@@ -104,7 +115,7 @@ func TestWithCardlessTrial(t *testing.T) {
 	}
 
 	got = withCardlessTrial(platform.SubscriptionResponse{Plan: "free", Status: "none"}, trialState{}, true, now)
-	if got.Status != "none" || !got.TrialEligible || got.CardlessTrial {
+	if got.Status != "none" || !got.TrialEligible || got.CardlessTrial || got.HadPriorSub {
 		t.Errorf("no trial = %+v, want none + eligible", got)
 	}
 }

@@ -61,9 +61,12 @@ export function uplinkCta(input: {
   // A trial is promised to a signed-in account only once its subscription
   // lookup has answered and says it never had one. While that is loading, or
   // if it failed, the page promises nothing; checkout shows the server's
-  // answer either way. Signed-out visitors see the new-account offer.
+  // answer either way. Signed-out visitors see the new-account offer. The
+  // cardless trial (plan free, no Stripe subscription) lands here too: they
+  // can buy, but get no Stripe trial on top of it.
   const trial =
-    !isAuthenticated || (lookup === 'loaded' && !(sub?.had_prior_sub ?? false))
+    !isAuthenticated ||
+    (lookup === 'loaded' && !sub?.had_prior_sub && !sub?.cardless_trial)
   return {
     kind: 'checkout',
     label: trial ? 'Start 7-day free trial' : 'Subscribe to Uplink',

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { billedPrice, planName } from './SubscriptionStatus'
+import { billedPrice, cardlessTrialEnd, planName } from './SubscriptionStatus'
 import type { SubscriptionStatus } from '@/api/client'
 
 const sub = (over: Partial<SubscriptionStatus>): SubscriptionStatus => ({
@@ -38,5 +38,33 @@ describe('planName', () => {
     expect(planName('unknown')).toBe('Uplink')
     expect(planName('pro_annual')).toBe('Uplink Pro')
     expect(planName('ultimate_monthly')).toBe('Uplink Ultimate')
+  })
+})
+
+describe('cardlessTrialEnd', () => {
+  it('is the trial end for a running cardless trial', () => {
+    expect(
+      cardlessTrialEnd(
+        sub({
+          plan: 'free',
+          status: 'trialing',
+          cardless_trial: true,
+          trial_end: 1_800_000_000,
+        }),
+      ),
+    ).toEqual(new Date(1_800_000_000_000))
+  })
+
+  it('is null for a Stripe trial, a paid plan, or no trial', () => {
+    expect(
+      cardlessTrialEnd(sub({ status: 'trialing', trial_end: 1_800_000_000 })),
+    ).toBeNull()
+    expect(cardlessTrialEnd(sub({}))).toBeNull()
+    expect(
+      cardlessTrialEnd(
+        sub({ plan: 'free', status: 'none', cardless_trial: false }),
+      ),
+    ).toBeNull()
+    expect(cardlessTrialEnd(null)).toBeNull()
   })
 })

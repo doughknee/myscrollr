@@ -294,6 +294,11 @@ export interface SubscriptionStatus {
   interval?: string
   trial_end?: number
   had_prior_sub: boolean
+  /** The account may start the 14-day cardless trial (desktop app). */
+  trial_eligible?: boolean
+  /** "trialing" comes from the cardless trial: plan is free and there is no
+   *  Stripe subscription to manage, cancel or bill. */
+  cardless_trial?: boolean
 }
 
 export interface CheckoutReturnStatus {

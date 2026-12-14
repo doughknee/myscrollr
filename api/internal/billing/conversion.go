@@ -198,9 +198,14 @@ func trialEligible(tier string, t trialState, b billingRow) bool {
 
 // withCardlessTrial adds the trial to a subscription answer. A free plan
 // with a running trial reads as "trialing", so the desktop's tier check
-// expects Ultimate and refreshes its token to match.
+// expects Ultimate and refreshes its token to match. A used trial also sets
+// HadPriorSub: checkout grants no 7-day Stripe trial after it
+// (hadPriorSubscription), so the pricing page must not promise one.
 func withCardlessTrial(resp platform.SubscriptionResponse, t trialState, eligible bool, now time.Time) platform.SubscriptionResponse {
 	resp.TrialEligible = eligible
+	if t.StartedAt != nil {
+		resp.HadPriorSub = true
+	}
 	if resp.Plan == "free" && t.active(now) {
 		end := t.EndsAt.Unix()
 		resp.Status = "trialing"

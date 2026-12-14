@@ -187,10 +187,12 @@ func subscriptionConflictMessage(existingStatus string) string {
 // hadPriorSubscription answers "has this account had a subscription before?"
 // for trial eligibility. It stays true after a cancellation; see
 // hadSubscription for the rule. A cardless trial (v1.9.0) counts too, so
-// nobody gets the 7-day Stripe trial on top of the 14-day one.
-func hadPriorSubscription(userID string) (bool, error) {
+// nobody gets the 7-day Stripe trial on top of the 14-day one. db is the
+// caller's connection when it already holds one (a transaction), so a lock
+// holder never waits on a second pooled connection (DB_MAX_CONNS is 3).
+func hadPriorSubscription(db billingDB, userID string) (bool, error) {
 	var usedTrial bool
-	if err := platform.DBPool.QueryRow(context.Background(),
+	if err := db.QueryRow(context.Background(),
 		`SELECT EXISTS (SELECT 1 FROM user_preferences WHERE logto_sub = $1 AND trial_started_at IS NOT NULL)`, userID,
 	).Scan(&usedTrial); err != nil {
 		return false, err
@@ -200,7 +202,7 @@ func hadPriorSubscription(userID string) (bool, error) {
 	}
 	var plan, status string
 	var subID *string
-	err := platform.DBPool.QueryRow(context.Background(),
+	err := db.QueryRow(context.Background(),
 		`SELECT plan, status, stripe_subscription_id FROM stripe_customers WHERE logto_sub = $1`, userID,
 	).Scan(&plan, &status, &subID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -377,7 +379,7 @@ func HandleCreateCheckoutSession(c *fiber.Ctx) error {
 
 	// Only offer a 7-day trial to first-time subscribers.
 	// Users who have had any prior subscription (current or ended) skip the trial.
-	hadPriorSub, err := hadPriorSubscription(userID)
+	hadPriorSub, err := hadPriorSubscription(platform.DBPool, userID)
 	if err != nil {
 		log.Printf("[Billing] Trial eligibility lookup failed for %s: %v", userID, err)
 		return c.Status(fiber.StatusInternalServerError).JSON(platform.ErrorResponse{
@@ -492,7 +494,7 @@ func HandleCreateSetupIntent(c *fiber.Ctx) error {
 	}
 
 	// Check trial eligibility
-	hadPriorSub, err := hadPriorSubscription(userID)
+	hadPriorSub, err := hadPriorSubscription(platform.DBPool, userID)
 	if err != nil {
 		log.Printf("[Billing] Trial eligibility lookup failed for %s: %v", userID, err)
 		return c.Status(fiber.StatusInternalServerError).JSON(platform.ErrorResponse{
@@ -680,7 +682,7 @@ func HandleConfirmSubscription(c *fiber.Ctx) error {
 	}
 
 	// Check trial eligibility
-	hadPriorSub, err := hadPriorSubscription(userID)
+	hadPriorSub, err := hadPriorSubscription(tx, userID)
 	if err != nil {
 		log.Printf("[Billing] Trial eligibility lookup failed for %s: %v", userID, err)
 		return c.Status(fiber.StatusInternalServerError).JSON(platform.ErrorResponse{
@@ -867,7 +869,7 @@ func HandleGetSubscription(c *fiber.Ctx) error {
 	}
 
 	// Check if user has ever had a subscription (for trial eligibility display)
-	hadPriorSub, err := hadPriorSubscription(userID)
+	hadPriorSub, err := hadPriorSubscription(platform.DBPool, userID)
 	if err != nil {
 		log.Printf("[Billing] Trial eligibility lookup failed for %s: %v", userID, err)
 	}

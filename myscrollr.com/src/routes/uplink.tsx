@@ -356,7 +356,11 @@ function UplinkPage() {
   const [trialCanceling, setTrialCanceling] = useState(false)
   const [openFaq, setOpenFaq] = useState<number | null>(null)
 
-  const isTrialing = currentSub?.status === 'trialing'
+  // A Stripe trial: cancelable, billed when it ends. The cardless trial is
+  // also "trialing" but has no subscription behind it, so it gets the
+  // checkout button instead (uplinkCta).
+  const isTrialing =
+    currentSub?.status === 'trialing' && !currentSub.cardless_trial
   const cta = uplinkCta({
     isAuthenticated,
     sub: currentSub,
@@ -543,7 +547,7 @@ function UplinkPage() {
           <div>
             <p className="text-xs font-bold text-success">Uplink Activated</p>
             <p className="text-[11px] text-base-content/60">
-              {currentSub?.status === 'trialing'
+              {isTrialing
                 ? 'Your 7-day free trial is active with unlimited widgets. If Scrollr Desktop is already open, restart it or refresh your account to unlock right away.'
                 : 'Unlimited widgets are now active on your account. If Scrollr Desktop is already open, restart it or refresh your account to unlock right away.'}
             </p>
@@ -694,7 +698,9 @@ function UplinkPage() {
 
                 <ul className="mb-7 space-y-2.5 text-[13.5px] text-base-content/65">
                   <li>• All sports, finance, and news widgets</li>
-                  <li>• {symbolLimit(tierLimits, 'free')} symbols per watchlist</li>
+                  <li>
+                    • {symbolLimit(tierLimits, 'free')} symbols per watchlist
+                  </li>
                   <li>• Same real-time streaming connection</li>
                 </ul>
 
@@ -816,7 +822,9 @@ function UplinkPage() {
 
                 <ul className="mb-7 space-y-2.5 text-[13.5px] text-base-content/75">
                   <li>• Unlimited simultaneous widgets &amp; pages</li>
-                  <li>• {symbolLimit(tierLimits, 'uplink')} symbols per watchlist</li>
+                  <li>
+                    • {symbolLimit(tierLimits, 'uplink')} symbols per watchlist
+                  </li>
                   <li>• Priority support directly from the developer</li>
                   <li>• Early access to new widgets &amp; test builds</li>
                 </ul>
