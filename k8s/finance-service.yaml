@@ -50,6 +50,12 @@ spec:
                   key: TWELVEDATA_API_KEY
             - name: PORT
               value: "3001"
+            - name: FINANCE_DEMAND_DRIVEN
+              valueFrom:
+                configMapKeyRef:
+                  name: channels-config
+                  key: FINANCE_DEMAND_DRIVEN
+                  optional: true
             # Sentry — per-service DSN inlined (ingestion-only, not a leak).
             - name: SENTRY_DSN
               value: "https://417c34bda8a4da7bc50b5c7dc5318e17@o4511384091033600.ingest.us.sentry.io/4511384412487680"

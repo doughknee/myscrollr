@@ -165,15 +165,19 @@ func generate(root string) ([]byte, error) {
 
 	// 3. Plans and limits, from the same table GET /tier-limits serves.
 	w("\n## Plans and limits\n\n%s", provenance("api/internal/widgets/tier_limits.go (GET /tier-limits)", hashJSON(widgets.DefaultTierLimits)))
-	w("The widget cap is the only per-plan limit. Plan names and wording are in Policies.\n\n")
-	w("| Plan id | Widgets at once |\n|---|---|\n")
+	w("Plan names and watchlist rules are in Policies.\n\n")
+	w("| Plan id | Widgets at once | Symbols per watchlist |\n|---|---|---|\n")
 	for _, id := range tierOrder(widgets.DefaultTierLimits) {
 		lim := widgets.DefaultTierLimits[id]
 		cap := "unlimited"
 		if lim.MaxWidgets != nil {
 			cap = fmt.Sprint(*lim.MaxWidgets)
 		}
-		w("| `%s` | %s |\n", id, cap)
+		symbols := "unlimited"
+		if lim.Symbols != nil {
+			symbols = fmt.Sprint(*lim.Symbols)
+		}
+		w("| `%s` | %s | %s |\n", id, cap, symbols)
 	}
 
 	// 4. The widget catalog, from the same data GET /catalog serves.

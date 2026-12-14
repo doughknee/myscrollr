@@ -50,6 +50,7 @@ describe("TIER_LIMITS table", () => {
         tier,
         {
           max_widgets: toWire(l.maxWidgets),
+          symbols: toWire(l.maxSymbols),
         },
       ])
     );
@@ -58,6 +59,7 @@ describe("TIER_LIMITS table", () => {
         tier,
         {
           max_widgets: t.max_widgets,
+          symbols: t.symbols,
         },
       ])
     );
@@ -74,14 +76,14 @@ describe("TIER_LIMITS table", () => {
   // ever comes back, this fires and the field has to be mirrored again.
   it("the retired depth caps are still null on every tier in the snapshot", () => {
     for (const [tier, t] of Object.entries(snapshot.tiers)) {
-      for (const key of ["symbols", "feeds", "custom_feeds", "leagues"] as const) {
+      for (const key of ["feeds", "custom_feeds", "leagues"] as const) {
         expect(t[key], `${tier}.${key}`).toBeNull();
       }
     }
   });
 
   it("super_user matches or exceeds every other tier on every numeric key", () => {
-    const keys = ["maxWidgets"] as const;
+    const keys = ["maxWidgets", "maxSymbols"] as const;
     const tiers: SubscriptionTier[] = ["free", "uplink", "uplink_pro", "uplink_ultimate"];
     for (const key of keys) {
       const superVal = TIER_LIMITS.super_user[key];

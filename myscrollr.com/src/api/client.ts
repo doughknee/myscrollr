@@ -150,6 +150,8 @@ export interface CatalogWidget {
   order?: number
   /** Never uses a plan slot (Clock, Weather). */
   free_slot?: boolean
+  /** Off the app's add grid; still resolves for anyone who has it. */
+  hidden?: boolean
 }
 
 export interface CatalogResponse {

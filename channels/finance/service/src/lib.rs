@@ -7,7 +7,7 @@ use tokio::{sync::Mutex, time::{self, sleep}};
 use crate::log::{error, info, warn};
 use crate::database::{
     PgPool, insert_symbol, update_previous_close, update_trade, get_tracked_symbols,
-    seed_tracked_symbols, get_symbols_without_exchange, get_all_enabled_symbols,
+    seed_tracked_symbols, get_symbols_without_exchange,
     update_symbol_exchange_link,
     update_sparkline,
     update_day_range,
@@ -16,6 +16,7 @@ use crate::database::{
 
 use crate::{types::{FinanceHealth, FinanceState, QuoteResponse, TimeSeriesResponse, TrackedSymbolConfig, TwelveDataStocksResponse}, websocket::connect};
 
+mod demand;
 pub mod types;
 mod websocket;
 pub mod log;
@@ -67,7 +68,14 @@ pub async fn start_finance_services(
     }
 
     // Initialization with database-driven state
-    let state = FinanceState::new(Arc::clone(&pool)).await;
+    let mut state = FinanceState::new(Arc::clone(&pool)).await;
+    let demand_driven = health_state.lock().await.demand_driven;
+    if demand_driven {
+        // At cold start there is no last good demand snapshot. Keep the
+        // enabled catalog on a query failure and retry on the next refresh.
+        demand::refresh(&pool, &mut state.subscriptions).await;
+    }
+    let (publish, active) = tokio::sync::watch::channel(state.subscriptions.clone());
     initialize_symbols(state.clone()).await;
     
     // Fetch exchange metadata for symbols that don't have it yet
@@ -75,12 +83,22 @@ pub async fn start_finance_services(
     
     update_all_previous_closes(state.clone()).await;
 
+    if demand_driven {
+        tokio::spawn(demand::run(state.clone(), publish));
+    }
+
     // Spawn background task to verify/refresh exchange metadata every 24 hours
-    let bg_state = state.clone();
+    let mut bg_state = state.clone();
+    let metadata_symbols = active.clone();
     tokio::spawn(async move {
         loop {
             sleep(Duration::from_secs(86400)).await; // 24 hours
             info!("[ TwelveData ] Running background exchange metadata verification...");
+            bg_state.subscriptions = if demand_driven {
+                metadata_symbols.borrow().clone()
+            } else {
+                get_tracked_symbols(bg_state.pool.clone()).await
+            };
             verify_exchange_metadata(bg_state.clone()).await;
         }
     });
@@ -90,19 +108,40 @@ pub async fn start_finance_services(
     // is comfortably after the 4:00pm ET close and after TwelveData's official
     // previous_close values have settled. Without this, previous_close only
     // refreshes when the pod restarts, causing the stale numbers users see.
-    let prev_close_state = state.clone();
+    // Serialize warmups and daily quotes so a burst of additions cannot
+    // double our REST request rate or delay the five-minute demand poll.
+    let mut quotes = state.clone();
+    let mut close_symbols = active.clone();
     tokio::spawn(async move {
+        let mut daily = time::Instant::now() + duration_until_next_utc(21, 30);
         loop {
-            sleep(duration_until_next_utc(21, 30)).await;
-            info!("[ TwelveData ] Running daily previous close refresh...");
-            update_all_previous_closes(prev_close_state.clone()).await;
+            let full_refresh = tokio::select! {
+                _ = time::sleep_until(daily) => true,
+                Ok(()) = close_symbols.changed(), if demand_driven => false,
+            };
+            // Account for additions even if a change coincides with the daily job.
+            let next = close_symbols.borrow_and_update().clone();
+            let previous = std::mem::replace(&mut quotes.subscriptions, next);
+            let mut added = quotes.clone();
+            added.subscriptions.retain(|s| !previous.contains(s));
+            if !added.subscriptions.is_empty() {
+                fetch_exchange_metadata(added.clone()).await;
+            }
+            if full_refresh {
+                info!("[ TwelveData ] Running daily previous close refresh...");
+                update_all_previous_closes(quotes.clone()).await;
+                daily = time::Instant::now() + duration_until_next_utc(21, 30);
+            } else if !added.subscriptions.is_empty() {
+                // New symbols need a price even when their market is closed.
+                update_all_previous_closes(added).await;
+            }
         }
     });
 
     let mut attempt = 0u32;
     loop {
         let connected_at = Instant::now();
-        match connect(state.subscriptions.clone(), state.api_key.clone(), state.client.clone(), pool.clone(), health_state.clone()).await {
+        match connect(active.clone(), state.api_key.clone(), state.client.clone(), pool.clone(), health_state.clone()).await {
             Ok(()) => {
                 error!("WebSocket disconnected");
             }
@@ -536,7 +575,8 @@ async fn fetch_stock_exchange(
 /// Fetches exchange metadata for symbols that don't have it yet.
 /// Called at startup - fast path if all symbols already have exchange data.
 async fn fetch_exchange_metadata(state: FinanceState) {
-    let symbols = get_symbols_without_exchange(state.pool.clone()).await;
+    let mut symbols = get_symbols_without_exchange(state.pool.clone()).await;
+    symbols.retain(|s| state.subscriptions.contains(s));
     
     if symbols.is_empty() {
         info!("[ TwelveData ] All symbols already have exchange metadata.");
@@ -594,7 +634,7 @@ async fn fetch_exchange_metadata(state: FinanceState) {
 /// Background verification task - re-fetches exchange data for all symbols.
 /// Runs every 24 hours to catch any changes or fix previous failures.
 async fn verify_exchange_metadata(state: FinanceState) {
-    let symbols = get_all_enabled_symbols(state.pool.clone()).await;
+    let symbols = state.subscriptions;
     
     if symbols.is_empty() {
         return;

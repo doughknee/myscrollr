@@ -8,6 +8,9 @@ data:
   ALLOWED_ORIGINS: "https://myscrollr.com,https://api.myscrollr.com"
   FRONTEND_URL: "https://myscrollr.com"
 
+  # Stream enabled watchlists and the public feed baseline.
+  FINANCE_DEMAND_DRIVEN: "true"
+
   # Sports ingester (sports-service). Fallback daily quota per api-sports
   # host until a response carries x-ratelimit-requests-limit; the header
   # then wins in both directions (Ultra for all sports until ~2026-12-06,

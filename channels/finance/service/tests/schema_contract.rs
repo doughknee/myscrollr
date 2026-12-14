@@ -34,7 +34,13 @@ const CONTRACT: &[(&str, &[(&str, &str)])] = &[
         ("direction", "character varying"),
         ("day_volume", "bigint"),
     ]),
+    ("user_widgets", &[
+        ("widget_type", "text"),
+        ("enabled", "boolean"),
+        ("config", "jsonb"),
+    ]),
     ("tracked_symbols", &[
+        ("is_enabled", "boolean"),
         ("symbol", "character varying"),
         ("name", "character varying"),
         ("category", "character varying"),
@@ -92,6 +98,55 @@ async fn writes_match_the_live_schema() {
         "schema drift between core's migrations and what this service writes:\n  {}",
         problems.join("\n  ")
     );
+
+    watchlist_demand_matches_schema(&pool).await;
+}
+
+// Reuse the migrated schema, shadowing the tables on just this connection.
+async fn watchlist_demand_matches_schema(pool: &sqlx::PgPool) {
+    use finance_service::database::get_demand_symbols;
+
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::raw_sql(
+        r#"
+        CREATE TEMP TABLE tracked_symbols ON COMMIT DROP AS
+            SELECT * FROM public.tracked_symbols WITH NO DATA;
+        CREATE TEMP TABLE user_widgets ON COMMIT DROP AS
+            SELECT * FROM public.user_widgets WITH NO DATA;
+        INSERT INTO tracked_symbols (symbol, is_enabled) VALUES
+            ('AAPL', true), ('BTC/USD', true), ('KO', true), ('ADA/USD', true),
+            ('OLD', false), ('UNUSED', true);
+        INSERT INTO tracked_symbols (symbol, is_enabled)
+            SELECT 'S' || i, true FROM generate_series(1, 353) i;
+        "#,
+    ).execute(&mut *tx).await.unwrap();
+    assert_eq!(get_demand_symbols(&mut tx).await.unwrap(), ["AAPL", "BTC/USD"]);
+
+    sqlx::raw_sql(
+        r#"
+        INSERT INTO user_widgets (widget_type, enabled, config)
+            SELECT 'finance_stocks', true, jsonb_build_object('symbols', jsonb_agg('S' || i ORDER BY i))
+            FROM generate_series(1, 353) i;
+        INSERT INTO user_widgets (widget_type, enabled, config) VALUES
+            ('finance_crypto', true, '{"symbols":["ADA/USD","ADA/USD","OLD","UNKNOWN"]}'),
+            ('finance_stocks', true, '{"symbols":[" ko ","AAPL"]}'),
+            ('finance_stocks', false, '{"symbols":["UNUSED"]}'),
+            ('other', true, '{"symbols":["UNUSED"]}'),
+            ('finance_stocks', true, '{"symbols":"UNUSED"}'),
+            ('finance_crypto', true, '{}');
+        "#,
+    ).execute(&mut *tx).await.unwrap();
+    let mut expected: Vec<String> = (1..=50).map(|i| format!("S{i}")).collect();
+    expected.extend(["AAPL", "BTC/USD", "ADA/USD", "KO"].map(String::from));
+    expected.sort();
+    assert_eq!(get_demand_symbols(&mut tx).await.unwrap(), expected);
+    sqlx::query("UPDATE user_widgets SET enabled = false").execute(&mut *tx).await.unwrap();
+    assert_eq!(get_demand_symbols(&mut tx).await.unwrap(), ["AAPL", "BTC/USD"]);
+    // A successful empty result is different from an unavailable database.
+    sqlx::query("UPDATE tracked_symbols SET is_enabled = false WHERE symbol IN ('AAPL', 'BTC/USD')")
+        .execute(&mut *tx).await.unwrap();
+    assert!(get_demand_symbols(&mut tx).await.unwrap().is_empty());
+    tx.rollback().await.unwrap();
 }
 
 /// Apply core's migration chain when the database is empty. CI hands each job

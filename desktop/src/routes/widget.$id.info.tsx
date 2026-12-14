@@ -90,7 +90,7 @@ function WidgetInfoPage() {
   const related = useMemo(() => {
     if (!item) return [];
     return getCatalogItems()
-      .filter((it) => it.category === item.category && it.id !== item.id)
+      .filter((it) => !it.hidden && it.category === item.category && it.id !== item.id)
       .slice(0, 3);
   }, [item]);
 

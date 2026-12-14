@@ -13,7 +13,7 @@ export const FALLBACK_LIMITS: TierLimitsResponse = {
   tiers: {
     free: {
       max_widgets: 3,
-      symbols: null,
+      symbols: 10,
       feeds: null,
       custom_feeds: null,
       leagues: null,
@@ -22,7 +22,7 @@ export const FALLBACK_LIMITS: TierLimitsResponse = {
     },
     uplink: {
       max_widgets: null,
-      symbols: null,
+      symbols: 50,
       feeds: null,
       custom_feeds: null,
       leagues: null,
@@ -31,7 +31,7 @@ export const FALLBACK_LIMITS: TierLimitsResponse = {
     },
     uplink_pro: {
       max_widgets: null,
-      symbols: null,
+      symbols: 50,
       feeds: null,
       custom_feeds: null,
       leagues: null,
@@ -40,7 +40,7 @@ export const FALLBACK_LIMITS: TierLimitsResponse = {
     },
     uplink_ultimate: {
       max_widgets: null,
-      symbols: null,
+      symbols: 50,
       feeds: null,
       custom_feeds: null,
       leagues: null,

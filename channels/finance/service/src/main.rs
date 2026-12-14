@@ -317,3 +317,25 @@ async fn health_ready_handler(
     let health = state.health.lock().await.get_health();
     (code, Json(ReadyPayload { readiness, health }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn readiness_reports_demand_and_active_count() {
+        let mut health = FinanceHealth::new();
+        health.demand_driven = true;
+        health.active_symbols_count = 13;
+        let state = AppState {
+            health: Arc::new(Mutex::new(health)),
+            readiness: Arc::new(ReadinessGate::new(None)),
+        };
+        state.readiness.mark_ready().await;
+        let (status, Json(payload)) = health_ready_handler(State(state)).await;
+        assert_eq!(status, StatusCode::OK);
+        let body = serde_json::to_value(payload).unwrap();
+        assert_eq!(body["health"]["demand_driven"], true);
+        assert_eq!(body["health"]["active_symbols_count"], 13);
+    }
+}

@@ -1,5 +1,5 @@
 {
-    "version": "e68a9d9c2d49514b",
+    "version": "fa983683eaf2ebd1",
     "widgets": [
         {
             "id": "finance_stocks",
@@ -1448,6 +1448,7 @@
             "color": "#f59e0b",
             "required_tier": "free",
             "order": 51,
+            "hidden": true,
             "group": "Desk",
             "keywords": [
                 "pomodoro",
@@ -1499,6 +1500,7 @@
             "logo_url": "https://icon.horse/icon/uptime.kuma.pet",
             "required_tier": "free",
             "order": 54,
+            "hidden": true,
             "group": "Dev",
             "keywords": [
                 "kuma",
@@ -1516,6 +1518,7 @@
             "logo_url": "https://icon.horse/icon/github.com",
             "required_tier": "free",
             "order": 55,
+            "hidden": true,
             "group": "Dev",
             "keywords": [
                 "actions",

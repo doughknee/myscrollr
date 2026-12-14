@@ -240,8 +240,10 @@ impl FinanceState {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct FinanceHealth {
+    pub demand_driven: bool,
+    pub active_symbols_count: usize,
     pub status: String,
     pub connection_status: String,
     pub batch_number: u64,
@@ -258,6 +260,9 @@ impl Default for FinanceHealth {
 impl FinanceHealth {
     pub fn new() -> Self {
         Self {
+            demand_driven: std::env::var("FINANCE_DEMAND_DRIVEN")
+                .is_ok_and(|v| v.trim().eq_ignore_ascii_case("true")),
+            active_symbols_count: 0,
             status: String::from("healthy"),
             connection_status: String::from("disconnected"),
             batch_number: 0,
@@ -274,13 +279,7 @@ impl FinanceHealth {
     }
 
     pub fn get_health(&self) -> Self {
-        Self {
-            status: self.status.clone(),
-            connection_status: self.connection_status.clone(),
-            batch_number: self.batch_number,
-            error_count: self.error_count,
-            last_error: self.last_error.clone(),
-        }
+        self.clone()
     }
 }
 
