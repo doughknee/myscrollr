@@ -5,7 +5,7 @@
  * Reads the shell context without requiring it, so a settings page rendered
  * on its own (tests) still works: it just reads as Free and signed out.
  */
-import { useCallback, useContext } from "react";
+import { useCallback, useContext, useRef } from "react";
 import { toast } from "sonner";
 import { ShellContext } from "../shell-context";
 import { openCheckout, startTrial } from "../lib/upgrade";
@@ -27,30 +27,44 @@ export function useUpgrade(): UpgradeAction {
   const trialEligible = authenticated && shell?.subscriptionInfo?.trial_eligible === true;
   const refresh = shell?.refreshEntitlement;
   const seePlans = shell?.onNavigateToUplink;
+  const inFlightRef = useRef(false);
 
   const upgrade = useCallback(async () => {
-    if (trialEligible) {
-      let started = false;
-      try {
-        await startTrial();
-        started = true;
-      } catch {
-        // Refused or offline: checkout is still a way forward.
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    try {
+      if (trialEligible) {
+        let started = false;
+        try {
+          await startTrial();
+          started = true;
+        } catch {
+          // Refused or offline: checkout is still a way forward.
+        }
+        if (started) {
+          // A failed refresh is retried by the shell's focus/poll checks.
+          const refreshed = (await refresh?.().catch(() => false)) ?? false;
+          if (!refreshed) {
+            toast("Your trial has started. Scrollr Uplink turns on here in a moment.");
+          }
+          return;
+        }
       }
-      if (started) {
-        // A failed refresh is retried by the shell's focus/poll checks.
-        await refresh?.().catch(() => {});
+      if (seePlans) {
+        seePlans();
         return;
       }
+      const via = await openCheckout("annual", authenticated);
+      if (via === "failed") {
+        toast.error("Couldn't open your browser. Try again in a moment.");
+        return;
+      }
+      toast(via === "checkout"
+        ? "Checkout opened in your browser. Scrollr Uplink turns on here as soon as you pay."
+        : "Plans opened in your browser.");
+    } finally {
+      inFlightRef.current = false;
     }
-    if (seePlans) {
-      seePlans();
-      return;
-    }
-    const via = await openCheckout("annual", authenticated);
-    toast(via === "checkout"
-      ? "Checkout opened in your browser. Scrollr Uplink turns on here as soon as you pay."
-      : "Plans opened in your browser.");
   }, [trialEligible, authenticated, refresh, seePlans]);
 
   return {

@@ -264,6 +264,8 @@ interface UplinkViewProps {
   /** Set only for an account on a Stripe trial it can cancel. */
   onCancelTrial?: () => void
   trialCanceling?: boolean
+  /** Static prerender renders visible immediately (no opacity:0 initial state). */
+  staticRender?: boolean
 }
 
 function UplinkView({
@@ -278,8 +280,11 @@ function UplinkView({
   pastDue = false,
   onCancelTrial,
   trialCanceling = false,
+  staticRender = false,
 }: UplinkViewProps) {
   const [openFaq, setOpenFaq] = useState<number | null>(null)
+  const heroMotion = (step: number) =>
+    staticRender ? { initial: false as const } : riseIn(step)
 
   const freePages = freePageLimit(limits)
   const freeSymbols = symbolLimit(limits, 'free')
@@ -306,27 +311,27 @@ function UplinkView({
         <TerminalContainer className="grid items-start gap-8 py-8 sm:py-12 lg:grid-cols-[minmax(0,1.35fr)_minmax(340px,410px)]">
           <div className="min-w-0">
             <motion.p
-              {...riseIn(0)}
+              {...heroMotion(0)}
               className="m-0 mb-3 font-mono text-xs uppercase tracking-[0.12em] text-primary-ink"
             >
               Scrollr Uplink · One paid plan
             </motion.p>
             <motion.h1
-              {...riseIn(1)}
+              {...heroMotion(1)}
               className="type-display m-0 text-[32px] max-sm:[font-stretch:100%] sm:text-[48px] xl:text-[56px]"
             >
               Your whole desk, <br className="max-sm:hidden" />
               running live.
             </motion.h1>
             <motion.p
-              {...riseIn(2)}
+              {...heroMotion(2)}
               className="mb-6 mt-4 max-w-[580px] text-base leading-relaxed text-base-content/75 [text-wrap:pretty]"
             >
               Free gives you {freePages} widgets on one screen, forever. Uplink
               unlocks unlimited pages, {uplinkSymbols}-symbol watchlists, every
               monitor, and Fill This Display.
             </motion.p>
-            <motion.div {...riseIn(3)}>
+            <motion.div {...heroMotion(3)}>
               <UplinkCapabilityLab
                 freePages={freePages}
                 freeSymbols={freeSymbols}
@@ -337,7 +342,7 @@ function UplinkView({
 
           {/* ── Buy box ─────────────────────────────────────── */}
           <motion.aside
-            {...riseIn(2)}
+            {...heroMotion(2)}
             aria-labelledby="uplink-buy-box-title"
             className="min-w-0 rounded-[8px] border border-primary-ink/35 bg-panel p-6 shadow-soft-md"
           >
@@ -699,13 +704,19 @@ function UplinkPrerender() {
         onBillingPeriod={() => {}}
         price={UPLINK_PRICING.annual.perMonth.toFixed(2)}
         cta={SIGNED_OUT_CTA}
+        staticRender
       />
     </div>
   )
 }
 
 export const Route = createFileRoute('/uplink')({
-  validateSearch: () => ({}),
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { plan?: PlanKey; session_id?: string } => {
+    const p = search.plan
+    return p === 'monthly' || p === 'annual' ? { plan: p } : {}
+  },
   head: () =>
     seo({
       title: 'Scrollr Uplink: Pricing & Plans',
@@ -726,6 +737,7 @@ export const Route = createFileRoute('/uplink')({
 // ── Page Component ──────────────────────────────────────────────
 
 function UplinkPage() {
+  const { plan: initialPlan } = Route.useSearch()
   const { isAuthenticated, signIn } = useScrollrAuth()
   const getToken = useGetToken()
 
@@ -740,8 +752,10 @@ function UplinkPage() {
     perMonth: number
   } | null>(null)
   const [checkoutSuccess, setCheckoutSuccess] = useState(false)
-  // Annual is the default view: it is the plan we want most people on.
-  const [billingPeriod, setBillingPeriod] = useState<PlanKey>('annual')
+  // Annual is the default view unless ?plan=monthly brought the visitor here.
+  const [billingPeriod, setBillingPeriod] = useState<PlanKey>(
+    initialPlan ?? 'annual',
+  )
   const [currentSub, setCurrentSub] = useState<SubscriptionStatus | null>(null)
   const [subLookup, setSubLookup] = useState<SubLookup>('idle')
   const [openingPortal, setOpeningPortal] = useState(false)
@@ -812,7 +826,7 @@ function UplinkPage() {
 
   const handleSelectUplink = (plan: PlanKey) => {
     if (!isAuthenticated) {
-      signIn('/uplink')
+      signIn(`/uplink?plan=${plan}`)
       return
     }
     setPlanChangeError(null)
@@ -905,12 +919,25 @@ function UplinkPage() {
                 onClick={async () => {
                   setTrialCanceling(true)
                   setShowTrialCancelModal(false)
+                  setPlanChangeError(null)
                   try {
                     await billingApi.cancelSubscription(getToken)
+                  } catch {
+                    setPlanChangeError('Failed to cancel trial')
+                    setTrialCanceling(false)
+                    return
+                  }
+                  setCheckoutSuccess(false)
+                  try {
                     const sub = await billingApi.getSubscription(getToken)
                     setCurrentSub(sub)
                   } catch {
-                    setPlanChangeError('Failed to cancel trial')
+                    // Cancel succeeded even if the status refetch failed.
+                    setCurrentSub((prev) =>
+                      prev
+                        ? { ...prev, status: 'canceled', had_prior_sub: true }
+                        : prev,
+                    )
                   } finally {
                     setTrialCanceling(false)
                   }

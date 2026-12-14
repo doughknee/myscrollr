@@ -87,3 +87,20 @@ it('counts the watchlist remainder from the plan limits', () => {
   expect(host.textContent).toContain('+ 37 more symbols')
   expect(host.textContent).toContain('50 symbols per watchlist instead of 10')
 })
+
+it('switches the single-widget ticker bar preview when clicking an unlocked page', async () => {
+  const cryptoBtn = [...host.querySelectorAll('button')].find((b) =>
+    b.textContent.startsWith('Crypto'),
+  )!
+  await act(() => cryptoBtn.click())
+  expect(host.textContent).toContain('BTC 97,410')
+  expect(host.textContent).toContain('ETH 3,640')
+
+  // Switching to Free locks Crypto and falls back to an unlocked page
+  const free = [...host.querySelectorAll('button')].find((b) =>
+    b.textContent.startsWith('Free'),
+  )!
+  await act(() => free.click())
+  expect(cryptoBtn.disabled).toBe(true)
+  expect(host.textContent).toContain('KC 24 · BUF 21')
+})

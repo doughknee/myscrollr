@@ -297,6 +297,10 @@ function CatalogPage() {
 
   const onCheckout = useCallback(async (plan: CheckoutPlan) => {
     const via = await openCheckout(plan, authenticated);
+    if (via === "failed") {
+      toast.error("Couldn't open your browser. Try again in a moment.");
+      return;
+    }
     setUpsell(null);
     toast(via === "checkout"
       ? "Checkout opened in your browser. Scrollr Uplink turns on here as soon as you pay."

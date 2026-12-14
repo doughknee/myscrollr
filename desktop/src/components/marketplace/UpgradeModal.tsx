@@ -12,7 +12,7 @@
  * the full plan page (Compare Free vs Uplink). Opened with no widget (a
  * generic Upgrade button) it reads the same, minus the name.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { motion } from "motion/react";
 import { ArrowRight, X } from "lucide-react";
 import type { CatalogItem } from "../../marketplace";
@@ -62,14 +62,19 @@ export default function UpgradeModal({
 }: UpgradeModalProps) {
   const [plan, setPlan] = useState<CheckoutPlan>("annual");
   const [busy, setBusy] = useState<"trial" | "checkout" | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    dialogRef.current?.focus();
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape" && busy === null) onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, busy]);
 
   const run = (kind: "trial" | "checkout", fn: () => Promise<void>) => {
     if (busy) return;
@@ -98,17 +103,22 @@ export default function UpgradeModal({
       <motion.div
         variants={backdropMotion}
         className="absolute inset-0 bg-surface/80 backdrop-blur-sm"
-        onClick={onClose}
+        onClick={() => {
+          if (busy === null) onClose();
+        }}
       />
       <motion.div
+        ref={dialogRef}
+        tabIndex={-1}
         variants={overlaySurfaceMotion}
-        className="relative mx-6 w-full max-w-md rounded-xl border border-edge bg-surface-2 p-7 shadow-xl"
+        className="relative mx-6 w-full max-w-md rounded-xl border border-edge bg-surface-2 p-7 shadow-xl outline-none"
       >
         <button
           type="button"
           onClick={onClose}
+          disabled={busy !== null}
           aria-label="Close"
-          className="absolute top-3 right-3 cursor-pointer rounded-md p-1.5 text-fg-3 hover:bg-surface-hover hover:text-fg"
+          className="absolute top-3 right-3 cursor-pointer rounded-md p-1.5 text-fg-3 hover:bg-surface-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-50"
         >
           <X size={16} />
         </button>

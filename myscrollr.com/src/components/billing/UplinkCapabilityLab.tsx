@@ -18,11 +18,103 @@ const DOWN = 'font-mono text-xs font-semibold text-red-700 dark:text-red-400'
 
 // ── 1. Unlimited pages ─────────────────────────────────────────
 
-const PAGES = ['Stocks', 'NFL', 'NPR News', 'Crypto', 'NBA', 'MLB + more']
+interface PageSample {
+  name: string
+  badge: string
+  badgeClass: string
+  cells: ReadonlyArray<{
+    title: string
+    meta: string
+    tone?: 'up' | 'down' | 'muted'
+  }>
+}
+
+const PAGES: ReadonlyArray<PageSample> = [
+  {
+    name: 'Stocks',
+    badge: 'STOCKS',
+    badgeClass: 'bg-primary/15 text-primary-ink',
+    cells: [
+      { title: 'NVDA 138.42', meta: '+2.84%', tone: 'up' },
+      { title: 'AAPL 242.10', meta: '+0.91%', tone: 'up' },
+      { title: 'MSFT 448.65', meta: '+1.20%', tone: 'up' },
+    ],
+  },
+  {
+    name: 'NFL',
+    badge: 'NFL',
+    badgeClass:
+      'bg-[#013369]/10 text-[#013369] dark:bg-[#013369]/40 dark:text-[#93c5fd]',
+    cells: [
+      { title: 'KC 24 · BUF 21', meta: 'Q4 · 2:14 LIVE', tone: 'up' },
+      { title: 'SF 17 · LAC 14', meta: 'Q3 · 6:08 LIVE', tone: 'up' },
+      { title: 'PHI vs DAL', meta: 'SUN · 4:25P', tone: 'muted' },
+    ],
+  },
+  {
+    name: 'NPR News',
+    badge: 'NPR',
+    badgeClass:
+      'bg-[#1d4ed8]/10 text-[#1d4ed8] dark:bg-[#1d4ed8]/30 dark:text-[#93c5fd]',
+    cells: [
+      {
+        title: 'Fed signals steady path',
+        meta: 'MARKETS · 4M AGO',
+        tone: 'muted',
+      },
+      {
+        title: 'Grid battery output peaks',
+        meta: 'ENERGY · 12M AGO',
+        tone: 'muted',
+      },
+      {
+        title: 'Transit bill clears vote',
+        meta: 'POLICY · 19M AGO',
+        tone: 'muted',
+      },
+    ],
+  },
+  {
+    name: 'Crypto',
+    badge: 'CRYPTO',
+    badgeClass:
+      'bg-[#d97706]/12 text-[#b45309] dark:bg-[#f59e0b]/20 dark:text-[#fbbf24]',
+    cells: [
+      { title: 'BTC 97,410', meta: '+1.92%', tone: 'up' },
+      { title: 'ETH 3,640', meta: '+2.10%', tone: 'up' },
+      { title: 'SOL 218.40', meta: '-0.82%', tone: 'down' },
+    ],
+  },
+  {
+    name: 'NBA',
+    badge: 'NBA',
+    badgeClass:
+      'bg-[#c2410c]/12 text-[#9a3412] dark:bg-[#ea580c]/25 dark:text-[#fdba74]',
+    cells: [
+      { title: 'BOS 98 · NYK 94', meta: 'Q4 · 4:12 LIVE', tone: 'up' },
+      { title: 'LAL vs DEN', meta: 'TONIGHT · 10:00P', tone: 'muted' },
+      { title: 'OKC 112 · DAL 105', meta: 'FINAL', tone: 'muted' },
+    ],
+  },
+  {
+    name: 'MLB + more',
+    badge: 'MLB',
+    badgeClass:
+      'bg-[#be123c]/12 text-[#9f1239] dark:bg-[#e11d48]/25 dark:text-[#fda4af]',
+    cells: [
+      { title: 'LAD 5 · NYY 3', meta: 'BOT 7 · LIVE', tone: 'up' },
+      { title: 'ATL 2 · PHI 2', meta: 'TOP 6 · LIVE', tone: 'up' },
+      { title: 'HOU vs SEA', meta: 'TONIGHT · 8:10P', tone: 'muted' },
+    ],
+  },
+]
 
 function PagesPane({ freePages }: { freePages: number }) {
   const [plan, setPlan] = useState<'free' | 'uplink'>('uplink')
+  const [activePage, setActivePage] = useState(1) // NFL default
   const isFree = plan === 'free'
+  const visibleIndex = isFree && activePage >= freePages ? 1 : activePage
+  const current = PAGES[visibleIndex] ?? PAGES[0]
 
   return (
     <>
@@ -52,54 +144,63 @@ function PagesPane({ freePages }: { freePages: number }) {
       </div>
 
       <ul className="m-0 grid list-none grid-cols-3 gap-2 p-0 @xl:grid-cols-6">
-        {PAGES.map((name, i) => {
+        {PAGES.map((page, i) => {
           const locked = isFree && i >= freePages
+          const selected = !locked && i === visibleIndex
           return (
-            <li
-              key={name}
-              data-locked={locked}
-              className={`rounded-[6px] border px-1 py-2 text-center text-xs font-bold transition-colors duration-200 ${
-                locked
-                  ? 'border-dashed border-hairline text-base-content/70'
-                  : 'border-primary-ink/35 bg-primary/10'
-              }`}
-            >
-              {name}
-              <span className="mt-1 flex h-4 items-center justify-center gap-1 font-mono text-xs font-medium text-base-content/70">
-                {locked ? (
-                  <>
-                    <Lock size={10} aria-hidden="true" />
-                    Locked
-                  </>
-                ) : i === PAGES.length - 1 ? (
-                  '∞ pages'
-                ) : (
-                  `Page ${i + 1}`
-                )}
-              </span>
+            <li key={page.name} data-locked={locked} className="min-w-0">
+              <button
+                type="button"
+                disabled={locked}
+                aria-pressed={selected}
+                onClick={() => setActivePage(i)}
+                className={`w-full rounded-[6px] border px-1 py-2 text-center text-xs font-bold transition-colors duration-200 ${
+                  locked
+                    ? 'cursor-default border-dashed border-hairline text-base-content/70'
+                    : selected
+                      ? 'cursor-pointer border-primary-ink bg-primary/15 text-base-content'
+                      : 'cursor-pointer border-primary-ink/35 bg-primary/10 hover:border-primary-ink/70'
+                }`}
+              >
+                {page.name}
+                <span className="mt-1 flex h-4 items-center justify-center gap-1 font-mono text-xs font-medium text-base-content/70">
+                  {locked ? (
+                    <>
+                      <Lock size={10} aria-hidden="true" />
+                      Locked
+                    </>
+                  ) : i === PAGES.length - 1 ? (
+                    '∞ pages'
+                  ) : (
+                    `Page ${i + 1}`
+                  )}
+                </span>
+              </button>
             </li>
           )
         })}
       </ul>
 
-      {/* A drawing of the bar, not the bar: one label for assistive tech. */}
+      {/* One whole widget per page — matches Scrollr's real Pages bar. */}
       <div
         role="img"
-        aria-label="Scrollr ticker bar showing a live NFL score, NVDA and BTC prices, with the clock and weather on the edge"
+        aria-label={`Scrollr ticker bar showing the ${current.name} page with the clock and weather on the edge`}
         className="flex items-stretch overflow-hidden rounded-[6px] border border-hairline bg-base-75"
       >
-        <div className="flex flex-col justify-center gap-1 border-r border-hairline bg-[#013369]/10 px-2 py-2 text-xs font-extrabold text-[#013369] @lg:px-3 dark:bg-[#013369]/40 dark:text-[#93c5fd]">
-          NFL
+        <div
+          className={`flex min-w-[74px] flex-col justify-center gap-1 border-r border-hairline px-2 py-2 text-xs font-extrabold @lg:px-3 ${current.badgeClass}`}
+        >
+          {current.badge}
           {/* One dot per page. Free's extra dots fade rather than leave,
               so the badge keeps its width. */}
           <span className="flex gap-1">
-            {PAGES.map((name, i) => (
+            {PAGES.map((page, i) => (
               <span
-                key={name}
+                key={page.name}
                 className={`h-1 w-1 rounded-full bg-current transition-opacity duration-200 @lg:w-1.5 ${
                   isFree && i >= freePages
                     ? 'opacity-0'
-                    : i === 0
+                    : i === visibleIndex
                       ? 'opacity-95'
                       : 'opacity-30'
                 }`}
@@ -108,18 +209,33 @@ function PagesPane({ freePages }: { freePages: number }) {
           </span>
         </div>
         <div className="grid min-w-0 flex-1 @lg:grid-cols-2 @2xl:grid-cols-3">
-          <div className="flex flex-col justify-center gap-0.5 border-hairline-minor px-2 py-2 text-xs @lg:border-r @lg:px-3">
-            <strong className="whitespace-nowrap">KC 24 · BUF 21</strong>
-            <span className={UP}>Q4 · 2:14 LIVE</span>
-          </div>
-          <div className="flex flex-col justify-center gap-0.5 border-hairline-minor px-3 py-2 text-xs @max-lg:hidden @2xl:border-r">
-            <strong className="whitespace-nowrap">NVDA 138.42</strong>
-            <span className={UP}>+2.84%</span>
-          </div>
-          <div className="flex flex-col justify-center gap-0.5 px-3 py-2 text-xs @max-2xl:hidden">
-            <strong className="whitespace-nowrap">BTC 97,410</strong>
-            <span className={UP}>+1.92%</span>
-          </div>
+          {current.cells.map((cell, ci) => (
+            <div
+              key={cell.title}
+              className={`flex min-w-0 flex-col justify-center gap-0.5 border-hairline-minor px-2 py-2 text-xs @lg:px-3 ${
+                ci === 0
+                  ? '@lg:border-r'
+                  : ci === 1
+                    ? '@max-lg:hidden @2xl:border-r'
+                    : '@max-2xl:hidden'
+              }`}
+            >
+              <strong className="truncate whitespace-nowrap">
+                {cell.title}
+              </strong>
+              <span
+                className={
+                  cell.tone === 'up'
+                    ? UP
+                    : cell.tone === 'down'
+                      ? DOWN
+                      : 'font-mono text-xs text-base-content/70'
+                }
+              >
+                {cell.meta}
+              </span>
+            </div>
+          ))}
         </div>
         <div className="flex flex-col justify-center border-l border-hairline bg-panel px-2 py-2 text-right @lg:px-3">
           <strong className="whitespace-nowrap font-mono text-xs">

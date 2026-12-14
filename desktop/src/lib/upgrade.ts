@@ -37,7 +37,10 @@ export function planPrice(plan: CheckoutPlan): string {
 export type CheckoutPlan = "annual" | "monthly";
 
 const WATCH_MS = 30 * 60_000;
+const SESSION_REUSE_MS = 15 * 60_000;
 let checkoutOpenedAt = 0;
+let cachedSession: { plan: CheckoutPlan; url: string; createdAt: number } | null = null;
+let pendingSession: { plan: CheckoutPlan; promise: Promise<string | null> } | null = null;
 
 /** True for half an hour after a checkout was opened from the app. */
 export function upgradeWatchActive(now = Date.now()): boolean {
@@ -47,36 +50,65 @@ export function upgradeWatchActive(now = Date.now()): boolean {
 /** Test hook. */
 export function resetUpgradeWatch(): void {
   checkoutOpenedAt = 0;
+  cachedSession = null;
+  pendingSession = null;
+}
+
+async function fetchDesktopCheckoutUrl(plan: CheckoutPlan): Promise<string | null> {
+  const now = Date.now();
+  if (cachedSession && cachedSession.plan === plan && now - cachedSession.createdAt < SESSION_REUSE_MS) {
+    return cachedSession.url;
+  }
+  if (pendingSession && pendingSession.plan === plan) {
+    return pendingSession.promise;
+  }
+  const promise = authFetch<{ url?: string }>("/users/me/subscription/desktop-checkout", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ plan }),
+  })
+    .then((res) => {
+      // Only ever hand the browser an https URL from this response.
+      if (typeof res?.url === "string" && res.url.startsWith("https://")) {
+        cachedSession = { plan, url: res.url, createdAt: Date.now() };
+        return res.url;
+      }
+      return null;
+    })
+    .catch(() => null)
+    .finally(() => {
+      if (pendingSession?.promise === promise) pendingSession = null;
+    });
+  pendingSession = { plan, promise };
+  return promise;
 }
 
 /**
  * Open checkout for `plan`. Resolves to "checkout" when the browser got a
- * Stripe URL for this account, "website" when it fell back to the plan page.
+ * Stripe URL for this account, "website" when it fell back to the plan page,
+ * or "failed" when the OS browser could not be launched.
  */
 export async function openCheckout(
   plan: CheckoutPlan = "annual",
   authenticated = true,
-): Promise<"checkout" | "website"> {
-  checkoutOpenedAt = Date.now();
-  let url = UPGRADE_URL;
+): Promise<"checkout" | "website" | "failed"> {
+  const fallbackUrl = `${UPGRADE_URL}?plan=${plan}`;
+  let url = fallbackUrl;
+  let isStripeSession = false;
   if (authenticated) {
-    try {
-      const res = await authFetch<{ url?: string }>(
-        "/users/me/subscription/desktop-checkout",
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ plan }),
-        },
-      );
-      // Only ever hand the browser an https URL from this response.
-      if (typeof res?.url === "string" && res.url.startsWith("https://")) url = res.url;
-    } catch {
-      // Fall back to the website below.
+    const sessionUrl = await fetchDesktopCheckoutUrl(plan);
+    if (sessionUrl) {
+      url = sessionUrl;
+      isStripeSession = true;
     }
   }
-  await openExternal(url).catch(() => {});
-  return url === UPGRADE_URL ? "website" : "checkout";
+  try {
+    await openExternal(url);
+  } catch {
+    return "failed";
+  }
+  checkoutOpenedAt = Date.now();
+  return isStripeSession ? "checkout" : "website";
 }
 
 /** Open the Stripe billing portal for a paid subscription. Throws on failure. */

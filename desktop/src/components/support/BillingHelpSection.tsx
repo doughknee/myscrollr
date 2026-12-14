@@ -16,10 +16,11 @@ export default function BillingHelpSection() {
   const navigate = useNavigate();
   const authenticated = isAuthenticated();
   // The Stripe portal only has something to show for a Stripe subscription:
-  // not for Free, and not for the cardless trial (no card, nothing billed).
+  // not for Free, not for Lifetime, and not for the cardless trial.
   const sub = useContext(ShellContext)?.subscriptionInfo ?? null;
   const cardlessTrial = sub?.cardless_trial === true;
-  const hasStripeSub = sub !== null && sub.plan !== "free" && !cardlessTrial;
+  const isLifetime = sub?.lifetime === true;
+  const hasStripeSub = sub !== null && sub.plan !== "free" && !cardlessTrial && !isLifetime;
 
   async function handleManageSubscription() {
     setPortalLoading(true);
@@ -78,9 +79,11 @@ export default function BillingHelpSection() {
               <p className="mt-0.5 text-ui-meta">
                 {!authenticated
                   ? "Sign in to manage your subscription"
-                  : cardlessTrial
-                    ? "Your 14-day trial needs no card and ends on its own"
-                    : "Nothing is billed on Free"}
+                  : isLifetime
+                    ? "Lifetime access — no recurring billing to manage"
+                    : cardlessTrial
+                      ? "Your 14-day trial needs no card and ends on its own"
+                      : "Nothing is billed on Free"}
               </p>
             </div>
           </div>

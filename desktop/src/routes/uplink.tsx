@@ -15,7 +15,7 @@
  * the same calls the rest of the app makes (lib/upgrade.ts), and a purchase
  * unlocks live through the shell's entitlement checks.
  */
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { toast } from "sonner";
 import clsx from "clsx";
@@ -197,9 +197,14 @@ function BuyCard({
 }) {
   const [plan, setPlan] = useState<CheckoutPlan>("annual");
   const [busy, setBusy] = useState<"trial" | "checkout" | null>(null);
-  // The server can still refuse a trial the subscription said was open.
+  // The server can still refuse a trial the subscription said was open, or
+  // start it while the follow-up token refresh fails — either way, never
+  // re-enable the trial button once consumed.
   const [trialRefused, setTrialRefused] = useState(false);
-  const offerTrial = state === "free" && trialEligible && !trialRefused;
+  const [trialStarted, setTrialStarted] = useState(false);
+  const annualRef = useRef<HTMLButtonElement>(null);
+  const monthlyRef = useRef<HTMLButtonElement>(null);
+  const offerTrial = state === "free" && trialEligible && !trialRefused && !trialStarted;
   const upgradeLabel = `Upgrade to Scrollr Uplink — ${planPrice(plan)}`;
 
   const run = (kind: "trial" | "checkout", fn: () => Promise<void>) => {
@@ -220,6 +225,7 @@ function BuyCard({
       }
       return;
     }
+    setTrialStarted(true);
     // The shell announces the unlock once the new tier is in the token.
     const refreshed = (await refreshEntitlement?.().catch(() => false)) ?? false;
     if (!refreshed) toast("Your trial has started. Scrollr Uplink turns on here in a moment.");
@@ -227,9 +233,18 @@ function BuyCard({
 
   const checkout = async () => {
     const via = await openCheckout(plan, authenticated);
+    if (via === "failed") {
+      toast.error("Couldn't open your browser. Try again in a moment.");
+      return;
+    }
     toast(via === "checkout"
       ? "Checkout opened in your browser. Scrollr Uplink turns on here as soon as you pay."
       : "Plans opened in your browser.");
+  };
+
+  const selectWithKey = (next: CheckoutPlan) => {
+    setPlan(next);
+    (next === "annual" ? annualRef : monthlyRef).current?.focus();
   };
 
   const days = sub?.trial_end ? trialDaysRemaining(sub.trial_end) : null;
@@ -241,16 +256,20 @@ function BuyCard({
       </p>
       <div role="radiogroup" aria-labelledby="uplink-billing" className="flex flex-col gap-2">
         <PlanOption
+          buttonRef={annualRef}
           selected={plan === "annual"}
           onSelect={() => setPlan("annual")}
+          onArrow={() => selectWithKey("monthly")}
           name="Annual"
           badge={`Save ${UNLIMITED_PRICE.annualSaving}`}
           detail={`${UNLIMITED_PRICE.annual.split("/")[0]} billed yearly`}
           price={UNLIMITED_PRICE.annualPerMonth}
         />
         <PlanOption
+          buttonRef={monthlyRef}
           selected={plan === "monthly"}
           onSelect={() => setPlan("monthly")}
+          onArrow={() => selectWithKey("annual")}
           name="Monthly"
           detail="Cancel anytime"
           price={UNLIMITED_PRICE.monthly}
@@ -286,15 +305,19 @@ function BuyCard({
 }
 
 function PlanOption({
+  buttonRef,
   selected,
   onSelect,
+  onArrow,
   name,
   badge,
   detail,
   price,
 }: {
+  buttonRef: React.RefObject<HTMLButtonElement | null>;
   selected: boolean;
   onSelect: () => void;
+  onArrow: () => void;
   name: string;
   badge?: string;
   detail: string;
@@ -303,10 +326,23 @@ function PlanOption({
   const [amount, unit] = price.split("/");
   return (
     <button
+      ref={buttonRef}
       type="button"
       role="radio"
       aria-checked={selected}
+      tabIndex={selected ? 0 : -1}
       onClick={onSelect}
+      onKeyDown={(e) => {
+        if (
+          e.key === "ArrowDown" ||
+          e.key === "ArrowUp" ||
+          e.key === "ArrowLeft" ||
+          e.key === "ArrowRight"
+        ) {
+          e.preventDefault();
+          onArrow();
+        }
+      }}
       className={clsx(
         "flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg border px-3.5 py-3 text-left",
         selected ? "border-accent bg-accent/8" : "border-edge bg-surface hover:bg-surface-hover",
@@ -341,7 +377,9 @@ function MembershipCard({ tier, sub }: { tier: SubscriptionTier; sub: Subscripti
       ? { label: "Super User", color: "text-accent", bg: "bg-accent/10" }
       : sub?.lifetime
         ? { label: "Lifetime", color: "text-success", bg: "bg-success/10" }
-        : (STATUS_CONFIG[status] ?? STATUS_CONFIG.active);
+        : sub === null
+          ? STATUS_CONFIG.active
+          : (STATUS_CONFIG[status] ?? STATUS_CONFIG.active);
   const pastDue = status === "past_due";
   // Lifetime and staff have nothing billed to manage.
   const hasPortal = tier !== "super_user" && !sub?.lifetime && sub !== null && status !== "none";
