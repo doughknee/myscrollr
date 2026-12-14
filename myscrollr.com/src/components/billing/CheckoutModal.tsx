@@ -138,9 +138,9 @@ interface SubscriptionPlan {
 }
 
 interface LifetimePlan {
-  name: 'Lifetime'
+  name: string
   tier: 'lifetime'
-  price: 999
+  price: number
 }
 
 type PlanInfo = SubscriptionPlan | LifetimePlan

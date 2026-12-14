@@ -3,7 +3,7 @@ import { motion } from 'motion/react'
 import { Suspense, lazy, useEffect, useState } from 'react'
 import { Check, CheckCircle2, Loader2 } from 'lucide-react'
 
-import type { SubscriptionStatus } from '@/api/client'
+import type { LifetimeAvailability, SubscriptionStatus } from '@/api/client'
 import { seo } from '@/lib/seo'
 import { organization } from '@/lib/structured-data'
 import { EASE, riseIn } from '@/lib/animations'
@@ -15,15 +15,18 @@ import { PageHeader, TerminalContainer } from '@/components/terminal'
 
 const CheckoutModal = lazy(() => import('@/components/billing/CheckoutModal'))
 
+const FOUNDING_LIFETIME_PRICE = 79
+const FALLBACK_LIFETIME_CAP = 50
+
 function LifetimePrerender() {
   return (
     <div>
       <PageHeader
         eyebrowLeft="UPLINK ／ LIFETIME"
-        eyebrowRight="128 FOUNDING MEMBER SPOTS · ONE PAYMENT"
-        line1="Ultimate."
+        eyebrowRight="50 FOUNDING MEMBER SPOTS · ONE PAYMENT"
+        line1="Uplink."
         line2="One payment."
-        sub="One payment. Permanent access. Lifetime members get Uplink Ultimate with unlimited widgets at once, priority support, and early access for $999."
+        sub="One payment. Permanent access. Founding Lifetime members get unlimited widgets at once, priority support, and early access for $79 — capped at 50 founding spots."
         actions={
           <Link
             to="/uplink"
@@ -37,8 +40,9 @@ function LifetimePrerender() {
         <TerminalContainer className="py-12">
           <h2 className="type-display text-3xl">What lifetime includes</h2>
           <p className="mt-4 max-w-2xl text-base-content/60">
-            One purchase replaces recurring Uplink Ultimate billing. Sign in
-            after the page loads to check eligibility and complete checkout.
+            One purchase replaces recurring Uplink billing for the lifetime of
+            the Scrollr product. Sign in after the page loads to check
+            eligibility and complete checkout.
           </p>
         </TerminalContainer>
       </section>
@@ -50,9 +54,9 @@ export const Route = createFileRoute('/uplink_/lifetime')({
   validateSearch: () => ({}),
   head: () =>
     seo({
-      title: 'Scrollr Lifetime Ultimate: Founding Members',
+      title: 'Scrollr Founding Lifetime: 50 Limited Spots',
       description:
-        'One payment, permanent Uplink Ultimate access: unlimited widgets, priority support, and early access, forever. Only 128 founding member spots available.',
+        'One $79 payment for permanent unlimited Uplink access: unlimited widgets, priority support, and early access for the lifetime of Scrollr. Limited to 50 founding spots.',
       path: '/uplink/lifetime',
       image: 'https://myscrollr.com/og/uplink.png',
       type: 'product',
@@ -80,7 +84,7 @@ function Feature({ children }: { children: React.ReactNode }) {
       className="flex items-center gap-3"
     >
       <Check size={14} className="shrink-0 text-warning" />
-      <span className="text-[13px] text-base-content/60">{children}</span>
+      <span className="text-[13.5px] text-base-content/65">{children}</span>
     </motion.div>
   )
 }
@@ -93,6 +97,23 @@ function LifetimePage() {
   const [showCheckout, setShowCheckout] = useState(false)
   const [checkoutSuccess, setCheckoutSuccess] = useState(false)
   const [currentSub, setCurrentSub] = useState<SubscriptionStatus | null>(null)
+  const [availability, setAvailability] = useState<LifetimeAvailability | null>(
+    null,
+  )
+
+  // Fetch live founding spot count from the API
+  useEffect(() => {
+    let cancelled = false
+    billingApi
+      .getLifetimeAvailability()
+      .then((data) => {
+        if (!cancelled) setAvailability(data)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [checkoutSuccess])
 
   // Fetch subscription status (to check for existing lifetime or active sub)
   useEffect(() => {
@@ -108,9 +129,20 @@ function LifetimePage() {
 
   const isAlreadyLifetime = currentSub?.lifetime === true
   const hasActiveSub =
-    currentSub?.status === 'active' || currentSub?.status === 'trialing'
+    currentSub?.status === 'active' ||
+    currentSub?.status === 'trialing' ||
+    currentSub?.status === 'canceling'
+
+  const totalSpots = availability?.total ?? FALLBACK_LIFETIME_CAP
+  const remainingSpots = availability?.remaining ?? null
+  const isSoldOut = availability?.sold_out === true
+  const fillRatio =
+    availability && availability.total > 0
+      ? Math.max(0, Math.min(1, availability.remaining / availability.total))
+      : 1
 
   const handlePurchase = () => {
+    if (isSoldOut) return
     if (!isAuthenticated) {
       signIn('/uplink/lifetime')
       return
@@ -133,7 +165,11 @@ function LifetimePage() {
           }
         >
           <CheckoutModal
-            plan={{ name: 'Lifetime', tier: 'lifetime', price: 999 }}
+            plan={{
+              name: 'Founding Lifetime',
+              tier: 'lifetime',
+              price: FOUNDING_LIFETIME_PRICE,
+            }}
             hasTrial={false}
             getToken={getToken}
             onSuccess={() => {
@@ -150,20 +186,23 @@ function LifetimePage() {
         <motion.div
           initial={{ opacity: 0, y: -20 }}
           animate={{ opacity: 1, y: 0 }}
-          className="fixed left-1/2 top-24 z-40 flex -translate-x-1/2 items-center gap-3 rounded-[4px] border border-warning/30 bg-warning/10 px-6 py-4 backdrop-blur-sm"
+          className="fixed left-1/2 top-24 z-40 flex max-w-md -translate-x-1/2 items-center gap-3 rounded-[4px] border border-warning/30 bg-warning/10 px-6 py-4 backdrop-blur-sm"
         >
-          <CheckCircle2 size={18} className="text-warning" />
+          <CheckCircle2 size={18} className="shrink-0 text-warning" />
           <div>
             <p className="text-xs font-semibold text-warning">
-              Lifetime Uplink Activated
+              Founding Lifetime Activated
             </p>
-            <p className="text-[10px] text-base-content/40">
-              Welcome, founding member. Your access is permanent.
+            <p className="text-[11px] text-base-content/60">
+              Welcome, founding member. If Scrollr Desktop is already open,
+              restart it or refresh your account to unlock unlimited widgets
+              right away.
             </p>
           </div>
           <button
+            type="button"
             onClick={() => setCheckoutSuccess(false)}
-            className="ml-4 text-xs text-base-content/30 transition-colors hover:text-base-content/60"
+            className="ml-2 text-xs text-base-content/40 transition-colors hover:text-base-content/70"
           >
             ✕
           </button>
@@ -200,8 +239,8 @@ function LifetimePage() {
             {...riseIn(1)}
             className="mb-10 flex flex-wrap justify-between gap-2 font-mono text-[11px] uppercase tracking-[0.14em] text-base-content/45"
           >
-            <span>UPLINK ／ LIFETIME</span>
-            <span>128 FOUNDING MEMBER SPOTS · ONE PAYMENT</span>
+            <span>UPLINK ／ FOUNDING LIFETIME</span>
+            <span>{totalSpots} FOUNDING MEMBER SPOTS · ONE PAYMENT</span>
           </motion.div>
 
           <div className="grid grid-cols-1 items-center gap-16 lg:grid-cols-2">
@@ -212,7 +251,7 @@ function LifetimePage() {
                 {...riseIn(2)}
                 className="type-display m-0 mb-8 text-[clamp(44px,6vw,88px)]"
               >
-                Ultimate.
+                Uplink.
                 <br />
                 <span className="text-primary">One Payment.</span>
                 <br />
@@ -224,10 +263,11 @@ function LifetimePage() {
                 {...riseIn(3)}
                 className="m-0 mb-10 max-w-[480px] text-[15.5px] leading-relaxed text-base-content/60 [text-wrap:pretty]"
               >
-                Lifetime members get permanent Uplink Ultimate access with a
-                single payment: unlimited widgets at once, priority support, and
-                early access, forever. No renewals, no tiers to think about.
-                Only 128 founding member spots will ever exist.
+                Founding Lifetime members get permanent unlimited Uplink access
+                for the lifetime of the Scrollr product with a single $
+                {FOUNDING_LIFETIME_PRICE} payment. No renewals, no tiers to
+                think about — capped at {totalSpots} founding spots, enforced
+                live at checkout.
               </motion.p>
 
               {/* Feature list */}
@@ -243,12 +283,12 @@ function LifetimePage() {
                 className="space-y-3"
               >
                 <Feature>
-                  Permanent Uplink Ultimate access. One payment, no renewals.
+                  Permanent unlimited Uplink access — one payment, no renewals
                 </Feature>
-                <Feature>Unlimited widgets at once</Feature>
-                <Feature>Early access to new widgets and features</Feature>
+                <Feature>Unlimited widgets running at once</Feature>
                 <Feature>Unlimited items inside every widget</Feature>
-                <Feature>Founding member badge & priority support</Feature>
+                <Feature>Early access to new widgets and test builds</Feature>
+                <Feature>Priority support directly from the developer</Feature>
               </motion.div>
             </div>
 
@@ -277,64 +317,65 @@ function LifetimePage() {
                   className="absolute -right-px -top-px z-10 bg-warning px-3 py-[5px] font-mono text-[10px] font-semibold tracking-[0.12em] text-primary-content"
                   style={{ borderRadius: '0 8px 0 6px' }}
                 >
-                  LIMITED · FOUNDING MEMBERS
+                  {isSoldOut ? 'SOLD OUT' : 'LIMITED · FOUNDING MEMBERS'}
                 </div>
 
                 <div className="relative z-10 p-8 lg:p-10">
                   {/* Mono label row */}
                   <div className="mb-8 flex items-center justify-between gap-4">
                     <span className="font-mono text-[11px] tracking-[0.14em] text-warning">
-                      LIFETIME ULTIMATE
+                      FOUNDING LIFETIME
                     </span>
                     <span className="font-mono text-[10px] tracking-[0.12em] text-base-content/45">
-                      128 SPOTS TOTAL
+                      {totalSpots} SPOTS TOTAL
                     </span>
                   </div>
 
                   {/* Price */}
                   <div className="flex items-baseline gap-2.5">
                     <span className="font-mono text-[56px] font-semibold tracking-[-0.02em]">
-                      $999
+                      ${FOUNDING_LIFETIME_PRICE}
                     </span>
                     <span className="font-mono text-[13px] text-base-content/45">
                       ONCE
                     </span>
                   </div>
                   <p className="mb-6 mt-1 font-mono text-[10.5px] text-base-content/45">
-                    PAYS FOR ITSELF VS ULTIMATE ANNUAL ($399.99/YR) IN 2.5 YEARS
+                    PAYS FOR ITSELF VS UPLINK ANNUAL ($39/YR) IN 2 YEARS
                   </p>
 
                   {/* Unlimited upgrade callout */}
                   <div className="mb-6 rounded-[4px] border border-primary/20 bg-primary/5 p-3.5">
                     <p className="m-0 mb-1 text-[11px] font-semibold text-primary">
-                      Everything Ultimate has. Forever.
+                      Everything Uplink has. One payment.
                     </p>
-                    <p className="m-0 text-[11px] leading-relaxed text-base-content/50">
-                      Every Ultimate feature, permanently included: unlimited
-                      widgets at once, priority support, and early access.
-                      Future Ultimate features land in your account
-                      automatically.
+                    <p className="m-0 text-[11px] leading-relaxed text-base-content/55">
+                      Unlimited widgets at once, priority support, and early
+                      access for the lifetime of the Scrollr product. Future
+                      Uplink features land in your account automatically.
                     </p>
                   </div>
 
-                  {/* Slot progress (marketing) */}
+                  {/* Live spot availability (server-backed) */}
                   <div className="mb-8 rounded-[4px] border border-hairline-minor bg-panel p-4">
                     <div className="mb-3 flex items-center justify-between">
-                      <span className="font-mono text-[9px] uppercase tracking-[0.14em] text-base-content/40">
-                        Available Spots
+                      <span className="font-mono text-[9px] uppercase tracking-[0.14em] text-base-content/45">
+                        Live Founding Spots Remaining
                       </span>
-                      <span className="font-mono text-xs font-bold text-warning/70">
-                        128 / 128
+                      <span className="font-mono text-xs font-bold text-warning">
+                        {remainingSpots === null
+                          ? `— / ${totalSpots}`
+                          : `${remainingSpots} / ${totalSpots}`}
                       </span>
                     </div>
                     <div className="h-1.5 overflow-hidden rounded-full bg-base-300/50">
                       <motion.div
-                        className="h-full origin-left rounded-full bg-gradient-to-r from-warning/60 to-primary/60"
+                        className="h-full origin-left rounded-full bg-gradient-to-r from-warning/70 to-primary/70"
                         initial={{ scaleX: 0 }}
-                        animate={{ scaleX: 1 }}
+                        animate={{ scaleX: fillRatio }}
                         transition={{
-                          duration: 1.5,
-                          delay: 0.5,
+                          duration: 0.9,
+                          delay: 0.2,
                           ease: EASE,
                         }}
                       />
@@ -350,19 +391,31 @@ function LifetimePage() {
                       />
                       You already have lifetime access
                     </div>
+                  ) : isSoldOut ? (
+                    <div className="space-y-3">
+                      <div className="w-full rounded-[4px] border border-hairline bg-panel px-4 py-3 text-center text-xs font-semibold text-base-content/60">
+                        All {totalSpots} Founding Member spots have been claimed
+                      </div>
+                      <Link
+                        to="/uplink"
+                        className="block w-full rounded-[4px] border border-primary/40 py-3 text-center text-xs font-semibold text-primary transition-colors hover:bg-primary/10"
+                      >
+                        See monthly ($4.99/mo) &amp; annual ($39/yr) plans →
+                      </Link>
+                    </div>
                   ) : hasActiveSub ? (
                     <div className="space-y-3">
-                      <div className="rounded-[4px] border border-info/20 bg-info/10 px-3 py-2 text-center text-[10px] text-info/80">
-                        You have an active subscription. Purchasing lifetime
-                        will replace it.
+                      <div className="rounded-[4px] border border-info/20 bg-info/10 px-3.5 py-2.5 text-center text-[11px] leading-relaxed text-info/90">
+                        You have an active subscription. Cancel it in Account
+                        Settings first so you aren&apos;t double-billed, then
+                        return here to claim Founding Lifetime.
                       </div>
-                      <button
-                        type="button"
-                        onClick={handlePurchase}
-                        className="w-full cursor-pointer rounded-[4px] bg-warning py-3.5 text-[15px] font-bold text-primary-content transition-[filter] hover:brightness-110"
+                      <Link
+                        to="/account"
+                        className="block w-full rounded-[4px] border border-warning/45 py-3 text-center text-xs font-semibold text-warning transition-colors hover:bg-warning/10"
                       >
-                        Purchase lifetime access
-                      </button>
+                        Manage subscription in Account Settings →
+                      </Link>
                     </div>
                   ) : (
                     <button
@@ -371,14 +424,14 @@ function LifetimePage() {
                       className="w-full cursor-pointer rounded-[4px] bg-warning py-3.5 text-[15px] font-bold text-primary-content transition-[filter] hover:brightness-110"
                     >
                       {isAuthenticated
-                        ? 'Purchase lifetime access'
-                        : 'Sign in to purchase'}
+                        ? `Claim Founding Lifetime ($${FOUNDING_LIFETIME_PRICE})`
+                        : 'Sign in to claim a spot'}
                     </button>
                   )}
 
                   {/* Trust signals */}
-                  <div className="mt-6 text-center font-mono text-[10.5px] tracking-[0.1em] text-base-content/45">
-                    NO SUBSCRIPTION · NO RENEWAL · STRIPE
+                  <div className="mt-6 text-center font-mono text-[10.5px] tracking-[0.08em] text-base-content/45">
+                    LIFETIME OF THE SCROLLR PRODUCT · ONE-TIME PAYMENT · STRIPE
                   </div>
                 </div>
               </div>

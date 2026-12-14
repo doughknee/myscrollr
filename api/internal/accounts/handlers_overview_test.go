@@ -147,10 +147,9 @@ func TestBuildTierFromContext_UplinkPro(t *testing.T) {
 	if got.Label != "Uplink Pro" {
 		t.Errorf("expected label=Uplink Pro, got %q", got.Label)
 	}
-	// Per-feature depth caps are retired (nil now); sanity-check the limits
-	// row threaded through via MaxWidgets (pro = 12).
-	if got.Limits.MaxWidgets == nil || *got.Limits.MaxWidgets != 12 {
-		t.Errorf("expected MaxWidgets=12 for uplink_pro; got %v", got.Limits.MaxWidgets)
+	// Simplified pricing (2026-12): every paid tier grants unlimited widgets (nil).
+	if got.Limits.MaxWidgets != nil {
+		t.Errorf("expected MaxWidgets=nil (unlimited) for uplink_pro; got %v", *got.Limits.MaxWidgets)
 	}
 }
 

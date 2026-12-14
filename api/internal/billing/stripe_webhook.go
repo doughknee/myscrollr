@@ -250,6 +250,7 @@ func HandleCheckoutCompleted(event stripe.Event) error {
 			if err != nil {
 				return fmt.Errorf("upsert lifetime: %w", err)
 			}
+			markLifetimeReservationCompletedOn(context.Background(), db, logtoSub)
 		} else {
 			// Subscription — fetch the full subscription to get actual status.
 			// Webhook payloads don't expand the subscription object, so
@@ -373,15 +374,20 @@ func HandleSubscriptionUpdated(event stripe.Event) error {
 
 		action := decideSubscriptionUpdate(status, sub.CancelAtPeriodEnd, plan, isLifetime)
 
-		_, err = db.Exec(context.Background(),
-			`UPDATE stripe_customers SET
-			   plan = $2, status = $3, current_period_end = $4,
-			   stripe_subscription_id = $5, updated_at = now()
-			 WHERE logto_sub = $1`,
-			logtoSub, plan, action.DBStatus, periodEnd, sub.ID,
-		)
-		if err != nil {
-			return fmt.Errorf("update subscription: %w", err)
+		// Lifetime members never have their stripe_customers row overwritten
+		// by a trailing subscription event (e.g. canceling an older annual sub
+		// after upgrading to Founding Lifetime).
+		if !isLifetime {
+			_, err = db.Exec(context.Background(),
+				`UPDATE stripe_customers SET
+				   plan = $2, status = $3, current_period_end = $4,
+				   stripe_subscription_id = $5, updated_at = now()
+				 WHERE logto_sub = $1 AND lifetime = false`,
+				logtoSub, plan, action.DBStatus, periodEnd, sub.ID,
+			)
+			if err != nil {
+				return fmt.Errorf("update subscription: %w", err)
+			}
 		}
 
 		// Active subscriptions remove stale roles first to handle plan
@@ -670,10 +676,12 @@ func handlePaymentIntentSucceeded(event stripe.Event) error {
 		if err != nil {
 			return fmt.Errorf("upsert lifetime: %w", err)
 		}
+		markLifetimeReservationCompletedOn(context.Background(), db, logtoSub)
 
 		if err := accounts.AssignUltimateRole(logtoSub); err != nil {
 			return fmt.Errorf("assign ultimate role: %w", err)
 		}
+		platform.InvalidateOverviewCache(context.Background(), logtoSub)
 		return nil
 	})
 }

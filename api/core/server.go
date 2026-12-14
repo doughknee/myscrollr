@@ -224,6 +224,7 @@ func (s *Server) setupRoutes() {
 	// and query, count across users. Authenticated; IP-rate-limited.
 	s.App.Post("/catalog/requests", platform.LogtoAuth, widgets.HandleCatalogRequest)
 	s.App.Get("/tier-limits", widgets.HandleGetTierLimits)
+	s.App.Get("/billing/lifetime-availability", billing.HandleGetLifetimeAvailability)
 	s.App.Get("/app/min-version", HandleGetMinDesktopVersion)
 	s.App.Get("/", s.landingPage)
 

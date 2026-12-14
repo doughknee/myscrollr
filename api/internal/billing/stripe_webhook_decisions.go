@@ -31,17 +31,15 @@ const (
 	tierUltimate = "uplink_ultimate"
 )
 
-// tierForPlan maps a plan name to the tier role it grants. Unknown plans
-// fall back to the base paid tier, mirroring planRank.
-func tierForPlan(plan string) string {
-	switch {
-	case isUltimatePlan(plan):
-		return tierUltimate
-	case isProPlan(plan):
-		return tierPro
-	default:
-		return tierUplink
-	}
+// tierForPlan maps a paid plan name to the Logto role it grants.
+//
+// Simplified pricing (2026-12): every paid plan grants uplink_ultimate
+// (unlimited widgets, 3 rows, full customization). Reusing the existing
+// uplink_ultimate role keeps already-installed desktop binaries (whose bundled
+// tierLimits.ts maps uplink=6 and uplink_ultimate=Infinity) unlocked for
+// unlimited widgets with zero client release required.
+func tierForPlan(_ string) string {
+	return tierUltimate
 }
 
 // decideCheckoutTier returns the tier role to assign after a completed

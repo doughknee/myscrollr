@@ -420,12 +420,59 @@ func HandleCreateLifetimeCheckout(c *fiber.Ctx) error {
 		})
 	}
 
+	ctx := c.Context()
+	reuse, err := claimLifetimeReservation(ctx, userID, lifetimeFlowCheckout)
+	if err != nil {
+		log.Printf("[Billing] Lifetime checkout claim blocked for %s: %v", userID, err)
+		status, code, msg := mapLifetimeClaimError(err)
+		return c.Status(status).JSON(platform.ErrorResponse{Status: code, Error: msg})
+	}
+	if reuse != nil {
+		sess, sessErr := stripeGetCheckoutSession(reuse.paymentRef)
+		if sessErr == nil &&
+			sess.Status == stripe.CheckoutSessionStatusOpen &&
+			sess.ClientSecret != "" &&
+			sess.Metadata["price_id"] == lifetimePrice {
+			return c.JSON(platform.CheckoutResponse{
+				ClientSecret:   sess.ClientSecret,
+				SessionID:      sess.ID,
+				PublishableKey: os.Getenv("STRIPE_PUBLISHABLE_KEY"),
+			})
+		}
+		// Existing session is stale or priced differently; settle before re-reserving.
+		outcome := settleStripePaymentObject(lifetimeFlowCheckout, reuse.paymentRef)
+		if outcome == lifetimeStatusCompleted {
+			_, _ = transitionLifetimeReservation(ctx, userID, reuse.paymentRef, lifetimeStatusCompleted)
+			return c.Status(fiber.StatusConflict).JSON(platform.ErrorResponse{
+				Status: "error", Error: "You already have a lifetime membership",
+			})
+		}
+		if outcome != lifetimeStatusReleased {
+			return c.Status(fiber.StatusConflict).JSON(platform.ErrorResponse{
+				Status: "error", Error: errLifetimePendingSettlement.Error(),
+			})
+		}
+		_, _ = transitionLifetimeReservation(ctx, userID, reuse.paymentRef, lifetimeStatusReleased)
+		reclaimed, err := claimLifetimeReservation(ctx, userID, lifetimeFlowCheckout)
+		if err != nil {
+			log.Printf("[Billing] Lifetime checkout re-claim blocked for %s: %v", userID, err)
+			status, code, msg := mapLifetimeClaimError(err)
+			return c.Status(status).JSON(platform.ErrorResponse{Status: code, Error: msg})
+		}
+		if reclaimed != nil {
+			return c.Status(fiber.StatusConflict).JSON(platform.ErrorResponse{
+				Status: "error", Error: errLifetimeCheckoutInProgress.Error(),
+			})
+		}
+	}
+
 	frontendURL := getFrontendURL(c)
 
 	params := &stripe.CheckoutSessionParams{
-		Customer: stripe.String(customerID),
-		Mode:     stripe.String(string(stripe.CheckoutSessionModePayment)),
-		UIMode:   stripe.String(string(stripe.CheckoutSessionUIModeEmbedded)),
+		Customer:  stripe.String(customerID),
+		Mode:      stripe.String(string(stripe.CheckoutSessionModePayment)),
+		UIMode:    stripe.String(string(stripe.CheckoutSessionUIModeEmbedded)),
+		ExpiresAt: stripe.Int64(time.Now().UTC().Add(lifetimeCheckoutStripeTTL).Unix()),
 		LineItems: []*stripe.CheckoutSessionLineItemParams{
 			{
 				Price:    stripe.String(lifetimePrice),
@@ -436,12 +483,23 @@ func HandleCreateLifetimeCheckout(c *fiber.Ctx) error {
 	}
 	params.AddMetadata("logto_sub", userID)
 	params.AddMetadata("plan", "lifetime")
+	params.AddMetadata("price_id", lifetimePrice)
 
 	session, err := checkoutsession.New(params)
 	if err != nil {
+		releaseEmptyLifetimeReservation(ctx, userID)
 		log.Printf("[Billing] Failed to create lifetime checkout for %s: %v", userID, err)
 		return c.Status(fiber.StatusInternalServerError).JSON(platform.ErrorResponse{
 			Status: "error", Error: "Failed to create checkout session",
+		})
+	}
+	if err := attachLifetimeReservationRef(ctx, userID, lifetimeFlowCheckout, session.ID); err != nil {
+		log.Printf("[Billing] Failed to attach checkout ref %s for %s: %v; expiring session", session.ID, userID, err)
+		if settleStripePaymentObject(lifetimeFlowCheckout, session.ID) == lifetimeStatusReleased {
+			releaseEmptyLifetimeReservation(ctx, userID)
+		}
+		return c.Status(fiber.StatusInternalServerError).JSON(platform.ErrorResponse{
+			Status: "error", Error: "Failed to initialize checkout",
 		})
 	}
 
@@ -827,6 +885,55 @@ func HandleCreatePaymentIntent(c *fiber.Ctx) error {
 		})
 	}
 
+	ctx := c.Context()
+	reuse, err := claimLifetimeReservation(ctx, userID, lifetimeFlowPaymentIntent)
+	if err != nil {
+		log.Printf("[Billing] Lifetime PaymentIntent claim blocked for %s: %v", userID, err)
+		status, code, msg := mapLifetimeClaimError(err)
+		return c.Status(status).JSON(platform.ErrorResponse{Status: code, Error: msg})
+	}
+	if reuse != nil {
+		existingPI, piErr := stripeGetPaymentIntent(reuse.paymentRef)
+		if piErr == nil &&
+			existingPI.Amount == p.UnitAmount &&
+			string(existingPI.Currency) == string(p.Currency) &&
+			existingPI.Status != stripe.PaymentIntentStatusCanceled &&
+			existingPI.Status != stripe.PaymentIntentStatusSucceeded &&
+			existingPI.ClientSecret != "" {
+			return c.JSON(platform.PaymentIntentResponse{
+				ClientSecret:   existingPI.ClientSecret,
+				Amount:         existingPI.Amount,
+				Currency:       string(existingPI.Currency),
+				PublishableKey: os.Getenv("STRIPE_PUBLISHABLE_KEY"),
+			})
+		}
+		// Existing PaymentIntent is stale or priced differently; settle before re-reserving.
+		outcome := settleStripePaymentObject(lifetimeFlowPaymentIntent, reuse.paymentRef)
+		if outcome == lifetimeStatusCompleted {
+			_, _ = transitionLifetimeReservation(ctx, userID, reuse.paymentRef, lifetimeStatusCompleted)
+			return c.Status(fiber.StatusConflict).JSON(platform.ErrorResponse{
+				Status: "error", Error: "You already have a lifetime membership",
+			})
+		}
+		if outcome != lifetimeStatusReleased {
+			return c.Status(fiber.StatusConflict).JSON(platform.ErrorResponse{
+				Status: "error", Error: errLifetimePendingSettlement.Error(),
+			})
+		}
+		_, _ = transitionLifetimeReservation(ctx, userID, reuse.paymentRef, lifetimeStatusReleased)
+		reclaimed, err := claimLifetimeReservation(ctx, userID, lifetimeFlowPaymentIntent)
+		if err != nil {
+			log.Printf("[Billing] Lifetime PaymentIntent re-claim blocked for %s: %v", userID, err)
+			status, code, msg := mapLifetimeClaimError(err)
+			return c.Status(status).JSON(platform.ErrorResponse{Status: code, Error: msg})
+		}
+		if reclaimed != nil {
+			return c.Status(fiber.StatusConflict).JSON(platform.ErrorResponse{
+				Status: "error", Error: errLifetimeCheckoutInProgress.Error(),
+			})
+		}
+	}
+
 	// Create PaymentIntent
 	piParams := &stripe.PaymentIntentParams{
 		Amount:   stripe.Int64(p.UnitAmount),
@@ -841,7 +948,17 @@ func HandleCreatePaymentIntent(c *fiber.Ctx) error {
 
 	pi, err := stripepaymentintent.New(piParams)
 	if err != nil {
+		releaseEmptyLifetimeReservation(ctx, userID)
 		log.Printf("[Billing] Failed to create PaymentIntent for %s: %v", userID, err)
+		return c.Status(fiber.StatusInternalServerError).JSON(platform.ErrorResponse{
+			Status: "error", Error: "Failed to initialize payment",
+		})
+	}
+	if err := attachLifetimeReservationRef(ctx, userID, lifetimeFlowPaymentIntent, pi.ID); err != nil {
+		log.Printf("[Billing] Failed to attach PaymentIntent ref %s for %s: %v; canceling intent", pi.ID, userID, err)
+		if settleStripePaymentObject(lifetimeFlowPaymentIntent, pi.ID) == lifetimeStatusReleased {
+			releaseEmptyLifetimeReservation(ctx, userID)
+		}
 		return c.Status(fiber.StatusInternalServerError).JSON(platform.ErrorResponse{
 			Status: "error", Error: "Failed to initialize payment",
 		})

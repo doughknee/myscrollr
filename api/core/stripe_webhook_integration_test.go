@@ -201,8 +201,8 @@ func TestIntegrationSubscriptionUpdatedPlanChange(t *testing.T) {
 	if len(removed) != 3 {
 		t.Errorf("removed roles = %v, want all three paid roles cleared", removed)
 	}
-	if got := stub.assignedRoles(); len(got) != 1 || got[0] != sub+":"+stubRolePro {
-		t.Errorf("assigned roles = %v, want [%s:%s]", got, sub, stubRolePro)
+	if got := stub.assignedRoles(); len(got) != 1 || got[0] != sub+":"+stubRoleUltimate {
+		t.Errorf("assigned roles = %v, want [%s:%s]", got, sub, stubRoleUltimate)
 	}
 }
 
@@ -329,8 +329,8 @@ func TestIntegrationInvoicePaidRecoversPastDue(t *testing.T) {
 	if row.Status != "active" {
 		t.Errorf("status after invoice.paid = %q, want active", row.Status)
 	}
-	if got := stub.assignedRoles(); len(got) != 1 || got[0] != sub+":"+stubRoleUplink {
-		t.Errorf("assigned roles = %v, want [%s:%s] re-assigned on renewal", got, sub, stubRoleUplink)
+	if got := stub.assignedRoles(); len(got) != 1 || got[0] != sub+":"+stubRoleUltimate {
+		t.Errorf("assigned roles = %v, want [%s:%s] re-assigned on renewal", got, sub, stubRoleUltimate)
 	}
 }
 
