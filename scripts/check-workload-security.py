@@ -16,6 +16,7 @@ for name in ["core-api", *allowed]:
     doc = next(yaml.safe_load_all((root / "k8s" / (name + ".yaml")).read_text()))
     pod = doc["spec"]["template"]["spec"]
     assert pod["automountServiceAccountToken"] is False, name
+    assert pod["imagePullSecrets"] == [{"name": "ghcr-pull-secret"}], name
     assert pod["securityContext"]["runAsNonRoot"] is True, name
     assert pod["securityContext"]["runAsUser"] > 0, name
     assert pod["securityContext"]["seccompProfile"]["type"] == "RuntimeDefault", name
@@ -59,7 +60,8 @@ rollout = next(step for step in steps if step.get("id") == "rollout")["run"]
 with tempfile.TemporaryDirectory() as directory:
     work = Path(directory)
     pins = work / "pins"
-    pins.write_text("\n".join(name + "=ghcr.io/doughknee/scrollr/" + name + ":sha-previous"
+    # Exercise mixed-registry rollout/rollback (previous DOCR pins -> new GHCR manifests).
+    pins.write_text("\n".join(name + "=registry.digitalocean.com/scrollr/" + name + ":sha-previous"
                               for name in ["core-api", *allowed]))
     source = rollout.replace("/tmp/live-images.env", pins.as_posix())
     source = source.replace("${{ needs.detect-changes.outputs.image-tag }}", "sha-candidate")
