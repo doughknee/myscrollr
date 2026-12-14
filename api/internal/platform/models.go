@@ -208,6 +208,11 @@ type SubscriptionResponse struct {
 	Interval             string     `json:"interval,omitempty"`
 	TrialEnd             *int64     `json:"trial_end,omitempty"`
 	HadPriorSub          bool       `json:"had_prior_sub"`
+	// TrialEligible: the account may start the cardless trial (v1.9.0).
+	TrialEligible bool `json:"trial_eligible"`
+	// CardlessTrial: "trialing" comes from the cardless trial, not Stripe,
+	// so there is nothing to cancel or bill.
+	CardlessTrial bool `json:"cardless_trial,omitempty"`
 }
 
 // CheckoutReturnResponse tells the frontend about the checkout outcome.

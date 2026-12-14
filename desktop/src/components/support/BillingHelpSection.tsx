@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Settings, ExternalLink } from "lucide-react";
 import clsx from "clsx";
 import { openExternal } from "../../lib/openExternal";
+import { openCheckout } from "../../lib/upgrade";
 import { toast } from "sonner";
 import { isAuthenticated } from "../../auth";
 import { authFetch } from "../../api/client";
@@ -31,7 +32,7 @@ export default function BillingHelpSection() {
   }
 
   async function handleViewPlans() {
-    await openExternal("https://myscrollr.com/uplink");
+    await openCheckout("annual", authenticated);
   }
 
   function toggleFaq(index: number) {

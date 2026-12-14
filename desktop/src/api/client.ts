@@ -394,6 +394,10 @@ export interface SubscriptionInfo {
   interval?: string;
   trial_end?: number;
   had_prior_sub: boolean;
+  /** May start the cardless 14-day trial (v1.9.0). */
+  trial_eligible?: boolean;
+  /** "trialing" is the cardless trial: no card, nothing to cancel. */
+  cardless_trial?: boolean;
 }
 
 export async function fetchSubscription(): Promise<SubscriptionInfo> {

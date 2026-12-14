@@ -105,6 +105,7 @@ import { useToggleOnTicker } from "../hooks/useToggleOnTicker";
 import { isOnTicker } from "../utils/tickerMembership";
 import { queryKeys } from "../api/queries";
 import { getValidToken } from "../auth";
+import { expectedTier, isEntitlementEvent, upgradeWatchActive } from "../lib/upgrade";
 
 // CDC
 import { useShellDashboard, useShellWidgetPolling } from "../hooks/useShellPolling";
@@ -532,21 +533,29 @@ function RootLayout() {
       // Detect tier mismatch: the JWT may still carry stale roles after a
       // subscription change.  Force a token refresh so the new Logto roles
       // propagate to the JWT, which updates tier / SSE / enforcement.
-      const expected = sub.status === "trialing"
-        ? "uplink_ultimate"
-        : sub.plan.startsWith("ultimate") ? "uplink_ultimate"
-        : sub.plan.startsWith("pro") ? "uplink_pro"
-        : sub.plan === "free" || sub.status === "none" ? "free"
-        : "uplink";
+      const expected = expectedTier(sub);
       if (auth.tier !== expected) {
         await getValidToken(true);   // force refresh — writes new auth to store
         auth.refreshTier();          // re-read tier from the fresh JWT
+        void queryClient.invalidateQueries({ queryKey: queryKeys.userOverview });
+        if (auth.tier === "free" && expected !== "free") {
+          toast.success(sub.status === "trialing"
+            ? "Unlimited is on. Add as many widgets as you like."
+            : "Thanks for upgrading. Unlimited is on.");
+        }
       }
     } catch {
       // Keep the last known subscription state on transient offline/5xx/429
       // failures instead of blanking valid billing info (RES-M15).
     }
-  }, [auth.authenticated, auth.tier, auth.refreshTier]);
+  }, [auth.authenticated, auth.tier, auth.refreshTier, queryClient]);
+
+  // Core pushes an `entitlement` event when a purchase, cancellation or
+  // trial changes this account's access (v1.9.0): re-check now, not at the
+  // next 5-minute poll.
+  useTauriListener<unknown>("sse-event", (event) => {
+    if (auth.authenticated && isEntitlementEvent(event.payload)) void refreshSubscription();
+  });
 
   // Fetch on auth change + periodic refresh every 5 minutes (paused while hidden)
   useEffect(() => {
@@ -559,11 +568,14 @@ function RootLayout() {
     return () => clearInterval(id);
   }, [auth.authenticated, refreshSubscription]);
 
-  // Also refresh when window gains focus, throttled to at most once per 5 min (RES-M15)
+  // Also refresh when window gains focus, throttled to at most once per 5 min (RES-M15).
+  // For half an hour after Upgrade opened a checkout, every return to the
+  // app checks (5 s apart), so a purchase unlocks the moment they come back.
   useEffect(() => {
     const onFocus = () => {
       if (!auth.authenticated) return;
-      if (Date.now() - lastSubFetchAtRef.current < 5 * 60 * 1000) return;
+      const throttle = upgradeWatchActive() ? 5_000 : 5 * 60 * 1000;
+      if (Date.now() - lastSubFetchAtRef.current < throttle) return;
       void refreshSubscription();
     };
     window.addEventListener("focus", onFocus);
@@ -996,6 +1008,7 @@ function RootLayout() {
       onRetryAnalytics,
       tier: auth.tier,
       subscriptionInfo,
+      refreshEntitlement: refreshSubscription,
       onLogin: auth.handleLogin,
       onLogout: auth.handleLogout,
       autostartEnabled: autostartOn,
@@ -1006,7 +1019,7 @@ function RootLayout() {
     }),
     [
       prefs, persistPrefs, auth.authenticated, auth.tier, subscriptionInfo,
-      auth.handleLogin, auth.handleLogout, autostartOn, handleAutostartChange,
+      refreshSubscription, auth.handleLogin, auth.handleLogout, autostartOn, handleAutostartChange,
       appVersion, allDataWidgetManifests, allWidgets,
       analyticsStatus, onRetryAnalytics,
     ],
@@ -1168,7 +1181,9 @@ function RootLayout() {
                     return (
                       <BillingBanner tone="info" cta="View plan" onCta={toAccount} onDismiss={dismiss}>
                         {days === 0 ? "Your trial ends today." : `Your trial ends in ${days} day${days === 1 ? "" : "s"}.`}
-                        {" "}Your card will be charged automatically.
+                        {s.cardless_trial
+                          ? " Upgrade to keep Unlimited; your widgets stay either way."
+                          : " Your card will be charged automatically."}
                       </BillingBanner>
                     );
                   }

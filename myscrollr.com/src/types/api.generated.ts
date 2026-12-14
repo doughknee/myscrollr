@@ -153,6 +153,8 @@ export interface SubscriptionResponse {
   interval?: string;
   trial_end?: number;
   had_prior_sub: boolean;
+  trial_eligible: boolean;
+  cardless_trial?: boolean;
 }
 
 export interface TierLimitsResponse {

@@ -30,6 +30,8 @@ export interface ShellState {
   onRetryAnalytics?: () => void;
   tier: SubscriptionTier;
   subscriptionInfo: SubscriptionInfo | null;
+  /** Re-check the subscription and refresh the token if the tier changed. */
+  refreshEntitlement?: () => Promise<void>;
   onLogin: () => void;
   onLogout: () => void;
   autostartEnabled: boolean;

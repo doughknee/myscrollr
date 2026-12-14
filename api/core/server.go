@@ -360,6 +360,10 @@ func (s *Server) setupRoutes() {
 	s.App.Put("/users/me/subscription/plan", platform.LogtoAuth, billing.HandleChangePlan)
 	s.App.Post("/users/me/subscription/cancel", platform.LogtoAuth, billing.HandleCancelSubscription)
 	s.App.Post("/users/me/subscription/portal", platform.LogtoAuth, billing.HandleCreatePortalSession)
+	// v1.9.0 conversion: one-click checkout from the desktop, and the
+	// cardless 14-day Unlimited trial.
+	s.App.Post("/users/me/subscription/desktop-checkout", platform.LogtoAuth, billing.RefuseWhileDeletionPending, billing.HandleDesktopCheckout)
+	s.App.Post("/users/me/trial/start", platform.LogtoAuth, billing.RefuseWhileDeletionPending, billing.HandleStartTrial)
 
 	// Account self-service: profile (name/email) + password reset email
 	s.App.Put("/users/me/profile", platform.LogtoAuth, accounts.HandleUpdateProfile)

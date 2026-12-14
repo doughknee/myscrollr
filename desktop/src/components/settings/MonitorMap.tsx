@@ -15,6 +15,7 @@
  */
 import { Fragment, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { toast } from "sonner";
 import { useTauriListener } from "../../hooks/useTauriListener";
 import {
   ActionRow,
@@ -142,6 +143,27 @@ export function IdentifyButton() {
 }
 
 /**
+ * v1.9.0: on Free, the bar on a second screen and "Fill this display" are
+ * Unlimited features. Nothing saved is ever taken away: a Free account that
+ * already has two screens, or a filled display, keeps them; only turning a
+ * new one on is gated. With one screen on, picking another MOVES the bar
+ * there instead of adding it, so a Free bar can still live on any screen.
+ */
+export function freeMonitorChoice(
+  on: Set<string>,
+  name: string,
+  checked: boolean,
+  locked: boolean,
+): "toggle" | "move" {
+  return locked && checked && !on.has(name) && on.size === 1 ? "move" : "toggle";
+}
+
+/** Switching this display to Fill needs Unlimited (a filled one stays). */
+export function fillLocked(locked: boolean, pref: DisplayPreference): boolean {
+  return locked && pref.mode === "docked";
+}
+
+/**
  * The map plus one switch per screen. `chosen` is `window.tickerMonitors`
  * (names; empty means primary, so a fresh install shows the primary
  * switched on with nothing saved). The main window turns the pref into
@@ -152,11 +174,18 @@ export function MonitorsRows({
   onChange,
   displays = {},
   onDisplayChange,
+  freeTier = false,
+  onUpgrade,
+  upgradeLabel = "Upgrade",
 }: {
   chosen: string[];
   onChange: (names: string[]) => void;
   displays?: Record<string, DisplayPreference>;
   onDisplayChange?: (name: string, pref: DisplayPreference) => void;
+  /** Free tier: gate new screens and new Fill displays (see freeMonitorChoice). */
+  freeTier?: boolean;
+  onUpgrade?: () => void;
+  upgradeLabel?: string;
 }) {
   const monitors = useMonitors();
   const failures = usePlacementFailures();
@@ -198,12 +227,18 @@ export function MonitorsRows({
 
   // Save in detection order so the first ticker window's screen is
   // stable no matter which switch was flipped last.
-  const toggle = (name: string, checked: boolean) =>
+  const toggle = (name: string, checked: boolean) => {
+    if (freeMonitorChoice(on, name, checked, freeTier) === "move") {
+      onChange([name]);
+      toast("Moved the bar to this screen. Show it on every screen with Unlimited.");
+      return;
+    }
     onChange(
       monitors
         .filter((m) => (m.name === name ? checked : on.has(m.name)))
         .map((m) => m.name),
     );
+  };
 
   return (
     <Row id="tickerMonitors">
@@ -232,18 +267,26 @@ export function MonitorsRows({
                   <>
                     <SegmentedRow
                       label={`Display ${i + 1} mode`}
-                      description="Fill this display for a dedicated screen."
+                      description={
+                        fillLocked(freeTier, pref)
+                          ? "Fill this display for a dedicated screen. Part of Unlimited."
+                          : "Fill this display for a dedicated screen."
+                      }
                       value={pref.mode === "docked" ? "docked" : "fill"}
                       options={[
                         { value: "docked", label: "Docked" },
                         { value: "fill", label: "Fill this display" },
                       ]}
-                      onChange={(v) =>
+                      onChange={(v) => {
+                        if (v === "fill" && fillLocked(freeTier, pref)) {
+                          onUpgrade?.();
+                          return;
+                        }
                         onDisplayChange(m.name, {
                           ...pref,
                           mode: v === "docked" ? "docked" : "grid",
-                        })
-                      }
+                        });
+                      }}
                     />
                     {pref.mode !== "docked" && (
                       <>
@@ -287,6 +330,15 @@ export function MonitorsRows({
               </Fragment>
             );
           })}
+          {freeTier && onUpgrade && (
+            <ActionRow
+              label="More screens with Unlimited"
+              description="Put the bar on every screen, or fill a display."
+              action={upgradeLabel}
+              tone="accent"
+              onClick={onUpgrade}
+            />
+          )}
         </RowList>
       </div>
     </Row>

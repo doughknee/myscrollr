@@ -38,6 +38,15 @@ const api = vi.hoisted(() => ({
   update: vi.fn(async () => ({})),
   create: vi.fn(async () => ({})),
 }));
+const up = vi.hoisted(() => ({
+  startTrial: vi.fn(async () => ({ trial_ends_at: "2026-12-28T00:00:00Z", tier: "uplink_ultimate" })),
+  openCheckout: vi.fn(async () => "checkout" as const),
+  refresh: vi.fn(async () => {}),
+}));
+vi.mock("../../lib/upgrade", async (importOriginal) => {
+  const mod = await importOriginal<typeof import("../../lib/upgrade")>();
+  return { ...mod, startTrial: up.startTrial, openCheckout: up.openCheckout };
+});
 vi.mock("../../api/client", async (importOriginal) => {
   const mod = await importOriginal<typeof import("../../api/client")>();
   return {
@@ -70,6 +79,8 @@ function mount(
     watchlists?: Record<string, string[]>;
     /** The finance symbol catalog (GET /finance/symbols). */
     symbols?: TrackedSymbol[];
+    /** Sets subscriptionInfo.trial_eligible (v1.9.0). */
+    trialEligible?: boolean;
   } = {},
 ) {
   // Defaults enable a few utilities; the slot maths below wants a clean sheet.
@@ -83,7 +94,11 @@ function mount(
     onPrefsChange: vi.fn(),
     authenticated: opts.authenticated ?? true,
     tier: opts.tier ?? "super_user",
-    subscriptionInfo: null,
+    subscriptionInfo:
+      opts.trialEligible === undefined
+        ? null
+        : { plan: "free", status: "none", lifetime: false, had_prior_sub: false, trial_eligible: opts.trialEligible },
+    refreshEntitlement: up.refresh,
     onLogin: vi.fn(),
     onLogout: vi.fn(),
     autostartEnabled: false,
@@ -140,6 +155,9 @@ class NoopObserver {
 beforeEach(() => {
   api.update.mockClear();
   api.create.mockClear();
+  up.startTrial.mockClear();
+  up.openCheckout.mockClear();
+  up.refresh.mockClear();
   window.localStorage.clear();
   vi.stubGlobal("IntersectionObserver", NoopObserver);
   Element.prototype.scrollTo = () => {};
@@ -423,5 +441,60 @@ describe("buildBlocks sorts", () => {
     expect(sports.shelves.map((s) => s.key)).toContain("Soccer");
     const finance = buildBlocks(items, "finance", "", undefined, none).blocks[0];
     expect(finance.showHeads).toBe(false);
+  });
+});
+
+// v1.9.0: a Free account at its page limit asking for a 4th widget.
+describe("upgrade at the cap", () => {
+  const full = ["sports_nfl", "sports_nba", "finance_stocks"];
+
+  it("names the widget, starts the trial and adds it", async () => {
+    mount("/catalog?kind=sports", { tier: "free", widgets: full, trialEligible: true });
+    fireEvent.click(await screen.findByRole("button", { name: "Add NHL" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("heading", { name: "Keep your current widgets — add NHL too" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Upgrade now — $59/yr ($4.92/mo)" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Replace a widget instead" })).toBeInTheDocument();
+    expect(api.create).not.toHaveBeenCalled();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Try Unlimited free for 14 days" }));
+    await waitFor(() => expect(api.create).toHaveBeenCalled());
+    expect(up.startTrial).toHaveBeenCalledTimes(1);
+    expect(up.refresh).toHaveBeenCalledTimes(1);
+    // The token is refreshed before the add, so the server sees Unlimited.
+    expect(up.refresh.mock.invocationCallOrder[0]).toBeLessThan(api.create.mock.invocationCallOrder[0]);
+    expect((api.create.mock.calls[0] as unknown[])[0]).toBe("sports_nhl");
+  });
+
+  it("without a trial: annual by default, monthly toggle, one click to checkout", async () => {
+    mount("/catalog?kind=sports", { tier: "free", widgets: full, trialEligible: false });
+    fireEvent.click(await screen.findByRole("button", { name: "Add NHL" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByRole("button", { name: /Try Unlimited/ })).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Upgrade now — $59/yr ($4.92/mo)" })).toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole("tab", { name: "Monthly · $6.99/mo" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Upgrade now — $6.99/mo" }));
+    await waitFor(() => expect(up.openCheckout).toHaveBeenCalledWith("monthly", true));
+    expect(up.startTrial).not.toHaveBeenCalled();
+    expect(api.create).not.toHaveBeenCalled();
+  });
+
+  it("a trial the server refuses switches the modal to paying", async () => {
+    const { ApiError } = await import("../../api/client");
+    up.startTrial.mockRejectedValueOnce(new ApiError(409, "Your free trial has already been used"));
+    mount("/catalog?kind=sports", { tier: "free", widgets: full, trialEligible: true });
+    fireEvent.click(await screen.findByRole("button", { name: "Add NHL" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Try Unlimited free for 14 days" }));
+    expect(await screen.findByRole("tab", { name: "Annual · $59/yr" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Try Unlimited free for 14 days" })).toBeNull();
+    expect(api.create).not.toHaveBeenCalled();
+  });
+
+  it("under the cap, + still adds directly", async () => {
+    mount("/catalog?kind=sports", { tier: "free", widgets: ["sports_nfl"], trialEligible: true });
+    fireEvent.click(await screen.findByRole("button", { name: "Add NHL" }));
+    await waitFor(() => expect(api.create).toHaveBeenCalled());
+    expect(screen.queryByRole("dialog", { name: /Keep your current widgets/ })).toBeNull();
   });
 });

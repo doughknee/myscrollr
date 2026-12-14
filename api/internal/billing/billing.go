@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/brandon-relentnet/myscrollr/api/internal/accounts"
+	"github.com/brandon-relentnet/myscrollr/api/internal/events"
 	"github.com/brandon-relentnet/myscrollr/api/internal/platform"
 	"github.com/gofiber/fiber/v2"
 	"github.com/jackc/pgx/v5"
@@ -749,6 +750,7 @@ func HandleConfirmSubscription(c *fiber.Ctx) error {
 	}
 
 	platform.InvalidateOverviewCache(c.Context(), userID)
+	events.PublishEntitlementChanged(userID)
 
 	return c.JSON(platform.SubscribeResponse{
 		SubscriptionID: sub.ID,
@@ -808,6 +810,26 @@ func HandleGetSubscription(c *fiber.Ctx) error {
 		})
 	}
 
+	// The cardless trial (v1.9.0). A trial past its end is ended here, on
+	// request, rather than waiting up to TrialExpiryInterval for the worker.
+	ctx := context.Background()
+	now := time.Now()
+	trial, trialErr := loadTrial(ctx, platform.DBPool, userID)
+	if trialErr == nil && trial.due(now) {
+		if err := expireTrial(ctx, userID); err != nil {
+			log.Printf("[Trial] On-request expiry for %s failed: %v", platform.HashUserSub(userID), err)
+		}
+		trial, trialErr = loadTrial(ctx, platform.DBPool, userID)
+	}
+	if trialErr != nil {
+		log.Printf("[Trial] Lookup failed for %s: %v", platform.HashUserSub(userID), trialErr)
+		trial = trialState{StartedAt: &now} // unknown: offer nothing
+	}
+	tier := platform.TierFromRoles(platform.GetUserRoles(c))
+	reply := func(resp platform.SubscriptionResponse, b billingRow) error {
+		return c.JSON(withCardlessTrial(resp, trial, trialEligible(tier, trial, b), now))
+	}
+
 	var sc platform.StripeCustomer
 	err := platform.DBPool.QueryRow(context.Background(),
 		`SELECT logto_sub, stripe_customer_id, stripe_subscription_id, plan, status,
@@ -819,11 +841,12 @@ func HandleGetSubscription(c *fiber.Ctx) error {
 
 	if err != nil {
 		// No billing record — user is on free plan
-		return c.JSON(platform.SubscriptionResponse{
+		return reply(platform.SubscriptionResponse{
 			Plan:   "free",
 			Status: "none",
-		})
+		}, billingRow{})
 	}
+	row := billingRow{Exists: true, Plan: sc.Plan, Status: sc.Status, SubID: sc.StripeSubscriptionID, Lifetime: sc.Lifetime}
 
 	// Lifetime is permanent and has no recurring subscription behind it. Answer
 	// from the flag alone: never ask Stripe about a leftover subscription ID
@@ -857,7 +880,7 @@ func HandleGetSubscription(c *fiber.Ctx) error {
 			// from it, without the live price and schedule details.
 			log.Printf("[Billing] Could not refresh subscription %s for %s; serving the stored record: %v",
 				*sc.StripeSubscriptionID, userID, err)
-			return c.JSON(resp)
+			return reply(resp, row)
 		}
 		if err != nil {
 			// Subscription no longer exists in Stripe (deleted from Dashboard, etc.)
@@ -873,7 +896,8 @@ func HandleGetSubscription(c *fiber.Ctx) error {
 				 WHERE logto_sub = $1 AND lifetime = false AND stripe_subscription_id = $2`,
 				userID, *sc.StripeSubscriptionID)
 			// The account did subscribe once, so it gets no second trial.
-			return c.JSON(platform.SubscriptionResponse{Plan: "free", Status: "none", HadPriorSub: true})
+			return reply(platform.SubscriptionResponse{Plan: "free", Status: "none", HadPriorSub: true},
+				billingRow{Exists: true, Plan: "free", Status: "none"})
 		}
 
 		// Extract billing details from the subscription's current price
@@ -910,7 +934,7 @@ func HandleGetSubscription(c *fiber.Ctx) error {
 		}
 	}
 
-	return c.JSON(resp)
+	return reply(resp, row)
 }
 
 // HandleCancelSubscription cancels the user's Stripe subscription.
@@ -974,6 +998,7 @@ func HandleCancelSubscription(c *fiber.Ctx) error {
 
 		log.Printf("[Billing] Trial canceled immediately for %s", userID)
 		platform.InvalidateOverviewCache(c.Context(), userID)
+		events.PublishEntitlementChanged(userID)
 		return c.JSON(fiber.Map{
 			"status":  "canceled",
 			"message": "Your trial has been ended",

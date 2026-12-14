@@ -1,0 +1,49 @@
+/**
+ * One-click Unlimited for an inline Upgrade button (v1.9.0): starts the
+ * cardless trial when the account may still take it, else opens checkout.
+ * Reads the shell context without requiring it, so a settings page rendered
+ * on its own (tests) still works: it just reads as Free and signed out.
+ */
+import { useCallback, useContext } from "react";
+import { toast } from "sonner";
+import { ShellContext } from "../shell-context";
+import { openCheckout, startTrial } from "../lib/upgrade";
+import type { SubscriptionTier } from "../auth";
+
+export interface UpgradeAction {
+  tier: SubscriptionTier;
+  trialEligible: boolean;
+  /** Button text: the trial when eligible, else Upgrade. */
+  label: string;
+  upgrade: () => Promise<void>;
+}
+
+export function useUpgrade(): UpgradeAction {
+  const shell = useContext(ShellContext);
+  const authenticated = shell?.authenticated ?? false;
+  const trialEligible = authenticated && shell?.subscriptionInfo?.trial_eligible === true;
+  const refresh = shell?.refreshEntitlement;
+
+  const upgrade = useCallback(async () => {
+    if (trialEligible) {
+      try {
+        await startTrial();
+        await refresh?.();
+        return;
+      } catch {
+        // Refused or offline: checkout is still a way forward.
+      }
+    }
+    const via = await openCheckout("annual", authenticated);
+    toast(via === "checkout"
+      ? "Checkout opened in your browser. Unlimited turns on here as soon as you pay."
+      : "Plans opened in your browser.");
+  }, [trialEligible, authenticated, refresh]);
+
+  return {
+    tier: shell?.tier ?? "free",
+    trialEligible,
+    label: trialEligible ? "Try free for 14 days" : "Upgrade",
+    upgrade,
+  };
+}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/brandon-relentnet/myscrollr/api/internal/accounts"
+	"github.com/brandon-relentnet/myscrollr/api/internal/events"
 	"github.com/brandon-relentnet/myscrollr/api/internal/platform"
 	"github.com/brandon-relentnet/myscrollr/api/internal/widgets"
 	"github.com/getsentry/sentry-go"
@@ -292,8 +293,9 @@ func HandleCheckoutCompleted(event stripe.Event) error {
 		}
 
 		// Subscription state changed — overview's tier + subscription
-		// blocks are now stale.
+		// blocks are now stale, and the user's apps should refresh now.
 		platform.InvalidateOverviewCache(context.Background(), logtoSub)
+		events.PublishEntitlementChanged(logtoSub)
 		return nil
 	})
 }
@@ -418,6 +420,9 @@ func HandleSubscriptionUpdated(event stripe.Event) error {
 
 		// Tier and subscription fields in the overview response just changed.
 		platform.InvalidateOverviewCache(context.Background(), logtoSub)
+		if action.ClearPaidRoles || action.AssignTier != "" {
+			events.PublishEntitlementChanged(logtoSub)
+		}
 		return nil
 	})
 }
@@ -487,6 +492,7 @@ func HandleSubscriptionDeleted(event stripe.Event) error {
 			// Full cancellation drops the user to the free tier — disable any
 			// widgets over the free slot cap (newest first, never deleted).
 			widgets.PruneWidgetsForTier(context.Background(), logtoSub, "free")
+			events.PublishEntitlementChanged(logtoSub)
 		}
 
 		// Subscription went away (or downgraded to free) — overview is stale.
@@ -680,6 +686,7 @@ func handlePaymentIntentSucceeded(event stripe.Event) error {
 			return fmt.Errorf("assign ultimate role: %w", err)
 		}
 		platform.InvalidateOverviewCache(context.Background(), logtoSub)
+		events.PublishEntitlementChanged(logtoSub)
 		return nil
 	})
 }
