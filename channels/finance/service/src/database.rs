@@ -105,7 +105,7 @@ pub async fn get_tracked_symbols(pool: Arc<PgPool>) -> Vec<String> {
 
 /// Keep the public and desktop page fills live even with no watchlists.
 /// Mirrors publicFeedFill in core and POPULAR_SYMBOLS in the desktop selector.
-const PUBLIC_SYMBOLS: &[&str] = &[
+pub(crate) const PUBLIC_SYMBOLS: &[&str] = &[
     "AAPL", "MSFT", "NVDA", "AMZN", "TSLA", "GOOGL", "META", "SPY", "QQQ", "AVGO",
     "NFLX", "AMD", "JPM", "V", "COST", "WMT", "DIS", "KO", "MA", "XOM",
     "BTC/USD", "ETH/USD", "SOL/USD", "XRP/USD", "DOGE/USD", "ADA/USD", "BNB/USD",
@@ -240,6 +240,63 @@ pub async fn update_trade(pool: Arc<PgPool>, symbol: String, price: f64, price_c
     Ok(())
 }
 
+/// Latest values for one product; a newer tick replaces an unflushed one.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct Tick {
+    pub price: f64,
+    pub open: Option<f64>,
+    pub low: Option<f64>,
+    pub high: Option<f64>,
+    pub volume: Option<i64>,
+}
+
+/// One round trip per batch, reading the baseline under the row lock.
+/// Coinbase supplies a rolling open, and /price reuses the stored close.
+/// Cold rows without a baseline show a flat price until a quote arrives.
+/// Bound percentage_change to numeric(10,4) so one outlier cannot fail a batch.
+const FLUSH_SQL: &str = "
+UPDATE trades t SET
+    price = u.price,
+    previous_close = COALESCE(u.open, t.previous_close),
+    price_change = CASE WHEN COALESCE(u.open, t.previous_close) > 0
+        THEN u.price - COALESCE(u.open, t.previous_close) ELSE 0 END,
+    percentage_change = CASE WHEN COALESCE(u.open, t.previous_close) > 0
+        THEN GREATEST(-999999, LEAST(999999,
+            (u.price - COALESCE(u.open, t.previous_close)) / COALESCE(u.open, t.previous_close) * 100))
+        ELSE 0 END,
+    direction = CASE WHEN COALESCE(u.open, t.previous_close) <= 0 THEN 'flat'
+        WHEN u.price >= COALESCE(u.open, t.previous_close) THEN 'up' ELSE 'down' END,
+    day_low = LEAST(COALESCE(u.low, t.day_low, u.price), u.price),
+    day_high = GREATEST(COALESCE(u.high, t.day_high, u.price), u.price),
+    day_volume = COALESCE(u.volume, t.day_volume),
+    last_updated = CURRENT_TIMESTAMP
+FROM UNNEST($1::text[], $2::float8[], $3::float8[], $4::float8[], $5::float8[], $6::bigint[])
+    AS u(symbol, price, open, low, high, volume)
+WHERE t.symbol = u.symbol
+RETURNING t.symbol";
+
+pub(crate) async fn update_prices(pool: &PgPool, ticks: &[(String, Tick)]) -> Result<Vec<String>> {
+    let mut cols = (vec![], vec![], vec![], vec![], vec![], vec![]);
+    for (symbol, t) in ticks {
+        cols.0.push(symbol.as_str());
+        cols.1.push(t.price);
+        cols.2.push(t.open);
+        cols.3.push(t.low);
+        cols.4.push(t.high);
+        cols.5.push(t.volume);
+    }
+    let done = sqlx::query_scalar(FLUSH_SQL)
+        .bind(cols.0)
+        .bind(cols.1)
+        .bind(cols.2)
+        .bind(cols.3)
+        .bind(cols.4)
+        .bind(cols.5)
+        .fetch_all(pool)
+        .await?;
+    Ok(done)
+}
+
 pub async fn get_trades(pool: Arc<PgPool>) -> Result<Vec<DatabaseTradeData>> {
     let statement = "
         SELECT
@@ -263,9 +320,11 @@ pub async fn get_trades(pool: Arc<PgPool>) -> Result<Vec<DatabaseTradeData>> {
     Ok(data)
 }
 
-/// Returns symbols where exchange is NULL (need metadata fetch).
+/// A fallback link records a successful lookup with no exchange match.
+/// Leave those rows to the daily verification pass.
 pub async fn get_symbols_without_exchange(pool: Arc<PgPool>) -> Vec<String> {
-    let statement = "SELECT symbol FROM tracked_symbols WHERE exchange IS NULL AND is_enabled = TRUE";
+    let statement = "SELECT symbol FROM tracked_symbols
+        WHERE exchange IS NULL AND NULLIF(btrim(link), '') IS NULL AND is_enabled = TRUE";
     let res: Result<Vec<(String,)>, sqlx::Error> = async {
         let mut connection = pool.acquire().await?;
         let data = query_as(statement).fetch_all(&mut *connection).await?;
@@ -288,7 +347,9 @@ pub async fn update_symbol_exchange_link(
     exchange: Option<&str>,
     link: &str,
 ) -> Result<()> {
-    let statement = "UPDATE tracked_symbols SET exchange = $1, link = $2 WHERE symbol = $3";
+    // A no-match on daily verification must not erase a known exchange.
+    let statement = "UPDATE tracked_symbols SET exchange = $1, link = $2
+        WHERE symbol = $3 AND ($1::text IS NOT NULL OR exchange IS NULL)";
     let mut connection = pool.acquire().await?;
     query(statement)
         .bind(exchange)

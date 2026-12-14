@@ -200,34 +200,9 @@ async fn run_service() -> Result<()> {
         // first batch is processed (staleness guard).
         readiness_bg.mark_ready().await;
 
-        // Bridge loop: forward `record_poll()` whenever the websocket is
-        // connected OR the batch counter advanced. The `OR` is deliberate:
-        //
-        //   - Market-hours: batches flush every ~5 seconds as trades come
-        //     through; `progressed` fires and we record.
-        //   - Off-hours / pre-market / weekends: no trades, so `progressed`
-        //     stays false but the websocket is still connected — we still
-        //     record so the pod stays Ready. Without this, the Saturday
-        //     pods would flap NotReady every 10 minutes (MAX_POLL_STALENESS).
-        //   - Startup: batch_number starts at 0, so `progressed` is false
-        //     for the first iteration. `connected` becomes true once the
-        //     subscribe handshake completes, typically within ~2s of the
-        //     init task finishing. That's why we rely on the OR for the
-        //     startup probe to pass within its 5-minute window.
-        //
-        // The earlier "AND" variant broke all three cases because the
-        // readiness gate returns 503 until `record_poll()` is called at
-        // least once (see `init::ReadinessGate::http_status`), so a quiet
-        // market could fail the k8s startup probe even though the service
-        // was functioning correctly. See fix commit 2026-04-24 for context.
-        //
-        // Silent-wedge detection: a websocket that's TCP-alive but not
-        // receiving messages is NOT caught by this bridge loop (by design
-        // of the OR). `ws_read` handles it: nothing read for
-        // READ_IDLE_TIMEOUT ends the connection and `start_finance_services`
-        // reconnects with backoff. Operators who want stricter detection
-        // can watch `snap.batch_number` via the `/health/ready` JSON payload
-        // and alert on flat-lining.
+        // The legacy socket stays connected through quiet markets. In REST
+        // mode successful price writes, Coinbase flushes and scheduled idle
+        // ticks advance the counter. A wedged poller cannot latch readiness.
         let bridge_health = health_bg.clone();
         let bridge_readiness = readiness_bg.clone();
         let bridge_cancel = cancel_bg.clone();
@@ -238,10 +213,7 @@ async fn run_service() -> Result<()> {
                     _ = bridge_cancel.cancelled() => break,
                     _ = tokio::time::sleep(READINESS_BRIDGE_INTERVAL) => {
                         let snap = bridge_health.lock().await.get_health();
-                        let connected = snap.connection_status == "connected";
-                        let progressed = snap.batch_number > last_batch;
-
-                        if connected || progressed {
+                        if snap.advances_readiness(last_batch) {
                             bridge_readiness.record_poll().await;
                             last_batch = snap.batch_number;
                         }

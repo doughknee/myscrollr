@@ -38,4 +38,5 @@ sentry-anyhow = "0.42"
 dirs = "5"
 
 [dev-dependencies]
+tokio = { version = "1.48", features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }

@@ -2,6 +2,13 @@
 
 Non-obvious calls, newest first. Date, decision, why.
 
+## 2026-12-14 — Finance price feeds and the Grow 55 budget
+
+- Prepare a move from Twelve Data Pro 610 ($99/month) to Grow 55 REST ($29/month) plus the keyless Coinbase Exchange ticker ($0 feed access). At those prices the potential saving is $70/month or $840/year. **Before rollout**, confirm external display rights and actual plan entitlements in SCROLLR-508. [Twelve Data](https://support.twelvedata.com/en/articles/5332349-commercial-and-personal-usage) limits standard individual plans to internal use. [Coinbase](https://www.coinbase.com/legal/market_data) requires written consent for external display.
+- Keep `ws` as the default. Kubernetes selects `rest`. Coinbase owns a pair only after writing a fresh tick. Unsupported, disconnected or quiet pairs return to REST around the clock. Coinbase change uses the rolling 24-hour open.
+- A single FIFO limiter charges each symbol and all background requests against the same rolling 45 credits per minute, leaving 10 unused on Grow. Run one replica with Recreate and wait a minute before REST sends on restart so two budgets cannot overlap. Core can serve stored prices during the gap.
+- From 13:00 to 21:15 UTC on weekdays, schedule up to 15 symbols per 20 seconds. With 120 stocks, five priority slots refresh 20 public stocks in 80 seconds and ten other slots refresh 100 in 200 seconds. Warmups and fallback pairs share capacity. Substitute same-cost quotes for five minutes each half hour to refresh session baselines, range and volume. Outside this window skip stocks and count intentional idle ticks for readiness. This trades tick-by-tick stock updates for snapshots.
+
 ## 2026-12-14 — v1.9.0 conversion unlock
 
 - **Trial columns live on `user_preferences`, not `stripe_customers`.** A cardless trial has no Stripe customer, and `stripe_customers.stripe_customer_id` is NOT NULL. Keeping the trial out of that table also leaves `hadSubscription` and the `SELECT * FROM stripe_customers` reader in support analytics untouched. A third column, `trial_expired_at`, records each ended trial once its access is removed, so the expiry pass handles it exactly once.
