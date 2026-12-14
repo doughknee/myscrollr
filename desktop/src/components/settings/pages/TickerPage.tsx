@@ -120,6 +120,7 @@ export default function TickerPage({ prefs, onPrefsChange }: TickerPageProps) {
           freeTier={upgrade.tier === "free"}
           onUpgrade={() => void upgrade.upgrade()}
           upgradeLabel={upgrade.label}
+          onSeePlans={upgrade.seePlans}
         />
         <RowList>
           <Row id="screenEdge">

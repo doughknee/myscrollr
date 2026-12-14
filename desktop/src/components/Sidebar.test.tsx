@@ -4,7 +4,7 @@
  * plain + on unlimited tiers. See REL-25.
  */
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { cleanup, render, screen, fireEvent } from "@testing-library/react";
 import { TrendingUp } from "lucide-react";
 import Sidebar from "./Sidebar";
 import type { DashboardState } from "../api/queries";
@@ -23,7 +23,10 @@ function renderSidebar(opts: {
   isStatus?: boolean;
   collapsed?: boolean;
   health?: DeliveryHealth;
+  trialEligible?: boolean;
+  cardlessTrial?: boolean;
 }) {
+  const onNavigateToUplink = vi.fn();
   const onNavigateToMarketplace = vi.fn();
   const onNavigateHome = vi.fn();
   const onNavigateToReleases = vi.fn();
@@ -50,6 +53,9 @@ function renderSidebar(opts: {
         isFeed={opts.isFeed ?? false}
         activeItem=""
         tier={opts.tier}
+        trialEligible={opts.trialEligible}
+        cardlessTrial={opts.cardlessTrial}
+        onNavigateToUplink={onNavigateToUplink}
         health={
           opts.health ?? {
             state: "live",
@@ -82,8 +88,40 @@ function renderSidebar(opts: {
     onNavigateToReleases,
     onNavigateToStatus,
     onMoveItem,
+    onNavigateToUplink,
   };
 }
+
+describe("Sidebar Uplink row", () => {
+  it("offers Uplink to Free with the trial pill, and opens the plan page", () => {
+    const { onNavigateToUplink } = renderSidebar({ tier: "free", sourceCount: 1, trialEligible: true });
+    expect(screen.getByText("14d free")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Uplink/ }));
+    expect(onNavigateToUplink).toHaveBeenCalledOnce();
+  });
+
+  it("no pill once the trial is used; still offered during the cardless trial", () => {
+    renderSidebar({ tier: "free", sourceCount: 1 });
+    expect(screen.getByRole("button", { name: /Uplink/ })).toBeInTheDocument();
+    expect(screen.queryByText("14d free")).toBeNull();
+    cleanup();
+    renderSidebar({ tier: "uplink_ultimate", sourceCount: 1, cardlessTrial: true });
+    expect(screen.getByRole("button", { name: /Uplink/ })).toBeInTheDocument();
+  });
+
+  it("collapsed, the row is labelled Scrollr Uplink", () => {
+    renderSidebar({ tier: "free", sourceCount: 1, collapsed: true });
+    expect(screen.getByRole("button", { name: "Scrollr Uplink" })).toBeInTheDocument();
+  });
+
+  it("paying members get it in the account menu, not the rail", async () => {
+    const { onNavigateToUplink } = renderSidebar({ tier: "uplink_ultimate", sourceCount: 1 });
+    expect(screen.queryByRole("button", { name: /^Uplink/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Account and app. Connection status: Live." }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Scrollr Uplink" }));
+    expect(onNavigateToUplink).toHaveBeenCalledOnce();
+  });
+});
 
 describe("Sidebar slot chip", () => {
   it("shows used/cap and the add affordance below the cap", () => {

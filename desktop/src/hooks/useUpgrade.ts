@@ -1,5 +1,5 @@
 /**
- * One-click Unlimited for an inline Upgrade button (v1.9.0): starts the
+ * One-click Scrollr Uplink for an inline Upgrade button (v1.9.0): starts the
  * cardless trial when the account may still take it, else opens checkout.
  * Reads the shell context without requiring it, so a settings page rendered
  * on its own (tests) still works: it just reads as Free and signed out.
@@ -16,6 +16,8 @@ export interface UpgradeAction {
   /** Button text: the trial when eligible, else Upgrade. */
   label: string;
   upgrade: () => Promise<void>;
+  /** Open the Scrollr Uplink plan page; absent outside the app shell. */
+  seePlans?: () => void;
 }
 
 export function useUpgrade(): UpgradeAction {
@@ -41,7 +43,7 @@ export function useUpgrade(): UpgradeAction {
     }
     const via = await openCheckout("annual", authenticated);
     toast(via === "checkout"
-      ? "Checkout opened in your browser. Unlimited turns on here as soon as you pay."
+      ? "Checkout opened in your browser. Scrollr Uplink turns on here as soon as you pay."
       : "Plans opened in your browser.");
   }, [trialEligible, authenticated, refresh]);
 
@@ -50,5 +52,6 @@ export function useUpgrade(): UpgradeAction {
     trialEligible,
     label: trialEligible ? "Try free for 14 days" : "Upgrade",
     upgrade,
+    seePlans: shell?.onNavigateToUplink,
   };
 }

@@ -20,12 +20,19 @@ import { openExternal } from "./openExternal";
 
 export const UPGRADE_URL = "https://myscrollr.com/uplink";
 
-/** Unlimited pricing as the app shows it. Stripe holds the real amounts. */
+/** Scrollr Uplink pricing as the app shows it. Stripe holds the real amounts. */
 export const UNLIMITED_PRICE = {
   annual: "$59/yr",
   annualPerMonth: "$4.92/mo",
   monthly: "$6.99/mo",
+  /** Annual against twelve months of monthly ($59 vs $83.88). */
+  annualSaving: "30%",
 } as const;
+
+/** The plan's price as one button label reads it: "$59/yr" or "$6.99/mo". */
+export function planPrice(plan: CheckoutPlan): string {
+  return plan === "annual" ? UNLIMITED_PRICE.annual : UNLIMITED_PRICE.monthly;
+}
 
 export type CheckoutPlan = "annual" | "monthly";
 
@@ -72,6 +79,14 @@ export async function openCheckout(
   return url === UPGRADE_URL ? "website" : "checkout";
 }
 
+/** Open the Stripe billing portal for a paid subscription. Throws on failure. */
+export async function openBillingPortal(): Promise<void> {
+  const { url } = await authFetch<{ url: string }>("/users/me/subscription/portal", {
+    method: "POST",
+  });
+  await openExternal(url);
+}
+
 /** Start the one-per-account 14-day cardless trial. Throws on refusal. */
 export function startTrial(): Promise<{ trial_ends_at: string; tier: string }> {
   return authFetch("/users/me/trial/start", { method: "POST" });
@@ -108,4 +123,53 @@ export function isEntitlementEvent(payload: unknown): boolean {
       (r) => (r as { metadata?: { table_name?: string } } | null)?.metadata?.table_name === "entitlement",
     )
   );
+}
+
+/** Whole days left in a trial ending at `trialEnd` (Unix seconds). */
+export function trialDaysRemaining(trialEnd: number, now = Date.now()): number {
+  return Math.max(0, Math.ceil((trialEnd * 1000 - now) / 86_400_000));
+}
+
+/**
+ * Where the account stands, for the page's one decision: can it buy?
+ * Free, the cardless trial and a canceled plan can; anything Stripe bills
+ * (active, Stripe trial, canceling, past due), Lifetime and staff cannot,
+ * so they get the membership card and no second buy button.
+ */
+export function uplinkState(
+  tier: SubscriptionTier,
+  sub: SubscriptionInfo | null,
+): "free" | "cardless" | "canceled" | "member" {
+  if (tier === "super_user" || sub?.lifetime) return "member";
+  if (sub?.cardless_trial) return "cardless";
+  const status = sub?.status ?? "none";
+  if (status === "active" || status === "trialing" || status === "canceling" || status === "past_due") {
+    return "member";
+  }
+  if (status === "canceled") return "canceled";
+  // A paid tier with no subscription loaded yet is still a member.
+  return tier === "free" ? "free" : "member";
+}
+
+/** The plan pill: the account's state in two or three words. */
+export function planPill(tier: SubscriptionTier, sub: SubscriptionInfo | null): string {
+  if (tier === "super_user") return "Super User";
+  if (sub?.lifetime) return "Lifetime";
+  const days = sub?.trial_end ? trialDaysRemaining(sub.trial_end) : null;
+  if (sub?.cardless_trial) {
+    return days === null ? "14-day trial" : `14-day trial · ${days} day${days === 1 ? "" : "s"} left`;
+  }
+  switch (sub?.status) {
+    case "trialing":
+      return days === null ? "Trial" : `Trial · ${days} day${days === 1 ? "" : "s"} left`;
+    case "past_due":
+      return "Payment due";
+    case "canceling":
+      return "Canceling";
+    case "active":
+      return "Uplink active";
+    case "canceled":
+      return "Free plan";
+  }
+  return tier === "free" ? "Free plan" : "Uplink active";
 }

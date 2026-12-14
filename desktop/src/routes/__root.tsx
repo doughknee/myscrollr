@@ -155,7 +155,7 @@ function parseRoute(pathname: string) {
   // through to the isFeed default and lights up the sidebar's Home row.
   const isFeed =
     widgetId === "" &&
-    !["catalog", "customize", "account", "support", "status", "updates"].includes(
+    !["catalog", "customize", "account", "support", "status", "updates", "uplink"].includes(
       kind ?? "",
     );
 
@@ -171,6 +171,7 @@ function parseRoute(pathname: string) {
     isMarketplace: kind === "catalog",
     isSupport: kind === "support",
     isStatus: kind === "status",
+    isUplink: kind === "uplink",
   };
 }
 
@@ -547,8 +548,8 @@ function RootLayout() {
         void queryClient.invalidateQueries({ queryKey: queryKeys.userOverview });
         if (auth.tier === "free" && expected !== "free") {
           toast.success(sub.status === "trialing"
-            ? "Unlimited is on. Add as many widgets as you like."
-            : "Thanks for upgrading. Unlimited is on.");
+            ? "Scrollr Uplink is on. Add as many widgets as you like."
+            : "Thanks for upgrading. Scrollr Uplink is on.");
         }
       }
       return true;
@@ -689,6 +690,7 @@ function RootLayout() {
   );
   const handleNavigateToMarketplace = useCallback(() => navigate({ to: "/catalog" }), [navigate]);
   const handleNavigateToSupport = useCallback(() => navigate({ to: "/support" }), [navigate]);
+  const handleNavigateToUplink = useCallback(() => navigate({ to: "/uplink" }), [navigate]);
 
   // Both kinds resolve to the same route now, so the id is all we need —
   // this used to branch to /channel/$type vs /widget/$id.
@@ -1018,6 +1020,7 @@ function RootLayout() {
       tier: auth.tier,
       subscriptionInfo,
       refreshEntitlement: refreshSubscription,
+      onNavigateToUplink: handleNavigateToUplink,
       onLogin: auth.handleLogin,
       onLogout: auth.handleLogout,
       autostartEnabled: autostartOn,
@@ -1028,7 +1031,7 @@ function RootLayout() {
     }),
     [
       prefs, persistPrefs, auth.authenticated, auth.tier, subscriptionInfo,
-      refreshSubscription, auth.handleLogin, auth.handleLogout, autostartOn, handleAutostartChange,
+      refreshSubscription, handleNavigateToUplink, auth.handleLogin, auth.handleLogout, autostartOn, handleAutostartChange,
       appVersion, allDataWidgetManifests, allWidgets,
       analyticsStatus, onRetryAnalytics,
     ],
@@ -1102,9 +1105,12 @@ function RootLayout() {
               isSupport={route.isSupport}
               isUpdates={route.isUpdates}
               isStatus={route.isStatus}
+              isUplink={route.isUplink}
               isFeed={route.isFeed}
               activeItem={route.activeItem}
               tier={auth.tier}
+              trialEligible={subscriptionInfo?.trial_eligible === true}
+              cardlessTrial={subscriptionInfo?.cardless_trial === true}
               deliveryMode={deliveryMode}
               sources={sidebarSources}
               onNavigateHome={handleNavigateToFeed}
@@ -1114,6 +1120,7 @@ function RootLayout() {
               onNavigateToSupport={handleNavigateToSupport}
               onNavigateToReleases={handleNavigateToReleases}
               onNavigateToStatus={handleNavigateToStatus}
+              onNavigateToUplink={handleNavigateToUplink}
               onSelectItem={handleSelectPinned}
               onInfoItem={handleInfoItem}
               onToggleItemTicker={handleToggleItemTicker}
@@ -1141,7 +1148,8 @@ function RootLayout() {
                  // inside the page's px-5 and sits 12px right of the
                  // content it's supposed to align with.
                  route.isAccount ||
-                 route.isUpdates
+                 route.isUpdates ||
+                 route.isUplink
                }
              >
               {/* A failed load outranks the stream's state. Cold, Home says
@@ -1188,10 +1196,10 @@ function RootLayout() {
                   const days = Math.max(0, Math.ceil((s.trial_end * 1000 - Date.now()) / 86_400_000));
                   if (days <= 3) {
                     return (
-                      <BillingBanner tone="info" cta="View plan" onCta={toAccount} onDismiss={dismiss}>
+                      <BillingBanner tone="info" cta="View plan" onCta={s.cardless_trial ? handleNavigateToUplink : toAccount} onDismiss={dismiss}>
                         {days === 0 ? "Your trial ends today." : `Your trial ends in ${days} day${days === 1 ? "" : "s"}.`}
                         {s.cardless_trial
-                          ? " Upgrade to keep Unlimited; your widgets stay either way."
+                          ? " Upgrade to keep Scrollr Uplink; your widgets stay either way."
                           : " Your card will be charged automatically."}
                       </BillingBanner>
                     );
