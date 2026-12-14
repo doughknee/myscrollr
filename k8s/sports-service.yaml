@@ -17,6 +17,9 @@ spec:
         app: sports-service
     spec:
       automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: ghcr-pull-secret
+        - name: scrollr
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -26,7 +29,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: sports-service
-          image: registry.digitalocean.com/scrollr/sports-service:latest
+          image: ghcr.io/doughknee/scrollr/sports-service:latest
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

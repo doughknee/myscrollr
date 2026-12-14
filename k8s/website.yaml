@@ -16,6 +16,9 @@ spec:
         app: website
     spec:
       automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: ghcr-pull-secret
+        - name: scrollr
       securityContext:
         runAsNonRoot: true
         runAsUser: 101
@@ -25,7 +28,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: website
-          image: registry.digitalocean.com/scrollr/website:latest
+          image: ghcr.io/doughknee/scrollr/website:latest
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
