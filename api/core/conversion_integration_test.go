@@ -367,15 +367,43 @@ func TestIntegrationConfirmRefusesVanishedTrial(t *testing.T) {
 	             VALUES ($1, now(), now() + interval '14 days')`, sub)
 
 	confirm := asUser("POST", "/checkout/subscribe", sub, billing.HandleConfirmSubscription)
-	code, body := postJSON(t, confirm, "POST", "/checkout/subscribe",
-		`{"setup_intent_id":"seti_buys","price_id":"price_annual_t","expect_trial":true}`)
-	if code != fiber.StatusConflict || !strings.Contains(fmt.Sprint(body["error"]), "no longer available") {
-		t.Fatalf("confirm = %d %v, want 409 trial no longer available", code, body)
+	// expect_trial true: the form said so. Omitted: a form from before the
+	// field existed, which may be promising the trial the cardless one used.
+	for _, req := range []string{
+		`{"setup_intent_id":"seti_buys","price_id":"price_annual_t","expect_trial":true}`,
+		`{"setup_intent_id":"seti_buys","price_id":"price_annual_t"}`,
+	} {
+		code, body := postJSON(t, confirm, "POST", "/checkout/subscribe", req)
+		if code != fiber.StatusConflict || !strings.Contains(fmt.Sprint(body["error"]), "no longer available") {
+			t.Fatalf("confirm %s = %d %v, want 409 trial no longer available", req, code, body)
+		}
 	}
 	if body, ok := posted("/v1/subscriptions"); ok {
 		t.Errorf("a subscription was created anyway: %s", body)
 	}
 	if n := queryCount(t, `SELECT count(*) FROM stripe_customers WHERE logto_sub = $1`, sub); n != 0 {
 		t.Errorf("stripe_customers rows = %d, want 0", n)
+	}
+}
+
+// A returning customer who never had the cardless trial was never offered a
+// Stripe trial on the card form, so an older form (no expect_trial) still
+// goes through.
+func TestIntegrationConfirmWithoutExpectTrialReturningCustomer(t *testing.T) {
+	setupIntegrationDB(t)
+	newLogtoStub(t)
+	setStripePriceEnv(t)
+	const sub = "user_returning_old_form"
+	posted := checkoutStripeStub(t, sub)
+	testsupport.MustExec(t, `INSERT INTO stripe_customers (logto_sub, stripe_customer_id, stripe_subscription_id, plan, status)
+	             VALUES ($1, 'cus_buys', 'sub_old', 'free', 'canceled')`, sub)
+
+	confirm := asUser("POST", "/checkout/subscribe", sub, billing.HandleConfirmSubscription)
+	code, body := postJSON(t, confirm, "POST", "/checkout/subscribe", `{"setup_intent_id":"seti_buys","price_id":"price_annual_t"}`)
+	if code != 200 || body["status"] != "active" {
+		t.Fatalf("confirm = %d %v, want 200 active", code, body)
+	}
+	if form, ok := posted("/v1/subscriptions"); !ok || strings.Contains(form, "trial_period_days") {
+		t.Errorf("subscription form = %q (posted %v), want one with no trial", form, ok)
 	}
 }

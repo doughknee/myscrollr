@@ -13,6 +13,7 @@ import {
   isEntitlementEvent,
   openCheckout,
   resetUpgradeWatch,
+  tokenGrantsExpectedTier,
   upgradeWatchActive,
 } from "./upgrade";
 import type { SubscriptionInfo } from "../api/client";
@@ -86,5 +87,24 @@ describe("isEntitlementEvent", () => {
     expect(isEntitlementEvent({ data: [null] })).toBe(false);
     expect(isEntitlementEvent(null)).toBe(false);
     expect(isEntitlementEvent({})).toBe(false);
+  });
+});
+
+describe("tokenGrantsExpectedTier", () => {
+  // An unsigned JWT is enough: only the payload's roles are read.
+  const jwt = (roles: string[]) =>
+    `h.${btoa(JSON.stringify({ roles })).replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_")}.s`;
+  const trial: SubscriptionInfo = { plan: "free", status: "trialing", lifetime: false, had_prior_sub: true, cardless_trial: true };
+  const paid: SubscriptionInfo = { plan: "annual", status: "active", lifetime: false, had_prior_sub: true };
+
+  it("accepts a refreshed token carrying the new tier", () => {
+    expect(tokenGrantsExpectedTier(jwt(["uplink_ultimate"]), trial)).toBe(true);
+    expect(tokenGrantsExpectedTier(jwt(["uplink_ultimate"]), paid)).toBe(true);
+  });
+
+  it("rejects a refreshed token that still carries free, and a failed refresh", () => {
+    expect(tokenGrantsExpectedTier(jwt([]), trial)).toBe(false);
+    expect(tokenGrantsExpectedTier(jwt([]), paid)).toBe(false);
+    expect(tokenGrantsExpectedTier(null, paid)).toBe(false);
   });
 });

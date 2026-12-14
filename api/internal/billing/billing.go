@@ -645,7 +645,22 @@ func HandleConfirmSubscription(c *fiber.Ctx) error {
 	// The card form showed "$0.00 due today" for a trial that is gone now
 	// (a cardless trial started in another window, say): charging at once
 	// would bill a price the customer never saw.
-	if req.ExpectTrial != nil && *req.ExpectTrial && hadPriorSub {
+	trialGone := req.ExpectTrial != nil && *req.ExpectTrial && hadPriorSub
+	if req.ExpectTrial == nil && hadPriorSub {
+		// A card form from before expect_trial existed cannot say what it
+		// showed. If a cardless trial is what used up the Stripe trial, that
+		// form may still be promising one: refuse. Other returning customers
+		// were never offered a trial there, so they go ahead.
+		trial, err := loadTrial(ctx, tx, userID)
+		if err != nil {
+			log.Printf("[Billing] Trial lookup failed for %s: %v", userID, err)
+			return c.Status(fiber.StatusInternalServerError).JSON(platform.ErrorResponse{
+				Status: "error", Error: "Failed to create subscription",
+			})
+		}
+		trialGone = trial.StartedAt != nil
+	}
+	if trialGone {
 		return c.Status(fiber.StatusConflict).JSON(platform.ErrorResponse{
 			Status: "error", Error: trialGoneMessage,
 		})

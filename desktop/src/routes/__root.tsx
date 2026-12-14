@@ -105,7 +105,7 @@ import { useToggleOnTicker } from "../hooks/useToggleOnTicker";
 import { isOnTicker } from "../utils/tickerMembership";
 import { queryKeys } from "../api/queries";
 import { getValidToken } from "../auth";
-import { expectedTier, isEntitlementEvent, upgradeWatchActive } from "../lib/upgrade";
+import { expectedTier, isEntitlementEvent, tokenGrantsExpectedTier, upgradeWatchActive } from "../lib/upgrade";
 
 // CDC
 import { useShellDashboard, useShellWidgetPolling } from "../hooks/useShellPolling";
@@ -538,10 +538,12 @@ function RootLayout() {
       // propagate to the JWT, which updates tier / SSE / enforcement.
       const expected = expectedTier(sub);
       if (auth.tier !== expected) {
-        // force refresh — writes new auth to store; null means it failed and
-        // the old token (old tier) is all this window has
-        if (!(await getValidToken(true))) return false;
+        // force refresh — writes new auth to store. Null (failed) or a token
+        // that still carries the old roles is not the new tier: report
+        // failure; the focus/poll checks try again.
+        const token = await getValidToken(true);
         auth.refreshTier();          // re-read tier from the fresh JWT
+        if (!tokenGrantsExpectedTier(token, sub)) return false;
         void queryClient.invalidateQueries({ queryKey: queryKeys.userOverview });
         if (auth.tier === "free" && expected !== "free") {
           toast.success(sub.status === "trialing"

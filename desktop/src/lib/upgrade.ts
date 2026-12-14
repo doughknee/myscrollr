@@ -14,6 +14,7 @@
  */
 import { authFetch } from "../api/client";
 import type { SubscriptionInfo } from "../api/client";
+import { extractTierFromJwt } from "../auth";
 import type { SubscriptionTier } from "../auth";
 import { openExternal } from "./openExternal";
 
@@ -86,6 +87,16 @@ export function expectedTier(sub: SubscriptionInfo): SubscriptionTier {
   // Every paid plan, legacy ones included, grants Ultimate (tierForPlan in
   // api/internal/billing/stripe_webhook_decisions.go).
   return "uplink_ultimate";
+}
+
+/**
+ * Whether a freshly refreshed token carries the tier the subscription
+ * grants. Logto can hand back a token minted before the role change landed;
+ * a new token still saying "free" is no upgrade, so nothing may announce
+ * Unlimited or retry a capped add on it.
+ */
+export function tokenGrantsExpectedTier(token: string | null, sub: SubscriptionInfo): boolean {
+  return token !== null && extractTierFromJwt(token) === expectedTier(sub);
 }
 
 /** True for core's `entitlement` SSE event (a purchase, cancel or trial). */

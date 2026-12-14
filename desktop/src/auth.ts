@@ -427,7 +427,7 @@ export const TIER_LABELS: Record<SubscriptionTier, string> = {
   super_user: "Super User",
 };
 
-function extractTierFromJwt(accessToken: string): SubscriptionTier {
+export function extractTierFromJwt(accessToken: string): SubscriptionTier {
   const payload = decodeJwtPayload(accessToken);
   if (!payload) return "free";
 
