@@ -6,18 +6,28 @@ use sqlx::{FromRow, query, query_as};
 use chrono::Utc;
 use serde::Deserialize;
 
+fn parse_db_max_conns(raw: Option<&str>) -> u32 {
+    const DEFAULT: u32 = 20;
+    let Some(raw) = raw else {
+        return DEFAULT;
+    };
+    match raw.parse::<u32>() {
+        Ok(n) if n > 0 => n,
+        _ => {
+            eprintln!("[DB] Invalid DB_MAX_CONNS, expected a positive integer. Using {DEFAULT}.");
+            DEFAULT
+        }
+    }
+}
+
 pub async fn initialize_pool() -> Result<PgPool> {
+    let max_conns = parse_db_max_conns(env::var("DB_MAX_CONNS").ok().as_deref());
     let pool_options = PgPoolOptions::new()
-        // Pool sizing rationale: sports runs parallel per-league polls and
-        // each one can spawn several concurrent upserts. Ten connections
-        // was producing occasional `acquire_timeout` pressure when several
-        // leagues completed their fetch simultaneously; 20 gives headroom
-        // without straining the Postgres connection budget.
-        .max_connections(20)
-        // Keep one warm connection so the first query after an idle period
-        // doesn't eat the TLS/auth handshake latency.
+        // Share the database budget across pods. Keep one connection warm
+        // and allow bursts to queue for up to 30s on small pools.
+        .max_connections(max_conns)
         .min_connections(1)
-        .acquire_timeout(Duration::from_secs(10))
+        .acquire_timeout(Duration::from_secs(30))
         .idle_timeout(Duration::from_secs(30));
 
     let database_url = if let Ok(url) = env::var("DATABASE_URL") {
@@ -629,4 +639,23 @@ pub async fn upsert_team(pool: &Arc<PgPool>, t: TeamData) -> Result<()> {
     .execute(&mut *conn)
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_db_max_conns;
+
+    #[test]
+    fn db_max_conns_defaults_and_overrides() {
+        assert_eq!(parse_db_max_conns(None), 20);
+        assert_eq!(parse_db_max_conns(Some("1")), 1);
+        assert_eq!(parse_db_max_conns(Some("3")), 3);
+    }
+
+    #[test]
+    fn invalid_db_max_conns_falls_back() {
+        for raw in ["", "0", "-1", "abc", "4294967296"] {
+            assert_eq!(parse_db_max_conns(Some(raw)), 20, "input {raw:?}");
+        }
+    }
 }

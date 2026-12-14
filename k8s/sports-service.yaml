@@ -38,6 +38,8 @@ spec:
           ports:
             - containerPort: 3002
           env:
+            - name: DB_MAX_CONNS
+              value: "2"
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:

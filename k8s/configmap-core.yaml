@@ -4,6 +4,12 @@ metadata:
   name: core-config
   namespace: scrollr
 data:
+  # scrollr-db-lean (db-s-1vcpu-1gb) allows 22 non-superuser connections.
+  # Steady 2x3 (core-api) + 3 (finance) + 2 (sports) + 2 (rss) + 2 (Sequin) = 15/22.
+  # Core-only rolling surge (3x3 core-api + 1 migrator + 9 others) = 19/22.
+  DB_MAX_CONNS: "3"
+  DB_MIN_CONNS: "1"
+
   # Derived URLs (replaces COOLIFY_FQDN build arg)
   API_URL: "https://api.myscrollr.com"
   # Oldest desktop version the API supports; served at /app/min-version.

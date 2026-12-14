@@ -1,8 +1,11 @@
 package platform
 
 import (
+	"bytes"
 	"context"
+	"log"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -43,6 +46,63 @@ func TestIsLoopbackDB(t *testing.T) {
 		if got := isLoopbackDB(c.url); got != c.want {
 			t.Errorf("%s: isLoopbackDB = %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+func TestPoolConfigConnectionLimits(t *testing.T) {
+	const unset = "<unset>"
+	cases := []struct {
+		name             string
+		maxEnv, minEnv   string
+		wantMax, wantMin int32
+		warnMax, warnMin bool
+	}{
+		{"unset", unset, unset, 20, 2, false, false},
+		{"empty", "", "", 20, 2, false, false},
+		{"only max", "6", unset, 6, 2, false, false},
+		{"only min", unset, "4", 20, 4, false, false},
+		{"both set", "8", "3", 8, 3, false, false},
+		{"zero min", "1", "0", 1, 0, false, false},
+		{"decimal", "010", "08", 10, 8, false, false},
+		{"int32 limit", "2147483647", "2147483647", 2147483647, 2147483647, false, false},
+		{"zero max", "0", "3", 20, 3, true, false},
+		{"negative max", "-1", "0", 20, 0, true, false},
+		{"negative min", "8", "-1", 8, 2, false, true},
+		{"non-integers", "abc", "1.5", 20, 2, true, true},
+		{"max overflow", "2147483648", "4", 20, 4, true, false},
+		{"min overflow", "8", "2147483648", 8, 2, false, true},
+		{"clamp default min", "1", unset, 1, 1, false, false},
+		{"clamp explicit min", "4", "7", 4, 4, false, false},
+		{"clamp fallback min", "1", "bad", 1, 1, false, true},
+		{"clamp to fallback max", "bad", "21", 20, 20, true, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			for key, value := range map[string]string{"DB_MAX_CONNS": c.maxEnv, "DB_MIN_CONNS": c.minEnv} {
+				t.Setenv(key, value)
+				if value == unset {
+					if err := os.Unsetenv(key); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+
+			var logs bytes.Buffer
+			defer log.SetOutput(log.Writer())
+			log.SetOutput(&logs)
+			cfg, err := poolConfig("postgres://u:p@localhost:5432/scrollr?sslmode=disable")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.MaxConns != c.wantMax || cfg.MinConns != c.wantMin {
+				t.Errorf("max/min = %d/%d, want %d/%d", cfg.MaxConns, cfg.MinConns, c.wantMax, c.wantMin)
+			}
+			for key, want := range map[string]bool{"DB_MAX_CONNS": c.warnMax, "DB_MIN_CONNS": c.warnMin} {
+				if got := strings.Contains(logs.String(), "[Database] Warning: invalid "+key); got != want {
+					t.Errorf("warning for %s = %t, want %t, log = %q", key, got, want, logs.String())
+				}
+			}
+		})
 	}
 }
 
