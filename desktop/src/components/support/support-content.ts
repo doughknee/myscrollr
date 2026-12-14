@@ -1,4 +1,6 @@
-// desktop/src/components/support/support-content.ts
+import { TIER_LIMITS } from "../../tierLimits";
+
+const watchlistLimits = `Each Stocks or Crypto watchlist holds up to ${TIER_LIMITS.free.maxSymbols} symbols on Free and ${TIER_LIMITS.uplink.maxSymbols} on Uplink. News feeds and sports scores have no cap.`;
 
 // ── FAQ Items ─────────────────────────────────────────────────────
 
@@ -11,7 +13,7 @@ export const FAQ_ITEMS: FAQItem[] = [
   {
     question: "Is Scrollr free?",
     answer:
-      "Yes. The free tier streams real-time data to 3 widgets at once, with no ads and no cap on what goes inside each one. Paid plans add pages on your bar and ticker rows — they do not unlock data, widgets, or live streaming.",
+      `Yes. Free streams live data to 3 widgets at once, with no ads. ${watchlistLimits}`,
   },
   {
     question: "Does it affect my computer's performance?",
@@ -66,7 +68,7 @@ export const FAQ_ITEMS: FAQItem[] = [
   {
     question: "What's the difference between Free and Uplink?",
     answer:
-      "The plans differ by how many widgets run at once. Free: 3 widgets. Uplink: unlimited. Clock and Weather sit on the edge of the bar and are free on both. Every plan gets every widget and unlimited items inside each one; Uplink adds priority support and early access to new builds. If your account shows an older plan name (Uplink Pro or Uplink Ultimate), it is unlimited too and keeps working as it is.",
+      `Free runs 3 widgets at once. Uplink runs unlimited widgets and adds priority support and early access to new builds. Clock and Weather are free on both. ${watchlistLimits} Existing Uplink Pro and Uplink Ultimate accounts keep the same benefits as Uplink.`,
   },
 ];
 
@@ -234,7 +236,7 @@ export const GETTING_STARTED_STEPS: GettingStartedStep[] = [
     title: "Upgrade Your Plan",
     iconName: "Zap",
     description:
-      "Free accounts run 3 widgets at once. There is no limit on symbols, feeds or leagues inside a widget. Upgrade for more pages on your bar and ticker rows.",
+      `Upgrade for more pages, more ticker rows and longer watchlists. ${watchlistLimits}`,
   },
 ];
 

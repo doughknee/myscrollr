@@ -15,11 +15,13 @@ the release notes. Edit this file to change policy, then run `make kb`.*
   a user to switch plans, and never offer those plans to anyone else.
 - Plan ids as they appear in the limits table: `free`, `uplink`,
   `uplink_pro`, `uplink_ultimate`. The three paid ids have the same limits.
-- A plan buys one thing: how many widgets can run at once (slots). Free runs
-  three; Uplink has no cap. Every widget costs one slot. Inside a widget
-  there is no cap on symbols, feeds, leagues or cities on any plan. Live
-  updates are on every plan, Free included. Priority support is included on
-  every paid plan.
+- Free runs three widgets at once. Uplink has unlimited widget slots.
+- Each Stocks or Crypto watchlist can hold 10 symbols on Free or 50 on
+  any paid plan. Existing longer lists stay saved. You can edit or shorten
+  them, but you can only increase the count within your plan limit.
+  Only the first 50 symbols per list request live updates. Feeds, leagues
+  and cities have no cap.
+- Every plan includes live updates. Paid plans include priority support.
 - When plans or upgrades come up, name Free and Uplink. Point at
   https://myscrollr.com/uplink for prices; never quote a dollar amount.
 - Where a user sees their plan: Settings › Profile & plan in the desktop app,

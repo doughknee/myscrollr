@@ -56,8 +56,7 @@ function AnimatedPrice({ value }: { value: number }) {
 
 // Static JSON-LD source data for the /uplink route. Kept module-scope
 // so it serializes cleanly inside head() during prerender. Pricing
-// mirrors the in-file UPLINK_PRICING constant; widget counts mirror
-// FALLBACK_LIMITS.max_widgets — keep all three in sync.
+// mirrors UPLINK_PRICING. The FAQ uses the same limits as first paint.
 const STATIC_TIERS = [
   {
     name: 'Uplink',
@@ -68,28 +67,7 @@ const STATIC_TIERS = [
   },
 ]
 
-const STATIC_FAQ = [
-  {
-    question: 'What are widgets, and how many do I get?',
-    answer:
-      'Widgets are the building blocks of your ticker: MLB scores, a stocks watchlist, crypto prices, your news feed, and more. Each widget is a page on your bar: 3 on Free, and unlimited on Uplink. Clock and Weather sit on the edge of the bar and are free. Each widget holds as much as you want inside it — track a hundred stocks in one Stocks widget and it is still one page.',
-  },
-  {
-    question: 'How fast are live updates?',
-    answer:
-      'Every plan uses the same live streaming connection, so changes appear automatically when Scrollr receives them. Upstream timing, corrections, outages, and your connection can affect arrival time; there is no faster tier to buy.',
-  },
-  {
-    question: 'Are there limits inside a widget?',
-    answer:
-      'No. Every plan holds unlimited items inside each widget: track 5 or 500 symbols in your Stocks widget, follow every source in your news feeds. Uplink removes the 3-widget limit so you can run as many widgets at once as you want.',
-  },
-  {
-    question: 'Is the app different on paid plans?',
-    answer:
-      'No. Free and Uplink are the exact same app with the same widgets and live updates. Paying unlocks unlimited widgets at once, priority support, and early access to new builds.',
-  },
-]
+const STATIC_FAQ = buildUplinkFAQ(FALLBACK_LIMITS)
 
 function UplinkPrerender() {
   return (
@@ -174,6 +152,11 @@ interface ComparisonRow {
   uplinkUp?: boolean
 }
 
+// Older /tier-limits responses can still have null watchlist limits.
+function symbolLimit(limits: TierLimitsResponse, tier: 'free' | 'uplink') {
+  return limits.tiers[tier].symbols ?? FALLBACK_LIMITS.tiers[tier].symbols
+}
+
 function buildComparison(limits: TierLimitsResponse): Array<ComparisonRow> {
   const free = limits.tiers.free
   const uplink = limits.tiers.uplink
@@ -194,7 +177,13 @@ function buildComparison(limits: TierLimitsResponse): Array<ComparisonRow> {
       uplink: 'Included',
     },
     {
-      label: 'Items inside each widget',
+      label: 'Symbols per watchlist',
+      free: String(symbolLimit(limits, 'free')),
+      uplink: String(symbolLimit(limits, 'uplink')),
+      uplinkUp: true,
+    },
+    {
+      label: 'News feeds and sports scores',
       free: 'Unlimited',
       uplink: 'Unlimited',
     },
@@ -265,13 +254,25 @@ function useTierLimits(): TierLimitsResponse {
 function buildUplinkFAQ(
   limits: TierLimitsResponse,
 ): Array<{ question: string; answer: string }> {
-  const free = limits.tiers.free
   return [
     {
       question: 'What are widgets, and how many do I get?',
-      answer: `Widgets are the building blocks of your ticker: MLB scores, a stocks watchlist, crypto prices, your news feed, and more. Each widget is a page on your bar: ${free.max_widgets} on Free, and unlimited on Uplink. Clock and Weather sit on the edge of the bar and are free. Each widget holds as much as you want inside it — track a hundred stocks in one Stocks widget and it is still one page.`,
+      answer: `Each widget, such as MLB scores or a Stocks watchlist, takes one page on your bar. Free includes ${limits.tiers.free.max_widgets} pages. Uplink gives you unlimited pages. Clock and Weather sit on the edge and use no pages.`,
     },
-    ...STATIC_FAQ.slice(1),
+    {
+      question: 'How fast are live updates?',
+      answer:
+        'Every plan uses the same live streaming connection, so changes appear automatically when Scrollr receives them. Upstream timing, corrections, outages, and your connection can affect arrival time. Both plans get the same speed.',
+    },
+    {
+      question: 'Are there limits inside a widget?',
+      answer: `Each Stocks or Crypto watchlist holds up to ${symbolLimit(limits, 'free')} symbols on Free and ${symbolLimit(limits, 'uplink')} on Uplink. News feeds and sports scores have no cap. If your saved watchlist is already longer, you can keep it or shorten it.`,
+    },
+    {
+      question: 'Is the app different on Uplink?',
+      answer:
+        'Free and Uplink include the same widgets and live updates. Uplink gives you unlimited pages, longer watchlists, priority support, and early access to new builds.',
+    },
   ]
 }
 
@@ -693,7 +694,7 @@ function UplinkPage() {
 
                 <ul className="mb-7 space-y-2.5 text-[13.5px] text-base-content/65">
                   <li>• All sports, finance, and news widgets</li>
-                  <li>• Unlimited symbols &amp; feeds inside each widget</li>
+                  <li>• {symbolLimit(tierLimits, 'free')} symbols per watchlist</li>
                   <li>• Same real-time streaming connection</li>
                 </ul>
 
@@ -815,6 +816,7 @@ function UplinkPage() {
 
                 <ul className="mb-7 space-y-2.5 text-[13.5px] text-base-content/75">
                   <li>• Unlimited simultaneous widgets &amp; pages</li>
+                  <li>• {symbolLimit(tierLimits, 'uplink')} symbols per watchlist</li>
                   <li>• Priority support directly from the developer</li>
                   <li>• Early access to new widgets &amp; test builds</li>
                 </ul>

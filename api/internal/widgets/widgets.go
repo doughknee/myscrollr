@@ -97,8 +97,56 @@ func GetWidgets(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"widgets": widgets})
 }
 
+func isWatchlist(widgetType string) bool {
+	return widgetType == "finance_stocks" || widgetType == "finance_crypto"
+}
+
+// A missing list is a settings edit. An explicit [] clears the watchlist.
+// Reject a malformed list rather than replacing saved symbols with a scalar.
+func malformedWatchlist(widgetType string, config map[string]any) bool {
+	symbols, present := config["symbols"]
+	if !isWatchlist(widgetType) || !present {
+		return false
+	}
+	_, ok := symbols.([]any) // JSON body, before catalog defaults are applied
+	return !ok
+}
+
+func symbolCount(config map[string]any) int {
+	switch symbols := config["symbols"].(type) {
+	case []any: // JSON request or stored config
+		return len(symbols)
+	case []string: // catalog default
+		return len(symbols)
+	}
+	return 0
+}
+
+// A watchlist over the plan limit can shrink or swap symbols. Each
+// reduction becomes the new ceiling until the list fits the plan again.
+func watchlistLimit(tier, widgetType string, config, current map[string]any) *TierLimitError {
+	if !isWatchlist(widgetType) {
+		return nil
+	}
+	limits, ok := DefaultTierLimits[tier]
+	if !ok {
+		tier = "free"
+		limits = DefaultTierLimits[tier]
+	}
+	n := symbolCount(config)
+	if limits.Symbols == nil || n <= *limits.Symbols || n <= symbolCount(current) {
+		return nil
+	}
+	return &TierLimitError{Tier: tier, WidgetType: widgetType, Field: "symbols", Limit: *limits.Symbols, Got: n}
+}
+
+type widgetUpdate struct {
+	tier      string
+	oldConfig map[string]any
+}
+
 // Save the widget and its polling targets atomically, including quota checks.
-func saveWidget(userID, widgetType string, config map[string]interface{}, query string, args ...interface{}) (platform.Widget, error) {
+func saveWidget(userID, widgetType string, config map[string]interface{}, update *widgetUpdate, query string, args ...interface{}) (platform.Widget, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var widget platform.Widget
@@ -107,6 +155,20 @@ func saveWidget(userID, widgetType string, config map[string]interface{}, query 
 		return widget, err
 	}
 	defer tx.Rollback(context.Background())
+	if update != nil && config != nil {
+		// Compare against the latest committed config and hold the row through
+		// the write. A stale edit must not restore a concurrently reduced list.
+		readConfig := `SELECT config FROM user_widgets WHERE logto_sub = $1 AND widget_type = $2`
+		if isWatchlist(widgetType) {
+			readConfig += " FOR UPDATE"
+		}
+		if err := tx.QueryRow(ctx, readConfig, userID, widgetType).Scan(&update.oldConfig); err != nil {
+			return widget, err
+		}
+		if limited := watchlistLimit(update.tier, widgetType, config, update.oldConfig); limited != nil {
+			return widget, limited
+		}
+	}
 	if platform.DataSourceForWidget(widgetType) == "rss" && config != nil {
 		if err := ingestread.SyncRSSFeeds(ctx, tx, userID, config); err != nil {
 			return widget, err
@@ -196,6 +258,9 @@ func CreateWidget(c *fiber.Ctx) error {
 		req.LocalWidgets = 0
 	}
 
+	if malformedWatchlist(req.WidgetType, req.Config) {
+		return c.Status(fiber.StatusBadRequest).JSON(platform.ErrorResponse{Status: "error", Error: "Watchlist symbols must be an array."})
+	}
 	req.Config = configOrDefault(req.WidgetType, req.Config)
 	if platform.DataSourceForWidget(req.WidgetType) == "rss" {
 		if err := ingestread.ValidateRSSConfig(req.Config); err != nil {
@@ -205,6 +270,9 @@ func CreateWidget(c *fiber.Ctx) error {
 	}
 
 	tier := platform.TierFromRoles(platform.GetUserRoles(c))
+	if limited := watchlistLimit(tier, req.WidgetType, req.Config, nil); limited != nil {
+		return c.Status(fiber.StatusForbidden).JSON(tierLimitErrorResponse(limited))
+	}
 
 	// Availability gate: the catalog's required_tier. The desktop already
 	// checks this and renders "Requires <tier> — Upgrade", but only the API
@@ -245,7 +313,7 @@ func CreateWidget(c *fiber.Ctx) error {
 
 	configJSON, _ := json.Marshal(req.Config)
 
-	ch, err := saveWidget(userID, req.WidgetType, req.Config, `
+	ch, err := saveWidget(userID, req.WidgetType, req.Config, nil, `
 		INSERT INTO user_widgets (logto_sub, widget_type, config)
 		VALUES ($1, $2, $3)
 		RETURNING id, logto_sub, widget_type, enabled, ticker_enabled, config, created_at, updated_at
@@ -368,6 +436,9 @@ func UpdateWidget(c *fiber.Ctx) error {
 		req.LocalWidgets = 0
 	}
 
+	if malformedWatchlist(widgetType, req.Config) {
+		return c.Status(fiber.StatusBadRequest).JSON(platform.ErrorResponse{Status: "error", Error: "Watchlist symbols must be an array."})
+	}
 	if platform.DataSourceForWidget(widgetType) == "rss" && req.Config != nil {
 		if err := ingestread.ValidateRSSConfig(req.Config); err != nil {
 			ingestread.RecordRSSAbuse(userID, "invalid_destination")
@@ -380,8 +451,8 @@ func UpdateWidget(c *fiber.Ctx) error {
 	// disable a widget, add a new one in the freed slot, re-enable the old
 	// one ungated — repeat past any tier limit (and past a Stripe-downgrade
 	// prune). Enabling an already-enabled widget stays a no-op passthrough.
+	tier := platform.TierFromRoles(platform.GetUserRoles(c))
 	if req.Enabled != nil && *req.Enabled {
-		tier := platform.TierFromRoles(platform.GetUserRoles(c))
 		if max := MaxWidgetsForTier(tier); max != nil {
 			var currentlyEnabled bool
 			err := platform.DBPool.QueryRow(context.Background(), `
@@ -401,18 +472,6 @@ func UpdateWidget(c *fiber.Ctx) error {
 		}
 	}
 
-	// Fetch old config before UPDATE so lifecycle hooks can diff
-	var oldConfig map[string]interface{}
-	if req.Config != nil {
-		var oldConfigBytes []byte
-		_ = platform.DBPool.QueryRow(context.Background(), `
-			SELECT config FROM user_widgets WHERE logto_sub = $1 AND widget_type = $2
-		`, userID, widgetType).Scan(&oldConfigBytes)
-		if len(oldConfigBytes) > 0 {
-			json.Unmarshal(oldConfigBytes, &oldConfig)
-		}
-	}
-
 	// Build dynamic UPDATE query
 	setClauses := []string{"updated_at = now()"}
 	args := []interface{}{userID, widgetType}
@@ -429,8 +488,14 @@ func UpdateWidget(c *fiber.Ctx) error {
 		argIdx++
 	}
 	if req.Config != nil {
+		// A settings-only edit must leave the saved watchlist intact.
+		// Clients send an explicit empty array to clear a list.
+		if _, hasList := req.Config["symbols"]; isWatchlist(widgetType) && !hasList {
+			setClauses = append(setClauses, fmt.Sprintf("config = config || $%d::jsonb", argIdx))
+		} else {
+			setClauses = append(setClauses, fmt.Sprintf("config = $%d", argIdx))
+		}
 		configJSON, _ := json.Marshal(req.Config)
-		setClauses = append(setClauses, fmt.Sprintf("config = $%d", argIdx))
 		args = append(args, configJSON)
 		argIdx++
 	}
@@ -442,8 +507,13 @@ func UpdateWidget(c *fiber.Ctx) error {
 		RETURNING id, logto_sub, widget_type, enabled, ticker_enabled, config, created_at, updated_at
 	`, strings.Join(setClauses, ", "))
 
-	ch, err := saveWidget(userID, widgetType, req.Config, query, args...)
+	update := widgetUpdate{tier: tier}
+	ch, err := saveWidget(userID, widgetType, req.Config, &update, query, args...)
 	if err != nil {
+		var limit *TierLimitError
+		if errors.As(err, &limit) {
+			return c.Status(fiber.StatusForbidden).JSON(tierLimitErrorResponse(limit))
+		}
 		var limited *ingestread.RSSWriteError
 		if errors.As(err, &limited) {
 			return rssWriteFailure(c, userID, limited)
@@ -469,7 +539,7 @@ func UpdateWidget(c *fiber.Ctx) error {
 	events.NotifyTopicSubscriptionChange(userID)
 
 	// Fire the "updated" lifecycle hook (in-process for local sources)
-	callWidgetLifecycle(ctx, widgetType, "updated", userID, ch.Config, oldConfig, nil)
+	callWidgetLifecycle(ctx, widgetType, "updated", userID, ch.Config, update.oldConfig, nil)
 
 	// Invalidate dashboard cache so next poll gets fresh data
 	platform.InvalidateDashboardCache(userID)

@@ -93,6 +93,46 @@ pub async fn get_tracked_symbols(pool: Arc<PgPool>) -> Vec<String> {
     }
 }
 
+/// Keep the public and desktop page fills live even with no watchlists.
+/// Mirrors publicFeedFill in core and POPULAR_SYMBOLS in the desktop selector.
+const PUBLIC_SYMBOLS: &[&str] = &[
+    "AAPL", "MSFT", "NVDA", "AMZN", "TSLA", "GOOGL", "META", "SPY", "QQQ", "AVGO",
+    "NFLX", "AMD", "JPM", "V", "COST", "WMT", "DIS", "KO", "MA", "XOM",
+    "BTC/USD", "ETH/USD", "SOL/USD", "XRP/USD", "DOGE/USD", "ADA/USD", "BNB/USD",
+    "AVAX/USD", "LINK/USD", "DOT/USD", "LTC/USD", "SHIB/USD", "TRX/USD", "BCH/USD",
+    "XLM/USD", "SUI/USD", "NEAR/USD", "UNI/USD", "ATOM/USD", "HBAR/USD",
+];
+
+/// Only catalog symbols can reach the provider. The lateral limit is per widget,
+/// in saved order, before deduplication. Never modify the saved watchlist.
+pub async fn get_demand_symbols(conn: &mut sqlx::PgConnection) -> Result<Vec<String>> {
+    let symbols = sqlx::query_scalar::<_, String>(
+        r#"
+        SELECT symbol FROM tracked_symbols
+        WHERE is_enabled AND (symbol = ANY($1) OR symbol IN (
+            SELECT upper(btrim(item.value))
+            FROM user_widgets w
+            CROSS JOIN LATERAL (
+                SELECT value FROM jsonb_array_elements_text(
+                    CASE WHEN jsonb_typeof(w.config->'symbols') = 'array'
+                         THEN w.config->'symbols' ELSE '[]'::jsonb END
+                ) LIMIT 50
+            ) item
+            WHERE w.enabled AND w.widget_type IN ('finance_stocks', 'finance_crypto')
+        ))
+        ORDER BY symbol
+        "#,
+    )
+    .bind(PUBLIC_SYMBOLS)
+    .fetch_all(conn)
+    .await
+    .context("read watchlist demand")?;
+    if symbols.is_empty() {
+        log::warn!("No enabled public or watchlist symbols in the catalog");
+    }
+    Ok(symbols)
+}
+
 pub async fn seed_tracked_symbols(pool: Arc<PgPool>, symbols: Vec<crate::types::TrackedSymbolConfig>) -> Result<()> {
     let statement = "INSERT INTO tracked_symbols (symbol, name, category, exchange) VALUES ($1, $2, $3, $4) ON CONFLICT (symbol) DO UPDATE SET name = EXCLUDED.name, category = EXCLUDED.category, exchange = COALESCE(EXCLUDED.exchange, tracked_symbols.exchange)";
     let mut connection = pool.acquire().await?;
@@ -231,24 +271,6 @@ pub async fn get_symbols_without_exchange(pool: Arc<PgPool>) -> Vec<String> {
     }
 }
 
-/// Returns all enabled symbols (for background verification).
-pub async fn get_all_enabled_symbols(pool: Arc<PgPool>) -> Vec<String> {
-    let statement = "SELECT symbol FROM tracked_symbols WHERE is_enabled = TRUE";
-    let res: Result<Vec<(String,)>, sqlx::Error> = async {
-        let mut connection = pool.acquire().await?;
-        let data = query_as(statement).fetch_all(&mut *connection).await?;
-        Ok(data)
-    }.await;
-
-    match res {
-        Ok(data) => data.into_iter().map(|(s,)| s).collect(),
-        Err(e) => {
-            log::error!("Failed to get all enabled symbols: {}", e);
-            Vec::new()
-        }
-    }
-}
-
 /// Updates exchange and link for a symbol.
 pub async fn update_symbol_exchange_link(
     pool: Arc<PgPool>,
@@ -265,4 +287,24 @@ pub async fn update_symbol_exchange_link(
         .execute(&mut *connection)
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PUBLIC_SYMBOLS;
+    use crate::types::TrackedSymbolConfig;
+    use std::collections::HashSet;
+
+    #[test]
+    fn public_baseline_covers_twenty_stocks_and_twenty_pairs_in_the_catalog() {
+        let catalog: Vec<TrackedSymbolConfig> =
+            serde_json::from_str(include_str!("../configs/subscriptions.json")).unwrap();
+        let unique: HashSet<_> = PUBLIC_SYMBOLS.iter().copied().collect();
+        assert_eq!(PUBLIC_SYMBOLS.len(), 40);
+        assert_eq!(unique.len(), 40);
+        assert_eq!(unique.iter().filter(|s| s.ends_with("/USD")).count(), 20);
+        for symbol in unique {
+            assert!(catalog.iter().any(|row| row.symbol == symbol), "missing {symbol}");
+        }
+    }
 }

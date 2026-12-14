@@ -10,7 +10,7 @@ Current desktop version: **1.8.0**.
 
 ## Policies
 
-<!-- source: docs/support/POLICIES.md @ ca2c4f3183bf -->
+<!-- source: docs/support/POLICIES.md @ 5efd04659b49 -->
 *Hand-curated. This file holds what the code cannot know: how we name things,
 what we promise, and what we never say. Everything else in the support
 knowledge base is generated from the docs, the settings copy, the catalog and
@@ -26,11 +26,13 @@ the release notes. Edit this file to change policy, then run `make kb`.*
   a user to switch plans, and never offer those plans to anyone else.
 - Plan ids as they appear in the limits table: `free`, `uplink`,
   `uplink_pro`, `uplink_ultimate`. The three paid ids have the same limits.
-- A plan buys one thing: how many widgets can run at once (slots). Free runs
-  three; Uplink has no cap. Every widget costs one slot. Inside a widget
-  there is no cap on symbols, feeds, leagues or cities on any plan. Live
-  updates are on every plan, Free included. Priority support is included on
-  every paid plan.
+- Free runs three widgets at once. Uplink has unlimited widget slots.
+- Each Stocks or Crypto watchlist can hold 10 symbols on Free or 50 on
+  any paid plan. Existing longer lists stay saved. You can edit or shorten
+  them, but you can only increase the count within your plan limit.
+  Only the first 50 symbols per list request live updates. Feeds, leagues
+  and cities have no cap.
+- Every plan includes live updates. Paid plans include priority support.
 - When plans or upgrades come up, name Free and Uplink. Point at
   https://myscrollr.com/uplink for prices; never quote a dollar amount.
 - Where a user sees their plan: Settings › Profile & plan in the desktop app,
@@ -110,20 +112,20 @@ Three load-bearing commitments, true at every layer:
 
 ## Plans and limits
 
-<!-- source: api/internal/widgets/tier_limits.go (GET /tier-limits) @ 2a13b7e1c7b2211e -->
-The widget cap is the only per-plan limit. Plan names and wording are in Policies.
+<!-- source: api/internal/widgets/tier_limits.go (GET /tier-limits) @ b26f513460b24912 -->
+Plan names and watchlist rules are in Policies.
 
-| Plan id | Widgets at once |
-|---|---|
-| `free` | 3 |
-| `uplink` | unlimited |
-| `uplink_pro` | unlimited |
-| `super_user` | unlimited |
-| `uplink_ultimate` | unlimited |
+| Plan id | Widgets at once | Symbols per watchlist |
+|---|---|---|
+| `free` | 3 | 10 |
+| `uplink` | unlimited | 50 |
+| `uplink_pro` | unlimited | 50 |
+| `uplink_ultimate` | unlimited | 50 |
+| `super_user` | unlimited | unlimited |
 
 ## Widget catalog
 
-<!-- source: api/internal/platform/widgets.go (GET /catalog) @ e68a9d9c2d49514b -->
+<!-- source: api/internal/platform/widgets.go (GET /catalog) @ fa983683eaf2ebd1 -->
 56 widgets. Every widget costs one slot. A widget marked *off the add grid* cannot be added right now, but anyone who already has it keeps it.
 
 ### Finance
@@ -188,11 +190,11 @@ The widget cap is the only per-plan limit. Plan names and wording are in Policie
 ### Utility
 
 - **Clock** (Desk) — Local time and world clocks
-- **Timer** (Desk) — Pomodoro, countdown, and stopwatch tools
+- **Timer** (Desk) — Pomodoro, countdown, and stopwatch tools *Off the add grid.*
 - **Weather** (Desk) — Current conditions for your locations
 - **System Monitor** (Dev) — Live CPU, memory, and GPU stats
-- **Uptime** (Dev) — Monitor status from Uptime Kuma
-- **GitHub** (Dev) — CI and pull requests that need you, from your GitHub
+- **Uptime** (Dev) — Monitor status from Uptime Kuma *Off the add grid.*
+- **GitHub** (Dev) — CI and pull requests that need you, from your GitHub *Off the add grid.*
 
 ## Settings
 

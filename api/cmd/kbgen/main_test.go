@@ -8,14 +8,8 @@ import (
 
 // TestTierOrderIsDeterministic guards the generator's own CI gate.
 //
-// The plan table is built by ranging a map, and the rank comparator alone
-// leaves super_user and uplink_ultimate comparing equal in both directions
-// (TierFromRoles short-circuits on super_user wherever it appears). With an
-// unstable sort on top of Go's randomised map iteration, the two rows
-// swapped run to run — so `git diff --exit-code` on the committed knowledge
-// base failed on unrelated pull requests, at random.
-//
-// Ranging the same map repeatedly is exactly the shuffle that exposed it.
+// The plan table starts from a map. Equal ranks once made the generated
+// KB change between runs, so exercise that randomized order repeatedly.
 func TestTierOrderIsDeterministic(t *testing.T) {
 	first := tierOrder(widgets.DefaultTierLimits)
 	for i := 0; i < 200; i++ {
@@ -41,6 +35,9 @@ func TestTierOrderRunsWeakestFirst(t *testing.T) {
 	}
 	if ids[0] != "free" {
 		t.Errorf("first plan is %q, want free", ids[0])
+	}
+	if ids[len(ids)-1] != "super_user" {
+		t.Errorf("last plan is %q, want super_user", ids[len(ids)-1])
 	}
 	for i, id := range ids {
 		if id == "uplink_pro" {
