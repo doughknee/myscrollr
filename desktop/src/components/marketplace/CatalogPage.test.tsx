@@ -453,11 +453,14 @@ describe("upgrade at the cap", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Add NHL" }));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByRole("heading", { name: "Keep your current widgets — add NHL too" })).toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: "Upgrade now — $59/yr ($4.92/mo)" })).toBeInTheDocument();
+    // Paying now is still one click, either interval.
+    expect(within(dialog).getByRole("button", { name: "Buy Annual · $59/yr" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Buy Monthly · $6.99/mo" })).toBeInTheDocument();
+    expect(within(dialog).getByText("Fill This Display grid")).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Replace a widget instead" })).toBeInTheDocument();
     expect(api.create).not.toHaveBeenCalled();
 
-    fireEvent.click(within(dialog).getByRole("button", { name: "Try Unlimited free for 14 days" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Try Uplink free for 14 days — add NHL now" }));
     await waitFor(() => expect(api.create).toHaveBeenCalled());
     expect(up.startTrial).toHaveBeenCalledTimes(1);
     expect(up.refresh).toHaveBeenCalledTimes(1);
@@ -470,11 +473,11 @@ describe("upgrade at the cap", () => {
     mount("/catalog?kind=sports", { tier: "free", widgets: full, trialEligible: false });
     fireEvent.click(await screen.findByRole("button", { name: "Add NHL" }));
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).queryByRole("button", { name: /Try Unlimited/ })).toBeNull();
-    expect(within(dialog).getByRole("button", { name: "Upgrade now — $59/yr ($4.92/mo)" })).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: /Try Uplink/ })).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Upgrade to Uplink — $59/yr ($4.92/mo)" })).toBeInTheDocument();
 
     fireEvent.click(within(dialog).getByRole("tab", { name: "Monthly · $6.99/mo" }));
-    fireEvent.click(within(dialog).getByRole("button", { name: "Upgrade now — $6.99/mo" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Upgrade to Uplink — $6.99/mo" }));
     await waitFor(() => expect(up.openCheckout).toHaveBeenCalledWith("monthly", true));
     expect(up.startTrial).not.toHaveBeenCalled();
     expect(api.create).not.toHaveBeenCalled();
@@ -484,7 +487,7 @@ describe("upgrade at the cap", () => {
     up.refresh.mockResolvedValueOnce(false);
     mount("/catalog?kind=sports", { tier: "free", widgets: full, trialEligible: true });
     fireEvent.click(await screen.findByRole("button", { name: "Add NHL" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Try Unlimited free for 14 days" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Try Uplink free for 14 days — add NHL now" }));
     await waitFor(() => expect(up.refresh).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: /Keep your current widgets/ })).toBeNull());
     expect(api.create).not.toHaveBeenCalled();
@@ -495,9 +498,9 @@ describe("upgrade at the cap", () => {
     up.startTrial.mockRejectedValueOnce(new ApiError(409, "Your free trial has already been used"));
     mount("/catalog?kind=sports", { tier: "free", widgets: full, trialEligible: true });
     fireEvent.click(await screen.findByRole("button", { name: "Add NHL" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Try Unlimited free for 14 days" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Try Uplink free for 14 days — add NHL now" }));
     expect(await screen.findByRole("tab", { name: "Annual · $59/yr" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Try Unlimited free for 14 days" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Try Uplink free for 14 days — add NHL now" })).toBeNull();
     expect(api.create).not.toHaveBeenCalled();
   });
 
@@ -518,9 +521,26 @@ describe("upgrade at the cap", () => {
     await waitFor(() => expect(document.querySelector("dialog[open]")).toBeNull());
     // …and the upgrade modal, named for the widget, works.
     const dialog = await screen.findByRole("dialog", { name: /Keep your current widgets — add NHL too/ });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Try Unlimited free for 14 days" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Try Uplink free for 14 days — add NHL now" }));
     await waitFor(() => expect(api.create).toHaveBeenCalled());
     expect((api.create.mock.calls[0] as unknown[])[0]).toBe("sports_nhl");
+  });
+
+  it("trial-eligible accounts can still pay now, Annual or Monthly", async () => {
+    mount("/catalog?kind=sports", { tier: "free", widgets: full, trialEligible: true });
+    fireEvent.click(await screen.findByRole("button", { name: "Add NHL" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Buy Monthly · $6.99/mo" }));
+    await waitFor(() => expect(up.openCheckout).toHaveBeenCalledWith("monthly", true));
+    expect(up.startTrial).not.toHaveBeenCalled();
+  });
+
+  it("Compare Free vs Uplink closes the modal and opens the plan page", async () => {
+    const { router } = mount("/catalog?kind=sports", { tier: "free", widgets: full, trialEligible: true });
+    fireEvent.click(await screen.findByRole("button", { name: "Add NHL" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Compare Free vs Uplink" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/uplink"));
   });
 
   it("under the cap, + still adds directly", async () => {

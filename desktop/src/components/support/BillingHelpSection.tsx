@@ -1,8 +1,8 @@
 import { useContext, useState } from "react";
-import { Settings, ExternalLink } from "lucide-react";
+import { useNavigate } from "@tanstack/react-router";
+import { Settings, Sparkles } from "lucide-react";
 import clsx from "clsx";
 import { openExternal } from "../../lib/openExternal";
-import { openCheckout } from "../../lib/upgrade";
 import { toast } from "sonner";
 import { isAuthenticated } from "../../auth";
 import { authFetch } from "../../api/client";
@@ -13,6 +13,7 @@ import { ShellContext } from "../../shell-context";
 export default function BillingHelpSection() {
   const [expandedIndex, setExpandedIndex] = useState<number | null>(null);
   const [portalLoading, setPortalLoading] = useState(false);
+  const navigate = useNavigate();
   const authenticated = isAuthenticated();
   // The Stripe portal only has something to show for a Stripe subscription:
   // not for Free, and not for the cardless trial (no card, nothing billed).
@@ -37,8 +38,9 @@ export default function BillingHelpSection() {
     }
   }
 
-  async function handleViewPlans() {
-    await openCheckout("annual", authenticated);
+  // The plans live in the app now: both intervals, the trial, live unlock.
+  function handleViewPlans() {
+    void navigate({ to: "/uplink" });
   }
 
   function toggleFaq(index: number) {
@@ -89,10 +91,10 @@ export default function BillingHelpSection() {
           onClick={handleViewPlans}
           className="flex items-start gap-3 rounded-xl border border-edge/35 bg-base-150/35 p-4 text-left hover:bg-base-150/55 cursor-pointer"
         >
-          <ExternalLink size={18} className="mt-0.5 shrink-0 text-accent" />
+          <Sparkles size={18} className="mt-0.5 shrink-0 text-accent" />
           <div className="min-w-0">
             <p className="text-ui-body font-semibold">View Plans</p>
-            <p className="mt-0.5 text-ui-meta">Compare Uplink tiers</p>
+            <p className="mt-0.5 text-ui-meta">Compare Free and Scrollr Uplink</p>
           </div>
         </button>
       </div>

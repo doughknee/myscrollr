@@ -289,7 +289,7 @@ function CatalogPage() {
     const item = upsell?.item;
     setUpsell(null);
     if (!refreshed) {
-      toast("Your trial has started. Unlimited turns on here in a moment — then add it again.");
+      toast("Your trial has started. Scrollr Uplink turns on here in a moment — then add it again.");
       return;
     }
     if (item && !addedIds.has(item.id)) await addWidget(item);
@@ -299,7 +299,7 @@ function CatalogPage() {
     const via = await openCheckout(plan, authenticated);
     setUpsell(null);
     toast(via === "checkout"
-      ? "Checkout opened in your browser. Unlimited turns on here as soon as you pay."
+      ? "Checkout opened in your browser. Scrollr Uplink turns on here as soon as you pay."
       : "Plans opened in your browser.");
   }, [authenticated]);
 
@@ -459,6 +459,10 @@ function CatalogPage() {
             onTrial={onTrial}
             onCheckout={onCheckout}
             onReplace={onReplace}
+            onComparePlans={() => {
+              setUpsell(null);
+              void navigate({ to: "/uplink" });
+            }}
           />
         )}
       </AnimatePresence>

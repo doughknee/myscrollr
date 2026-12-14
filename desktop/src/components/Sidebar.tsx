@@ -133,12 +133,19 @@ interface SidebarProps {
   collapsed: boolean;
   /** Whether the Status page is active. */
   isStatus: boolean;
+  /** Whether the Scrollr Uplink plan page is active. */
+  isUplink?: boolean;
   /** Whether the home feed is active. Drives the pinned Home row. */
   isFeed: boolean;
   /** Currently active widget or widget ID (for highlighting). */
   activeItem: string;
   /** Subscription tier — shown on the footer account chip. */
   tier: SubscriptionTier;
+  /** The account may start the cardless trial: the Uplink row says "14d free". */
+  trialEligible?: boolean;
+  /** Offer the Uplink row in the rail: the account can still buy (Free,
+   *  cardless trial, canceled — lib/upgrade `uplinkState`). Default: Free tier. */
+  offerUplink?: boolean;
   /** Optional explicit delivery health (used by tests); when omitted, the leaf
    *  account menu computes health from `deliveryMode` on a visibility-paused 5s tick. */
   health?: DeliveryHealth;
@@ -162,6 +169,8 @@ interface SidebarProps {
   onNavigateToReleases: () => void;
   /** Navigate to the Status page. */
   onNavigateToStatus: () => void;
+  /** Navigate to the Scrollr Uplink plan page. */
+  onNavigateToUplink?: () => void;
   /** Navigate to a specific source (widget or widget) feed. */
   onSelectItem: (id: string) => void;
 
@@ -229,9 +238,12 @@ const Sidebar = memo(function Sidebar({
   isUpdates,
   collapsed,
   isStatus,
+  isUplink = false,
   isFeed,
   activeItem,
   tier,
+  trialEligible = false,
+  offerUplink: offerUplinkProp,
   health,
   deliveryMode = "polling",
   sources,
@@ -242,6 +254,7 @@ const Sidebar = memo(function Sidebar({
   onNavigateToSupport,
   onNavigateToReleases,
   onNavigateToStatus,
+  onNavigateToUplink,
   onSelectItem,
   onInfoItem,
   onToggleItemTicker,
@@ -314,11 +327,14 @@ const Sidebar = memo(function Sidebar({
     isCustomize,
     isFeed,
     isMarketplace,
+    isUplink,
     measureIndicator,
     sources,
   ]);
 
   const slotCap = getMaxWidgets(tier);
+  // The rail offers Uplink only to accounts that have not paid for it.
+  const offerUplink = !!onNavigateToUplink && (offerUplinkProp ?? tier === "free");
 
   return (
     <aside
@@ -371,6 +387,17 @@ const Sidebar = memo(function Sidebar({
           active={isMarketplace}
           onClick={onNavigateToMarketplace}
         />
+        {offerUplink && onNavigateToUplink && (
+          <NavItem
+            icon={<Sparkles size={15} />}
+            label="Uplink"
+            tooltip="Scrollr Uplink"
+            badge={trialEligible ? "14d free" : undefined}
+            active={isUplink}
+            collapsed={collapsed}
+            onClick={onNavigateToUplink}
+          />
+        )}
       </NavGroup>
 
       {/* ── Sources ─────────────────────────────────────────────
@@ -429,8 +456,9 @@ const Sidebar = memo(function Sidebar({
           tier={tier}
           health={health}
           deliveryMode={deliveryMode}
-          active={isAccount || isSupport || isUpdates || isStatus}
+          active={isAccount || isSupport || isUpdates || isStatus || (isUplink && !offerUplink)}
           onNavigateToAccount={onNavigateToAccount}
+          onNavigateToUplink={onNavigateToUplink}
           onNavigateToCustomize={onNavigateToCustomize}
           onNavigateToMarketplace={onNavigateToMarketplace}
           onNavigateToStatus={onNavigateToStatus}
@@ -531,6 +559,7 @@ interface SidebarAccountMenuBaseProps {
   onNavigateToStatus: () => void;
   onNavigateToReleases: () => void;
   onNavigateToSupport: () => void;
+  onNavigateToUplink?: () => void;
 }
 
 function SidebarAccountMenu(
@@ -598,6 +627,7 @@ function SidebarAccountMenuContent({
   onNavigateToStatus,
   onNavigateToReleases,
   onNavigateToSupport,
+  onNavigateToUplink,
 }: SidebarAccountMenuBaseProps & {
   health: DeliveryHealth;
 }) {
@@ -621,6 +651,16 @@ function SidebarAccountMenuContent({
           icon: UserCircle,
           onSelect: onNavigateToAccount,
         },
+        ...(onNavigateToUplink
+          ? [
+              {
+                key: "uplink",
+                label: "Scrollr Uplink",
+                icon: Sparkles,
+                onSelect: onNavigateToUplink,
+              },
+            ]
+          : []),
         {
           // "Settings" everywhere. The 2026-07 redesign folded the
           // Account and Updates routes into one settings surface and
@@ -718,9 +758,15 @@ function NavItem({
   onTicker,
   onToggleTicker,
   accent,
+  badge,
+  tooltip,
 }: {
   icon: React.ReactNode;
   label: string;
+  /** Small pill after the label, expanded rail only. */
+  badge?: string;
+  /** Collapsed-rail tooltip, when it should say more than the label. */
+  tooltip?: string;
   active: boolean;
   collapsed?: boolean;
   onClick: () => void;
@@ -739,7 +785,7 @@ function NavItem({
   const hasTicker = onTicker !== undefined && !!onToggleTicker;
   const tickerLabel = onTicker ? "On the ticker — click to hide" : "Off the ticker — click to show";
   return (
-    <Tooltip content={collapsed ? label : undefined} side="right">
+    <Tooltip content={collapsed ? (tooltip ?? label) : undefined} side="right">
       <div
         className={clsx(
           "group relative flex items-center w-full rounded-lg font-medium",
@@ -753,7 +799,7 @@ function NavItem({
           data-sidebar-active={active}
           data-off-ticker={hasTicker && !onTicker ? "true" : undefined}
           aria-current={active ? "page" : undefined}
-          aria-label={collapsed ? label : undefined}
+          aria-label={collapsed ? (tooltip ?? label) : undefined}
           className={clsx(
             "relative flex min-w-0 flex-1 items-center rounded-lg text-left",
             collapsed
@@ -783,6 +829,11 @@ function NavItem({
           </span>
           {!collapsed && (
             <span className="relative z-10 truncate">{label}</span>
+          )}
+          {!collapsed && badge && (
+            <span className="relative z-10 ml-auto shrink-0 rounded-full bg-accent/15 px-1.5 py-px font-mono text-ui-chip font-bold text-accent uppercase">
+              {badge}
+            </span>
           )}
         </button>
         {hasTicker && !collapsed && (

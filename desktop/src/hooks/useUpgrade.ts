@@ -1,6 +1,7 @@
 /**
- * One-click Unlimited for an inline Upgrade button (v1.9.0): starts the
- * cardless trial when the account may still take it, else opens checkout.
+ * One-click Scrollr Uplink for an inline Upgrade button (v1.9.0): starts the
+ * cardless trial when the account may still take it, else opens the Uplink
+ * plan page (both intervals), or checkout when there is no shell to navigate.
  * Reads the shell context without requiring it, so a settings page rendered
  * on its own (tests) still works: it just reads as Free and signed out.
  */
@@ -16,6 +17,8 @@ export interface UpgradeAction {
   /** Button text: the trial when eligible, else Upgrade. */
   label: string;
   upgrade: () => Promise<void>;
+  /** Open the Scrollr Uplink plan page; absent outside the app shell. */
+  seePlans?: () => void;
 }
 
 export function useUpgrade(): UpgradeAction {
@@ -23,6 +26,7 @@ export function useUpgrade(): UpgradeAction {
   const authenticated = shell?.authenticated ?? false;
   const trialEligible = authenticated && shell?.subscriptionInfo?.trial_eligible === true;
   const refresh = shell?.refreshEntitlement;
+  const seePlans = shell?.onNavigateToUplink;
 
   const upgrade = useCallback(async () => {
     if (trialEligible) {
@@ -39,16 +43,21 @@ export function useUpgrade(): UpgradeAction {
         return;
       }
     }
+    if (seePlans) {
+      seePlans();
+      return;
+    }
     const via = await openCheckout("annual", authenticated);
     toast(via === "checkout"
-      ? "Checkout opened in your browser. Unlimited turns on here as soon as you pay."
+      ? "Checkout opened in your browser. Scrollr Uplink turns on here as soon as you pay."
       : "Plans opened in your browser.");
-  }, [trialEligible, authenticated, refresh]);
+  }, [trialEligible, authenticated, refresh, seePlans]);
 
   return {
     tier: shell?.tier ?? "free",
     trialEligible,
     label: trialEligible ? "Try free for 14 days" : "Upgrade",
     upgrade,
+    seePlans,
   };
 }

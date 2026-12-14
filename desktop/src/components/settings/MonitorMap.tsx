@@ -144,7 +144,7 @@ export function IdentifyButton() {
 
 /**
  * v1.9.0: on Free, the bar on a second screen and "Fill this display" are
- * Unlimited features. Nothing saved is ever taken away: a Free account that
+ * Scrollr Uplink features. Nothing saved is ever taken away: a Free account that
  * already has two screens, or a filled display, keeps them (and may turn
  * them off); only turning a new one on is gated. With one screen on,
  * picking another MOVES the bar there instead of adding it, so a Free bar
@@ -161,7 +161,7 @@ export function freeMonitorChoice(
   return on.size <= 1 ? "move" : "block";
 }
 
-/** Switching this display to Fill needs Unlimited (a filled one stays). */
+/** Switching this display to Fill needs Scrollr Uplink (a filled one stays). */
 export function fillLocked(locked: boolean, pref: DisplayPreference): boolean {
   return locked && pref.mode === "docked";
 }
@@ -180,6 +180,7 @@ export function MonitorsRows({
   freeTier = false,
   onUpgrade,
   upgradeLabel = "Upgrade",
+  onSeePlans,
 }: {
   chosen: string[];
   onChange: (names: string[]) => void;
@@ -189,7 +190,11 @@ export function MonitorsRows({
   freeTier?: boolean;
   onUpgrade?: () => void;
   upgradeLabel?: string;
+  /** Open the Uplink plan page: the gate toasts' action. A setting click
+   *  never spends the one trial on its own, so the toast shows the plans. */
+  onSeePlans?: () => void;
 }) {
+  const seePlans = onSeePlans ? { label: "See Uplink", onClick: onSeePlans } : undefined;
   const monitors = useMonitors();
   const failures = usePlacementFailures();
   const [retrying, setRetrying] = useState(false);
@@ -234,12 +239,14 @@ export function MonitorsRows({
     const choice = freeMonitorChoice(on, name, checked, freeTier);
     if (choice === "move") {
       onChange([name]);
-      toast("Moved the bar to this screen. Show it on every screen with Unlimited.");
+      toast("Moved the bar to this screen. Show it on every screen with Scrollr Uplink.", {
+        action: seePlans,
+      });
       return;
     }
     if (choice === "block") {
-      toast("More screens are part of Unlimited. Turn one off to use this screen instead.", {
-        action: onUpgrade ? { label: upgradeLabel, onClick: onUpgrade } : undefined,
+      toast("More screens are part of Scrollr Uplink. Turn one off to use this screen instead.", {
+        action: seePlans,
       });
       return;
     }
@@ -279,7 +286,7 @@ export function MonitorsRows({
                       label={`Display ${i + 1} mode`}
                       description={
                         fillLocked(freeTier, pref)
-                          ? "Fill this display for a dedicated screen. Part of Unlimited."
+                          ? "Fill this display for a dedicated screen. Part of Scrollr Uplink."
                           : "Fill this display for a dedicated screen."
                       }
                       value={pref.mode === "docked" ? "docked" : "fill"}
@@ -291,8 +298,8 @@ export function MonitorsRows({
                         if (v === "fill" && fillLocked(freeTier, pref)) {
                           // A setting click must not spend the one trial:
                           // say why, and offer the choice explicitly.
-                          toast("Fill this display is part of Unlimited.", {
-                            action: onUpgrade ? { label: upgradeLabel, onClick: onUpgrade } : undefined,
+                          toast("Fill this display is part of Scrollr Uplink.", {
+                            action: seePlans,
                           });
                           return;
                         }
@@ -346,7 +353,7 @@ export function MonitorsRows({
           })}
           {freeTier && onUpgrade && (
             <ActionRow
-              label="More screens with Unlimited"
+              label="More screens with Scrollr Uplink"
               description="Put the bar on every screen, or fill a display."
               action={upgradeLabel}
               tone="accent"
