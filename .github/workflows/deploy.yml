@@ -166,6 +166,7 @@ jobs:
           filters: |
             core-api:
               - 'api/**'
+              - '.github/workflows/deploy.yml'
             website:
               - 'myscrollr.com/**'
               - 'desktop/src/**'
@@ -174,12 +175,16 @@ jobs:
               - 'desktop/vite.config.ts'
               - 'desktop/package-lock.json'
               - '.dockerignore'
+              - '.github/workflows/deploy.yml'
             finance-service:
               - 'channels/finance/service/**'
+              - '.github/workflows/deploy.yml'
             sports-service:
               - 'channels/sports/service/**'
+              - '.github/workflows/deploy.yml'
             rss-service:
               - 'channels/rss/service/**'
+              - '.github/workflows/deploy.yml'
             k8s:
               - 'k8s/**'
 

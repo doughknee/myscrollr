@@ -18,6 +18,7 @@ spec:
       automountServiceAccountToken: false
       imagePullSecrets:
         - name: ghcr-pull-secret
+        - name: scrollr
       securityContext:
         runAsNonRoot: true
         runAsUser: 101

@@ -64,7 +64,7 @@ Node recycling and firewall enablement do not prove old credentials are revoked.
 
 Before merging or running the first GHCR-backed deploy, create the
 `ghcr-pull-secret` image pull secret in the `scrollr` namespace (referenced by
-`imagePullSecrets` on all five Deployments):
+`imagePullSecrets` on all five Deployments and both support Jobs):
 
 ```sh
 kubectl create secret docker-registry ghcr-pull-secret -n scrollr \
@@ -73,9 +73,13 @@ kubectl create secret docker-registry ghcr-pull-secret -n scrollr \
   --docker-password=<ghcr-read-packages-pat>
 ```
 
-Once all five GHCR packages are marked public, pulls also succeed anonymously,
-while `ghcr-pull-secret` guarantees the very first push never hits
-`ImagePullBackOff`.
+Keep the existing DOCR pull secret (`scrollr`, attached to the `default`
+ServiceAccount) alongside `ghcr-pull-secret` in `imagePullSecrets` until DOCR is
+decommissioned: setting `imagePullSecrets` on a pod overrides the
+ServiceAccount's list, so omitting `scrollr` would break pulls on unchanged
+DOCR pods or during a rollback to DOCR. Once all five GHCR packages are marked
+public, GHCR pulls also succeed anonymously, while `ghcr-pull-secret`
+guarantees the very first push never hits `ImagePullBackOff`.
 
 Apply one workload at a time with its final immutable image; never apply new
 non-root settings to an old core image under `/root`. ConfigMap-only changes
