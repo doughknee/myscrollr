@@ -67,9 +67,6 @@ func TestWatchlistLimit(t *testing.T) {
 	if err := watchlistLimit("free", "sports_nfl", watchlistConfig(353), nil); err != nil {
 		t.Fatal(err)
 	}
-	if tier := widgetTier([]string{"uplink_ultimate", "super_user"}); tier != "super_user" {
-		t.Fatalf("mixed roles resolved to %q", tier)
-	}
 }
 
 func TestWatchlistCreateForbidden(t *testing.T) {

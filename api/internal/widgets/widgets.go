@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -96,15 +95,6 @@ func GetWidgets(c *fiber.Ctx) error {
 	}
 
 	return c.JSON(fiber.Map{"widgets": widgets})
-}
-
-// TierFromRoles can stop at uplink_ultimate before seeing super_user.
-// Those roles have the same slot limit but different watchlist limits.
-func widgetTier(roles []string) string {
-	if slices.Contains(roles, "super_user") {
-		return "super_user"
-	}
-	return platform.TierFromRoles(roles)
 }
 
 func isWatchlist(widgetType string) bool {
@@ -279,7 +269,7 @@ func CreateWidget(c *fiber.Ctx) error {
 		}
 	}
 
-	tier := widgetTier(platform.GetUserRoles(c))
+	tier := platform.TierFromRoles(platform.GetUserRoles(c))
 	if limited := watchlistLimit(tier, req.WidgetType, req.Config, nil); limited != nil {
 		return c.Status(fiber.StatusForbidden).JSON(tierLimitErrorResponse(limited))
 	}
@@ -461,7 +451,7 @@ func UpdateWidget(c *fiber.Ctx) error {
 	// disable a widget, add a new one in the freed slot, re-enable the old
 	// one ungated — repeat past any tier limit (and past a Stripe-downgrade
 	// prune). Enabling an already-enabled widget stays a no-op passthrough.
-	tier := widgetTier(platform.GetUserRoles(c))
+	tier := platform.TierFromRoles(platform.GetUserRoles(c))
 	if req.Enabled != nil && *req.Enabled {
 		if max := MaxWidgetsForTier(tier); max != nil {
 			var currentlyEnabled bool

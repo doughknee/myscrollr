@@ -120,8 +120,8 @@ Plan names and watchlist rules are in Policies.
 | `free` | 3 | 10 |
 | `uplink` | unlimited | 50 |
 | `uplink_pro` | unlimited | 50 |
-| `super_user` | unlimited | unlimited |
 | `uplink_ultimate` | unlimited | 50 |
+| `super_user` | unlimited | unlimited |
 
 ## Widget catalog
 

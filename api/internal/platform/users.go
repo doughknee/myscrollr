@@ -20,7 +20,7 @@ func GetUserRoles(c *fiber.Ctx) []string {
 	return nil
 }
 
-// tierFromRoles determines the subscription tier based on JWT roles.
+// TierFromRoles returns the highest subscription tier regardless of JWT role order.
 // Priority: super_user > uplink_ultimate > uplink_pro > uplink > free.
 func TierFromRoles(roles []string) string {
 	tier := "free"
@@ -29,7 +29,7 @@ func TierFromRoles(roles []string) string {
 		case "super_user":
 			return "super_user" // highest — return immediately
 		case "uplink_ultimate":
-			return "uplink_ultimate"
+			tier = "uplink_ultimate"
 		case "uplink_pro":
 			if tier != "uplink_ultimate" {
 				tier = "uplink_pro"

@@ -93,10 +93,14 @@ pub async fn get_tracked_symbols(pool: Arc<PgPool>) -> Vec<String> {
     }
 }
 
-/// Match the first entries of publicFeedFill in core, including both starter lists.
+/// Keep the public and desktop page fills live even with no watchlists.
+/// Mirrors publicFeedFill in core and POPULAR_SYMBOLS in the desktop selector.
 const PUBLIC_SYMBOLS: &[&str] = &[
-    "AAPL", "MSFT", "NVDA", "AMZN", "TSLA", "GOOGL", "META", "SPY", "QQQ",
-    "BTC/USD", "ETH/USD", "SOL/USD", "XRP/USD",
+    "AAPL", "MSFT", "NVDA", "AMZN", "TSLA", "GOOGL", "META", "SPY", "QQQ", "AVGO",
+    "NFLX", "AMD", "JPM", "V", "COST", "WMT", "DIS", "KO", "MA", "XOM",
+    "BTC/USD", "ETH/USD", "SOL/USD", "XRP/USD", "DOGE/USD", "ADA/USD", "BNB/USD",
+    "AVAX/USD", "LINK/USD", "DOT/USD", "LTC/USD", "SHIB/USD", "TRX/USD", "BCH/USD",
+    "XLM/USD", "SUI/USD", "NEAR/USD", "UNI/USD", "ATOM/USD", "HBAR/USD",
 ];
 
 /// Only catalog symbols can reach the provider. The lateral limit is per widget,
@@ -283,4 +287,24 @@ pub async fn update_symbol_exchange_link(
         .execute(&mut *connection)
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PUBLIC_SYMBOLS;
+    use crate::types::TrackedSymbolConfig;
+    use std::collections::HashSet;
+
+    #[test]
+    fn public_baseline_covers_twenty_stocks_and_twenty_pairs_in_the_catalog() {
+        let catalog: Vec<TrackedSymbolConfig> =
+            serde_json::from_str(include_str!("../configs/subscriptions.json")).unwrap();
+        let unique: HashSet<_> = PUBLIC_SYMBOLS.iter().copied().collect();
+        assert_eq!(PUBLIC_SYMBOLS.len(), 40);
+        assert_eq!(unique.len(), 40);
+        assert_eq!(unique.iter().filter(|s| s.ends_with("/USD")).count(), 20);
+        for symbol in unique {
+            assert!(catalog.iter().any(|row| row.symbol == symbol), "missing {symbol}");
+        }
+    }
 }

@@ -326,7 +326,7 @@ mod tests {
     async fn readiness_reports_demand_and_active_count() {
         let mut health = FinanceHealth::new();
         health.demand_driven = true;
-        health.active_symbols_count = 13;
+        health.active_symbols_count = 40;
         let state = AppState {
             health: Arc::new(Mutex::new(health)),
             readiness: Arc::new(ReadinessGate::new(None)),
@@ -336,6 +336,6 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         let body = serde_json::to_value(payload).unwrap();
         assert_eq!(body["health"]["demand_driven"], true);
-        assert_eq!(body["health"]["active_symbols_count"], 13);
+        assert_eq!(body["health"]["active_symbols_count"], 40);
     }
 }

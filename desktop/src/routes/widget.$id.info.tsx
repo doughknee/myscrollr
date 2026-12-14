@@ -337,7 +337,7 @@ function WidgetInfoPage() {
             {
               icon: Layers,
               label: "On your bar",
-              value: free ? "Free · rides the edge" : "1 page · unlimited items",
+              value: free ? "Free · rides the edge" : "1 page",
             },
             {
               icon: Sparkles,
