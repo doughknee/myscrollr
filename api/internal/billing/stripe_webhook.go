@@ -415,7 +415,9 @@ func HandleSubscriptionUpdated(event stripe.Event) error {
 		case action.AssignTier != "":
 			widgets.PruneWidgetsForTier(context.Background(), logtoSub, action.AssignTier)
 		case action.ClearPaidRoles:
-			widgets.PruneWidgetsForTier(context.Background(), logtoSub, "free")
+			if !keepActiveTrial(db, logtoSub) {
+				widgets.PruneWidgetsForTier(context.Background(), logtoSub, "free")
+			}
 		}
 
 		// Tier and subscription fields in the overview response just changed.
@@ -490,8 +492,11 @@ func HandleSubscriptionDeleted(event stripe.Event) error {
 				return err
 			}
 			// Full cancellation drops the user to the free tier — disable any
-			// widgets over the free slot cap (newest first, never deleted).
-			widgets.PruneWidgetsForTier(context.Background(), logtoSub, "free")
+			// widgets over the free slot cap (newest first, never deleted) —
+			// unless their cardless trial is still running.
+			if !keepActiveTrial(db, logtoSub) {
+				widgets.PruneWidgetsForTier(context.Background(), logtoSub, "free")
+			}
 			events.PublishEntitlementChanged(logtoSub)
 		}
 

@@ -186,8 +186,18 @@ func subscriptionConflictMessage(existingStatus string) string {
 
 // hadPriorSubscription answers "has this account had a subscription before?"
 // for trial eligibility. It stays true after a cancellation; see
-// hadSubscription for the rule.
+// hadSubscription for the rule. A cardless trial (v1.9.0) counts too, so
+// nobody gets the 7-day Stripe trial on top of the 14-day one.
 func hadPriorSubscription(userID string) (bool, error) {
+	var usedTrial bool
+	if err := platform.DBPool.QueryRow(context.Background(),
+		`SELECT EXISTS (SELECT 1 FROM user_preferences WHERE logto_sub = $1 AND trial_started_at IS NOT NULL)`, userID,
+	).Scan(&usedTrial); err != nil {
+		return false, err
+	}
+	if usedTrial {
+		return true, nil
+	}
 	var plan, status string
 	var subID *string
 	err := platform.DBPool.QueryRow(context.Background(),

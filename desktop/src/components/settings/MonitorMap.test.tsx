@@ -189,9 +189,11 @@ describe("Free-tier screens and Fill", () => {
 
     const mode1 = screen.getByRole("radiogroup", { name: "Display 1 mode" });
     fireEvent.click([...mode1.querySelectorAll("[role=radio]")].find((r) => r.textContent === "Fill this display")!);
-    expect(onUpgrade).toHaveBeenCalledTimes(1);
+    // A setting click never starts the trial on its own; the row below does.
+    expect(onUpgrade).not.toHaveBeenCalled();
     expect(onDisplayChange).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "Try free for 14 days" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Try free for 14 days" }));
+    expect(onUpgrade).toHaveBeenCalledTimes(1);
     vi.doUnmock("@tauri-apps/api/core");
     vi.doUnmock("@tauri-apps/api/event");
     vi.doUnmock("@tauri-apps/api/window");

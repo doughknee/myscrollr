@@ -279,7 +279,11 @@ export function MonitorsRows({
                       ]}
                       onChange={(v) => {
                         if (v === "fill" && fillLocked(freeTier, pref)) {
-                          onUpgrade?.();
+                          // A setting click must not spend the one trial:
+                          // say why, and offer the choice explicitly.
+                          toast("Fill this display is part of Unlimited.", {
+                            action: onUpgrade ? { label: upgradeLabel, onClick: onUpgrade } : undefined,
+                          });
                           return;
                         }
                         onDisplayChange(m.name, {

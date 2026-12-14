@@ -80,13 +80,14 @@ func TestIntegrationCardlessTrialLifecycle(t *testing.T) {
 		t.Fatalf("assigned roles = %v, want [%s:%s]", got, sub, stubRoleUltimate)
 	}
 
-	// Again while running: the same trial, no second grant.
+	// Again while running: the same trial (the role is re-asserted, which
+	// is how a failed or stripped grant gets repaired).
 	code, body = postJSON(t, start, "POST", "/users/me/trial/start", "")
 	if code != 200 || body["trial_ends_at"] == nil {
 		t.Fatalf("repeat start = %d %v, want 200 with the running trial", code, body)
 	}
-	if got := stub.assignedRoles(); len(got) != 1 {
-		t.Errorf("assigned roles after repeat = %v, want one grant", got)
+	if n := queryCount(t, `SELECT count(*) FROM user_preferences WHERE logto_sub = $1 AND trial_started_at IS NOT NULL`, sub); n != 1 {
+		t.Errorf("trial rows after repeat = %d, want 1", n)
 	}
 
 	// The subscription answer reports the trial so the desktop's tier check
@@ -180,5 +181,41 @@ func TestIntegrationDesktopCheckoutRefusesActiveSubscriber(t *testing.T) {
 	app = asUser("POST", "/users/me/subscription/desktop-checkout", life, billing.HandleDesktopCheckout)
 	if code, _ := postJSON(t, app, "POST", "/users/me/subscription/desktop-checkout", ``); code != fiber.StatusConflict {
 		t.Errorf("lifetime = %d, want 409", code)
+	}
+
+	// A subscription set to cancel, or in dunning, is still live.
+	for _, status := range []string{"canceling", "past_due"} {
+		u := "user_dc_" + status
+		seedStripeCustomer(t, u, "cus_dc_"+status, "annual", status, false)
+		app = asUser("POST", "/users/me/subscription/desktop-checkout", u, billing.HandleDesktopCheckout)
+		if code, _ := postJSON(t, app, "POST", "/users/me/subscription/desktop-checkout", ``); code != fiber.StatusConflict {
+			t.Errorf("%s = %d, want 409", status, code)
+		}
+	}
+}
+
+// A subscription ending while the cardless trial still runs must not take
+// the trial's access away.
+func TestIntegrationSubscriptionEndKeepsRunningTrial(t *testing.T) {
+	setupIntegrationDB(t)
+	stub := newLogtoStub(t)
+	const sub = "user_trial_sub_end"
+	testsupport.MustExec(t, `INSERT INTO user_preferences (logto_sub, trial_started_at, trial_ends_at)
+	             VALUES ($1, now() - interval '2 days', now() + interval '12 days')`, sub)
+	seedStripeCustomer(t, sub, "cus_trial_sub_end", "unlimited_annual", "active", false)
+	for i, w := range []string{"sports_nfl", "finance_stocks", "news_bbc", "sports_nba"} {
+		testsupport.MustExec(t, `INSERT INTO user_widgets (logto_sub, widget_type, enabled, config, created_at)
+		             VALUES ($1, $2, true, '{}', now() + make_interval(secs => $3))`, sub, w, i)
+	}
+
+	billing.HandleSubscriptionDeleted(stripeEvent("customer.subscription.deleted", `{
+		"id": "sub_trial_end_1", "object": "subscription", "customer": "cus_trial_sub_end"
+	}`))
+
+	if got := stub.assignedRoles(); len(got) != 1 || got[0] != sub+":"+stubRoleUltimate {
+		t.Errorf("assigned roles = %v, want the trial's Ultimate re-granted", got)
+	}
+	if got := enabledWidgets(t, sub); !got["sports_nba"] {
+		t.Errorf("widgets = %v, want none paused while the trial runs", got)
 	}
 }

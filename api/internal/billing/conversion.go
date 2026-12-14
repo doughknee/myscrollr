@@ -86,7 +86,10 @@ func HandleDesktopCheckout(c *fiber.Ctx) error {
 			Status: "error", Error: "Failed to create checkout session",
 		})
 	}
-	if err == nil && hasSubscriptionConflict(existingPlan, existingStatus, isLifetime, plan) {
+	// canceling and past_due still have a live subscription: the way back is
+	// the portal, not a second subscription.
+	stillLive := existingPlan != "free" && (existingStatus == "canceling" || existingStatus == "past_due")
+	if err == nil && (stillLive || hasSubscriptionConflict(existingPlan, existingStatus, isLifetime, plan)) {
 		return c.Status(fiber.StatusConflict).JSON(platform.ErrorResponse{
 			Status: "error", Error: "You already have an active subscription",
 		})
@@ -227,7 +230,13 @@ func HandleStartTrial(c *fiber.Ctx) error {
 			return fmt.Errorf("read trial: %w", err)
 		}
 		if t.active(time.Now()) {
+			// Re-grant (Logto answers 422 for a role already held): a start
+			// whose grant failed, or whose role a webhook removed, is
+			// repaired by asking again.
 			endsAt = *t.EndsAt
+			if err := accounts.AssignUltimateRole(userID); err != nil {
+				return fmt.Errorf("assign ultimate role: %w", err)
+			}
 			return nil
 		}
 		b, err := loadBillingRow(ctx, db, userID)
@@ -260,12 +269,9 @@ func HandleStartTrial(c *fiber.Ctx) error {
 		}
 
 		if err := accounts.AssignUltimateRole(userID); err != nil {
-			// Nothing was granted, so the trial is not spent.
-			if _, resetErr := db.Exec(ctx,
-				`UPDATE user_preferences SET trial_started_at = NULL, trial_ends_at = NULL WHERE logto_sub = $1`, userID,
-			); resetErr != nil {
-				log.Printf("[Trial] Failed to give back trial for %s: %v", platform.HashUserSub(userID), resetErr)
-			}
+			// The record stays: a timeout may still have granted the role, and
+			// the expiry pass must be able to take it back. Calling start
+			// again while the trial runs retries the grant.
 			return fmt.Errorf("assign ultimate role: %w", err)
 		}
 		log.Printf("[Trial] Started for %s, ends %s", platform.HashUserSub(userID), endsAt.Format(time.RFC3339))
@@ -309,44 +315,60 @@ func trialExpiryAction(b billingRow) (removeUltimate bool, pruneTier string) {
 	return true, "free"
 }
 
-// expireTrial ends one user's trial: claims it (so one replica does the
-// work), removes the trial's Ultimate role unless a purchase covers it, and
-// disables the widgets over the remaining cap. Widgets are never deleted.
-// A Logto failure un-claims the trial so the next pass retries it.
+// expireTrial ends one user's trial: removes the trial's Ultimate role
+// unless a purchase covers it, disables the widgets over the remaining cap
+// (never deletes them), and only then marks the trial expired. The billing
+// lock keeps replicas from doing it twice; a crash or a Logto failure
+// before the mark leaves the trial due, so the next pass redoes the
+// (idempotent) work.
 func expireTrial(ctx context.Context, userID string) error {
 	return withUserBillingLock(ctx, userID, func(db billingDB) error {
-		tag, err := db.Exec(ctx,
-			`UPDATE user_preferences SET trial_expired_at = now()
-			 WHERE logto_sub = $1 AND trial_ends_at <= now() AND trial_expired_at IS NULL`, userID)
+		t, err := loadTrial(ctx, db, userID)
 		if err != nil {
-			return fmt.Errorf("claim trial expiry: %w", err)
+			return fmt.Errorf("read trial: %w", err)
 		}
-		if tag.RowsAffected() == 0 {
-			return nil // not due, or another replica took it
+		if !t.due(time.Now()) {
+			return nil // not due, or another replica already ended it
 		}
 		b, err := loadBillingRow(ctx, db, userID)
-		if err == nil {
-			removeUltimate, pruneTier := trialExpiryAction(b)
-			if removeUltimate {
-				err = accounts.RemoveUltimateRole(userID)
-			}
-			if err == nil {
-				log.Printf("[Trial] Ended for %s (kept tier: %q)", platform.HashUserSub(userID), pruneTier)
-				if pruneTier != "" {
-					widgets.PruneWidgetsForTier(ctx, userID, pruneTier)
-				}
-				platform.InvalidateOverviewCache(ctx, userID)
-				events.PublishEntitlementChanged(userID)
-				return nil
+		if err != nil {
+			return fmt.Errorf("read billing: %w", err)
+		}
+		removeUltimate, pruneTier := trialExpiryAction(b)
+		if removeUltimate {
+			if err := accounts.RemoveUltimateRole(userID); err != nil {
+				return fmt.Errorf("remove ultimate role: %w", err)
 			}
 		}
-		if _, resetErr := db.Exec(ctx,
-			`UPDATE user_preferences SET trial_expired_at = NULL WHERE logto_sub = $1`, userID,
-		); resetErr != nil {
-			log.Printf("[Trial] Failed to un-claim expiry for %s: %v", platform.HashUserSub(userID), resetErr)
+		if pruneTier != "" {
+			widgets.PruneWidgetsForTier(ctx, userID, pruneTier)
 		}
-		return err
+		if _, err := db.Exec(ctx,
+			`UPDATE user_preferences SET trial_expired_at = now() WHERE logto_sub = $1`, userID,
+		); err != nil {
+			return fmt.Errorf("mark trial expired: %w", err)
+		}
+		log.Printf("[Trial] Ended for %s (kept tier: %q)", platform.HashUserSub(userID), pruneTier)
+		platform.InvalidateOverviewCache(ctx, userID)
+		events.PublishEntitlementChanged(userID)
+		return nil
 	})
+}
+
+// keepActiveTrial re-grants Ultimate after a subscription path cleared every
+// paid role, when the account's cardless trial is still running, and reports
+// whether it did (the caller then skips pruning to Free). A lookup failure
+// keeps the roles cleared: the trial start endpoint repairs it on request.
+func keepActiveTrial(db billingDB, userID string) bool {
+	t, err := loadTrial(context.Background(), db, userID)
+	if err != nil || !t.active(time.Now()) {
+		return false
+	}
+	if err := accounts.AssignUltimateRole(userID); err != nil {
+		log.Printf("[Trial] Failed to keep trial role for %s: %v", platform.HashUserSub(userID), err)
+		return false
+	}
+	return true
 }
 
 // RunTrialExpiryPass ends every trial that is due.

@@ -26,12 +26,17 @@ export function useUpgrade(): UpgradeAction {
 
   const upgrade = useCallback(async () => {
     if (trialEligible) {
+      let started = false;
       try {
         await startTrial();
-        await refresh?.();
-        return;
+        started = true;
       } catch {
         // Refused or offline: checkout is still a way forward.
+      }
+      if (started) {
+        // A failed refresh is retried by the shell's focus/poll checks.
+        await refresh?.().catch(() => {});
+        return;
       }
     }
     const via = await openCheckout("annual", authenticated);
