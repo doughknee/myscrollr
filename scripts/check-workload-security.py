@@ -104,6 +104,7 @@ kubectl() {
     smoke_script = work / "scripts" / "smoke" / "production-readiness.sh"
     smoke_script.parent.mkdir(parents=True)
     smoke_script.write_text("#!/usr/bin/env bash\nexit 0\n")
+    smoke_script.chmod(0o755)
 
     services = ["core-api", *allowed]
     for name in services:
