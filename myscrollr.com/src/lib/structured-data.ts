@@ -71,7 +71,7 @@ export const softwareApplication = {
     {
       '@type': 'Offer',
       name: 'Uplink',
-      price: '4.99',
+      price: '6.99',
       priceCurrency: 'USD',
       url: `${BASE_URL}/uplink`,
     },

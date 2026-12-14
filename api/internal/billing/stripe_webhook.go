@@ -250,7 +250,6 @@ func HandleCheckoutCompleted(event stripe.Event) error {
 			if err != nil {
 				return fmt.Errorf("upsert lifetime: %w", err)
 			}
-			markLifetimeReservationCompletedOn(context.Background(), db, logtoSub)
 		} else {
 			// Subscription — fetch the full subscription to get actual status.
 			// Webhook payloads don't expand the subscription object, so
@@ -375,8 +374,8 @@ func HandleSubscriptionUpdated(event stripe.Event) error {
 		action := decideSubscriptionUpdate(status, sub.CancelAtPeriodEnd, plan, isLifetime)
 
 		// Lifetime members never have their stripe_customers row overwritten
-		// by a trailing subscription event (e.g. canceling an older annual sub
-		// after upgrading to Founding Lifetime).
+		// by a subscription event. Lifetime is no longer sold (2026-12), but
+		// legacy and manually granted lifetime = true rows must stay intact.
 		if !isLifetime {
 			_, err = db.Exec(context.Background(),
 				`UPDATE stripe_customers SET
@@ -676,7 +675,6 @@ func handlePaymentIntentSucceeded(event stripe.Event) error {
 		if err != nil {
 			return fmt.Errorf("upsert lifetime: %w", err)
 		}
-		markLifetimeReservationCompletedOn(context.Background(), db, logtoSub)
 
 		if err := accounts.AssignUltimateRole(logtoSub); err != nil {
 			return fmt.Errorf("assign ultimate role: %w", err)

@@ -1,8 +1,11 @@
 package billing
 
 import (
+	"net/http/httptest"
 	"os"
 	"testing"
+
+	"github.com/gofiber/fiber/v2"
 )
 
 func TestPlanFromPriceID(t *testing.T) {
@@ -207,44 +210,20 @@ func TestHasSubscriptionConflict(t *testing.T) {
 	}
 }
 
-func TestHasLifetimeCheckoutConflict(t *testing.T) {
-	tests := []struct {
-		name           string
-		existingPlan   string
-		existingStatus string
-		isLifetime     bool
-		want           bool
-	}{
-		// Existing lifetime members can't buy lifetime again.
-		{"lifetime member blocks", "lifetime", "none", true, true},
-		{"lifetime member with stacked sub blocks", "ultimate_monthly", "active", true, true},
+// Lifetime is no longer sold: both purchase endpoints must refuse with 410
+// before touching Stripe or the database.
+func TestLifetimePurchaseEndpointsAreGone(t *testing.T) {
+	app := fiber.New()
+	app.Post("/checkout/lifetime", HandleCreateLifetimeCheckout)
+	app.Post("/checkout/payment-intent", HandleCreatePaymentIntent)
 
-		// Free users can always buy lifetime.
-		{"free plan", "free", "none", false, false},
-		{"free plan active status", "free", "active", false, false},
-		{"free plan trialing status", "free", "trialing", false, false},
-
-		// Active or trialing paid subscriptions block lifetime purchase —
-		// a trial converts to a paid subscription that would stack on lifetime.
-		{"active monthly blocks", "monthly", "active", false, true},
-		{"active annual blocks", "annual", "active", false, true},
-		{"trialing monthly blocks", "monthly", "trialing", false, true},
-		{"trialing pro blocks", "pro_monthly", "trialing", false, true},
-
-		// Ended subscriptions don't block buying lifetime.
-		{"canceled does not block", "monthly", "canceled", false, false},
-		{"canceling does not block", "annual", "canceling", false, false},
-		{"past_due does not block", "monthly", "past_due", false, false},
-		{"none status does not block", "monthly", "none", false, false},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			got := hasLifetimeCheckoutConflict(tc.existingPlan, tc.existingStatus, tc.isLifetime)
-			if got != tc.want {
-				t.Errorf("hasLifetimeCheckoutConflict(%q, %q, %v) = %v, want %v",
-					tc.existingPlan, tc.existingStatus, tc.isLifetime, got, tc.want)
-			}
-		})
+	for _, path := range []string{"/checkout/lifetime", "/checkout/payment-intent"} {
+		resp, err := app.Test(httptest.NewRequest("POST", path, nil))
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		if resp.StatusCode != fiber.StatusGone {
+			t.Errorf("%s status = %d, want 410", path, resp.StatusCode)
+		}
 	}
 }

@@ -272,13 +272,6 @@ export interface CheckoutResponse {
   publishable_key: string
 }
 
-export interface LifetimeAvailability {
-  total: number
-  claimed: number
-  remaining: number
-  sold_out: boolean
-}
-
 export interface SubscriptionStatus {
   plan:
     | 'free'
@@ -332,10 +325,6 @@ export interface PaymentIntentResponse {
 }
 
 export const billingApi = {
-  /** Get live Founding Lifetime spot availability (public) */
-  getLifetimeAvailability: () =>
-    request<LifetimeAvailability>('/billing/lifetime-availability'),
-
   /** Create a subscription checkout session (monthly/annual) */
   createCheckoutSession: (
     priceId: string,

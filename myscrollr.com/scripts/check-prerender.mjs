@@ -142,7 +142,7 @@ const ROUTES = [
     path: '/uplink/lifetime',
     file: 'uplink/lifetime/index.html',
     minJsonLd: 1, // organization
-    expectedBody: 'One payment. Permanent access.',
+    expectedBody: 'Founding Lifetime is closed',
   },
   {
     path: '/status',

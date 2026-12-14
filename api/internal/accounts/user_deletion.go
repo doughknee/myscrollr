@@ -1064,14 +1064,6 @@ func PurgeUserAccount(ctx context.Context, logtoSub string) error {
 		return fmt.Errorf("read stripe_customers: %w", err)
 	}
 
-	// Lifetime checkout reservations (always clear logto_sub; completed lifetime
-	// occupancy lives on stripe_customers.lifetime = true, which is anonymized above).
-	if _, err := tx.Exec(ctx,
-		`DELETE FROM lifetime_reservations WHERE logto_sub = $1`, logtoSub,
-	); err != nil {
-		return fmt.Errorf("delete lifetime_reservations: %w", err)
-	}
-
 	// Connect GitHub tokens (SCROLLR-304).
 	if _, err := tx.Exec(ctx,
 		`DELETE FROM github_connections WHERE logto_sub = $1`, logtoSub,
