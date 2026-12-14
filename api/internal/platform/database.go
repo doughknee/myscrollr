@@ -122,8 +122,8 @@ func poolConfig(databaseURL string) (*pgxpool.Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	config.MaxConns = DBMaxConns
-	config.MinConns = DBMinConns
+	config.MaxConns = poolConnLimit("DB_MAX_CONNS", DBMaxConns, 1)
+	config.MinConns = min(poolConnLimit("DB_MIN_CONNS", DBMinConns, 0), config.MaxConns)
 	config.MaxConnIdleTime = DBMaxConnIdleTime
 	// Cap individual connection attempts at 5 seconds. Without this, a
 	// transient Postgres blip lets requests pile up behind indefinitely
@@ -131,6 +131,19 @@ func poolConfig(databaseURL string) (*pgxpool.Config, error) {
 	config.ConnConfig.ConnectTimeout = 5 * time.Second
 	config.AfterConnect = setStatementTimeout
 	return config, nil
+}
+
+func poolConnLimit(key string, fallback, minimum int32) int32 {
+	raw := os.Getenv(key)
+	if raw == "" {
+		return fallback
+	}
+	n, err := strconv.ParseInt(raw, 10, 32)
+	if err != nil || n < int64(minimum) {
+		log.Printf("[Database] Warning: invalid %s, using default %d", key, fallback)
+		return fallback
+	}
+	return int32(n)
 }
 
 // setStatementTimeout applies DBStatementTimeout to a new pool connection. It
