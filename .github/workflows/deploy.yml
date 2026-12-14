@@ -415,11 +415,11 @@ jobs:
       - name: Allow this deployment runner through the control-plane firewall
         env:
           DIGITALOCEAN_ACCESS_TOKEN: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
-        run: python3 scripts/doks-firewall.py grant --cluster 39e8d63f-7fae-4a3b-bbf2-10195fa13d79 --state "$RUNNER_TEMP/doks-firewall-lease.json"
+        run: python3 scripts/doks-firewall.py grant --cluster f7cbe793-a7ed-4672-8a1c-43e261e19ccc --state "$RUNNER_TEMP/doks-firewall-lease.json"
 
       - name: Configure kubectl and wait for firewall propagation
         run: |
-          doctl kubernetes cluster kubeconfig save scrollr-cluster
+          doctl kubernetes cluster kubeconfig save scrollr-cluster-lean
           for attempt in $(seq 1 36); do
             if kubectl --request-timeout=5s get --raw=/readyz >/dev/null; then
               exit 0
@@ -482,6 +482,7 @@ jobs:
           kubectl apply -f k8s/cert-manager.yaml
           kubectl apply -f k8s/ingress.yaml
           kubectl apply -f k8s/network-policies.yaml
+          kubectl apply -f k8s/redis.yaml
 
       # Patch the GIT_SHA key in scrollr-secrets so the next pod restart
       # picks up the deployed commit's SHA as the Sentry release tag.
@@ -674,4 +675,4 @@ jobs:
         if: always()
         env:
           DIGITALOCEAN_ACCESS_TOKEN: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
-        run: python3 scripts/doks-firewall.py revoke --cluster 39e8d63f-7fae-4a3b-bbf2-10195fa13d79 --state "$RUNNER_TEMP/doks-firewall-lease.json"
+        run: python3 scripts/doks-firewall.py revoke --cluster f7cbe793-a7ed-4672-8a1c-43e261e19ccc --state "$RUNNER_TEMP/doks-firewall-lease.json"
