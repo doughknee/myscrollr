@@ -294,6 +294,11 @@ export interface SubscriptionStatus {
   interval?: string
   trial_end?: number
   had_prior_sub: boolean
+  /** The account may start the 14-day cardless trial (desktop app). */
+  trial_eligible?: boolean
+  /** "trialing" comes from the cardless trial: plan is free and there is no
+   *  Stripe subscription to manage, cancel or bill. */
+  cardless_trial?: boolean
 }
 
 export interface CheckoutReturnStatus {
@@ -370,6 +375,9 @@ export const billingApi = {
     setupIntentId: string,
     priceId: string,
     getToken: () => Promise<string | null>,
+    /** What the card form showed: true = it promised a free trial ($0.00
+     *  today). The API refuses (409) rather than charge if that trial is gone. */
+    expectTrial?: boolean,
   ) =>
     authenticatedFetch<SubscribeResponse>(
       '/checkout/subscribe',
@@ -379,6 +387,7 @@ export const billingApi = {
         body: JSON.stringify({
           setup_intent_id: setupIntentId,
           price_id: priceId,
+          expect_trial: expectTrial,
         }),
       },
       getToken,

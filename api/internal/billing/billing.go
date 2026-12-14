@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/brandon-relentnet/myscrollr/api/internal/accounts"
+	"github.com/brandon-relentnet/myscrollr/api/internal/events"
 	"github.com/brandon-relentnet/myscrollr/api/internal/platform"
 	"github.com/gofiber/fiber/v2"
 	"github.com/jackc/pgx/v5"
@@ -185,11 +186,23 @@ func subscriptionConflictMessage(existingStatus string) string {
 
 // hadPriorSubscription answers "has this account had a subscription before?"
 // for trial eligibility. It stays true after a cancellation; see
-// hadSubscription for the rule.
-func hadPriorSubscription(userID string) (bool, error) {
+// hadSubscription for the rule. A cardless trial (v1.9.0) counts too, so
+// nobody gets the 7-day Stripe trial on top of the 14-day one. db is the
+// caller's connection when it already holds one (a transaction), so a lock
+// holder never waits on a second pooled connection (DB_MAX_CONNS is 3).
+func hadPriorSubscription(db billingDB, userID string) (bool, error) {
+	var usedTrial bool
+	if err := db.QueryRow(context.Background(),
+		`SELECT EXISTS (SELECT 1 FROM user_preferences WHERE logto_sub = $1 AND trial_started_at IS NOT NULL)`, userID,
+	).Scan(&usedTrial); err != nil {
+		return false, err
+	}
+	if usedTrial {
+		return true, nil
+	}
 	var plan, status string
 	var subID *string
-	err := platform.DBPool.QueryRow(context.Background(),
+	err := db.QueryRow(context.Background(),
 		`SELECT plan, status, stripe_subscription_id FROM stripe_customers WHERE logto_sub = $1`, userID,
 	).Scan(&plan, &status, &subID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -295,8 +308,15 @@ func getFrontendURL(c *fiber.Ctx) string {
 			return strings.TrimSuffix(origin, "/")
 		}
 	}
+	return configuredFrontendURL()
+}
+
+// configuredFrontendURL is the website, from FRONTEND_URL. Desktop checkout
+// uses it directly: the Tauri webview's Origin is no website (on Windows it
+// is http://tauri.localhost, which getFrontendURL would accept).
+func configuredFrontendURL() string {
 	if url := os.Getenv("FRONTEND_URL"); url != "" {
-		return url
+		return strings.TrimSuffix(url, "/")
 	}
 	return platform.DefaultFrontendURL
 }
@@ -366,7 +386,7 @@ func HandleCreateCheckoutSession(c *fiber.Ctx) error {
 
 	// Only offer a 7-day trial to first-time subscribers.
 	// Users who have had any prior subscription (current or ended) skip the trial.
-	hadPriorSub, err := hadPriorSubscription(userID)
+	hadPriorSub, err := hadPriorSubscription(platform.DBPool, userID)
 	if err != nil {
 		log.Printf("[Billing] Trial eligibility lookup failed for %s: %v", userID, err)
 		return c.Status(fiber.StatusInternalServerError).JSON(platform.ErrorResponse{
@@ -481,7 +501,7 @@ func HandleCreateSetupIntent(c *fiber.Ctx) error {
 	}
 
 	// Check trial eligibility
-	hadPriorSub, err := hadPriorSubscription(userID)
+	hadPriorSub, err := hadPriorSubscription(platform.DBPool, userID)
 	if err != nil {
 		log.Printf("[Billing] Trial eligibility lookup failed for %s: %v", userID, err)
 		return c.Status(fiber.StatusInternalServerError).JSON(platform.ErrorResponse{
@@ -540,6 +560,10 @@ func HandleCreateSetupIntent(c *fiber.Ctx) error {
 	})
 }
 
+// trialGoneMessage answers a confirm whose card form promised a trial the
+// account no longer has.
+const trialGoneMessage = "Your free trial is no longer available — please reopen checkout to confirm the current price."
+
 // HandleConfirmSubscription creates a Stripe Subscription after a SetupIntent is confirmed.
 // The frontend calls this after stripe.confirmSetup() succeeds.
 func HandleConfirmSubscription(c *fiber.Ctx) error {
@@ -567,7 +591,10 @@ func HandleConfirmSubscription(c *fiber.Ctx) error {
 	// One subscribe at a time per account: the check below, the Stripe calls
 	// and the upsert run under a transaction-scoped lock, so a second tab with
 	// its own SetupIntent waits, then sees the first tab's subscription and
-	// gets the conflict answer instead of creating a second one.
+	// gets the conflict answer instead of creating a second one. It is the
+	// same key as withUserBillingLock (webhooks, trial start and expiry), so
+	// a trial expiring mid-purchase cannot remove the role this grants.
+	// Everything under the lock runs on tx: no second pooled connection.
 	ctx := context.Background()
 	tx, err := platform.DBPool.Begin(ctx)
 	if err != nil {
@@ -577,7 +604,7 @@ func HandleConfirmSubscription(c *fiber.Ctx) error {
 		})
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('subscribe:' || $1, 0))`, userID); err != nil {
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('billing:' || $1, 0))`, userID); err != nil {
 		log.Printf("[Billing] Subscribe lock for %s: %v", userID, err)
 		return c.Status(fiber.StatusInternalServerError).JSON(platform.ErrorResponse{
 			Status: "error", Error: "Failed to create subscription",
@@ -604,6 +631,38 @@ func HandleConfirmSubscription(c *fiber.Ctx) error {
 	if err == nil && hasSubscriptionConflict(existingPlan, existingStatus, existingLifetime, plan) {
 		return c.Status(fiber.StatusConflict).JSON(platform.ErrorResponse{
 			Status: "error", Error: subscriptionConflictMessage(existingStatus),
+		})
+	}
+
+	// Trial eligibility, under the lock and before any Stripe call.
+	hadPriorSub, err := hadPriorSubscription(tx, userID)
+	if err != nil {
+		log.Printf("[Billing] Trial eligibility lookup failed for %s: %v", userID, err)
+		return c.Status(fiber.StatusInternalServerError).JSON(platform.ErrorResponse{
+			Status: "error", Error: "Failed to create subscription",
+		})
+	}
+	// The card form showed "$0.00 due today" for a trial that is gone now
+	// (a cardless trial started in another window, say): charging at once
+	// would bill a price the customer never saw.
+	trialGone := req.ExpectTrial != nil && *req.ExpectTrial && hadPriorSub
+	if req.ExpectTrial == nil && hadPriorSub {
+		// A card form from before expect_trial existed cannot say what it
+		// showed. If a cardless trial is what used up the Stripe trial, that
+		// form may still be promising one: refuse. Other returning customers
+		// were never offered a trial there, so they go ahead.
+		trial, err := loadTrial(ctx, tx, userID)
+		if err != nil {
+			log.Printf("[Billing] Trial lookup failed for %s: %v", userID, err)
+			return c.Status(fiber.StatusInternalServerError).JSON(platform.ErrorResponse{
+				Status: "error", Error: "Failed to create subscription",
+			})
+		}
+		trialGone = trial.StartedAt != nil
+	}
+	if trialGone {
+		return c.Status(fiber.StatusConflict).JSON(platform.ErrorResponse{
+			Status: "error", Error: trialGoneMessage,
 		})
 	}
 
@@ -666,15 +725,6 @@ func HandleConfirmSubscription(c *fiber.Ctx) error {
 	})
 	if err != nil {
 		log.Printf("[Billing] Failed to set default payment method for customer %s: %v", customerID, err)
-	}
-
-	// Check trial eligibility
-	hadPriorSub, err := hadPriorSubscription(userID)
-	if err != nil {
-		log.Printf("[Billing] Trial eligibility lookup failed for %s: %v", userID, err)
-		return c.Status(fiber.StatusInternalServerError).JSON(platform.ErrorResponse{
-			Status: "error", Error: "Failed to create subscription",
-		})
 	}
 
 	// Create subscription
@@ -749,6 +799,7 @@ func HandleConfirmSubscription(c *fiber.Ctx) error {
 	}
 
 	platform.InvalidateOverviewCache(c.Context(), userID)
+	events.PublishEntitlementChanged(userID)
 
 	return c.JSON(platform.SubscribeResponse{
 		SubscriptionID: sub.ID,
@@ -808,6 +859,26 @@ func HandleGetSubscription(c *fiber.Ctx) error {
 		})
 	}
 
+	// The cardless trial (v1.9.0). A trial past its end is ended here, on
+	// request, rather than waiting up to TrialExpiryInterval for the worker.
+	ctx := context.Background()
+	now := time.Now()
+	trial, trialErr := loadTrial(ctx, platform.DBPool, userID)
+	if trialErr == nil && trial.due(now) {
+		if err := expireTrial(ctx, userID); err != nil {
+			log.Printf("[Trial] On-request expiry for %s failed: %v", platform.HashUserSub(userID), err)
+		}
+		trial, trialErr = loadTrial(ctx, platform.DBPool, userID)
+	}
+	if trialErr != nil {
+		log.Printf("[Trial] Lookup failed for %s: %v", platform.HashUserSub(userID), trialErr)
+		trial = trialState{StartedAt: &now} // unknown: offer nothing
+	}
+	tier := platform.TierFromRoles(platform.GetUserRoles(c))
+	reply := func(resp platform.SubscriptionResponse, b billingRow) error {
+		return c.JSON(withCardlessTrial(resp, trial, trialEligible(tier, trial, b), now))
+	}
+
 	var sc platform.StripeCustomer
 	err := platform.DBPool.QueryRow(context.Background(),
 		`SELECT logto_sub, stripe_customer_id, stripe_subscription_id, plan, status,
@@ -819,11 +890,12 @@ func HandleGetSubscription(c *fiber.Ctx) error {
 
 	if err != nil {
 		// No billing record — user is on free plan
-		return c.JSON(platform.SubscriptionResponse{
+		return reply(platform.SubscriptionResponse{
 			Plan:   "free",
 			Status: "none",
-		})
+		}, billingRow{})
 	}
+	row := billingRow{Exists: true, Plan: sc.Plan, Status: sc.Status, SubID: sc.StripeSubscriptionID, Lifetime: sc.Lifetime}
 
 	// Lifetime is permanent and has no recurring subscription behind it. Answer
 	// from the flag alone: never ask Stripe about a leftover subscription ID
@@ -834,7 +906,7 @@ func HandleGetSubscription(c *fiber.Ctx) error {
 	}
 
 	// Check if user has ever had a subscription (for trial eligibility display)
-	hadPriorSub, err := hadPriorSubscription(userID)
+	hadPriorSub, err := hadPriorSubscription(platform.DBPool, userID)
 	if err != nil {
 		log.Printf("[Billing] Trial eligibility lookup failed for %s: %v", userID, err)
 	}
@@ -857,7 +929,7 @@ func HandleGetSubscription(c *fiber.Ctx) error {
 			// from it, without the live price and schedule details.
 			log.Printf("[Billing] Could not refresh subscription %s for %s; serving the stored record: %v",
 				*sc.StripeSubscriptionID, userID, err)
-			return c.JSON(resp)
+			return reply(resp, row)
 		}
 		if err != nil {
 			// Subscription no longer exists in Stripe (deleted from Dashboard, etc.)
@@ -873,7 +945,8 @@ func HandleGetSubscription(c *fiber.Ctx) error {
 				 WHERE logto_sub = $1 AND lifetime = false AND stripe_subscription_id = $2`,
 				userID, *sc.StripeSubscriptionID)
 			// The account did subscribe once, so it gets no second trial.
-			return c.JSON(platform.SubscriptionResponse{Plan: "free", Status: "none", HadPriorSub: true})
+			return reply(platform.SubscriptionResponse{Plan: "free", Status: "none", HadPriorSub: true},
+				billingRow{Exists: true, Plan: "free", Status: "none"})
 		}
 
 		// Extract billing details from the subscription's current price
@@ -910,7 +983,7 @@ func HandleGetSubscription(c *fiber.Ctx) error {
 		}
 	}
 
-	return c.JSON(resp)
+	return reply(resp, row)
 }
 
 // HandleCancelSubscription cancels the user's Stripe subscription.
@@ -974,6 +1047,7 @@ func HandleCancelSubscription(c *fiber.Ctx) error {
 
 		log.Printf("[Billing] Trial canceled immediately for %s", userID)
 		platform.InvalidateOverviewCache(c.Context(), userID)
+		events.PublishEntitlementChanged(userID)
 		return c.JSON(fiber.Map{
 			"status":  "canceled",
 			"message": "Your trial has been ended",

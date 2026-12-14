@@ -48,6 +48,16 @@ describe('uplinkCta', () => {
     ).toMatchObject({ kind: 'checkout', trial: false })
   })
 
+  it('lets a cardless-trial account buy, with no Stripe trial on top', () => {
+    expect(
+      uplinkCta({
+        isAuthenticated: true,
+        sub: sub({ status: 'trialing', cardless_trial: true }),
+        lookup: 'loaded',
+      }),
+    ).toEqual({ kind: 'checkout', label: 'Subscribe to Uplink', trial: false })
+  })
+
   it('sends a past-due subscriber to fix their card, not to a new checkout', () => {
     expect(
       uplinkCta({

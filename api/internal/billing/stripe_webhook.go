@@ -10,13 +10,13 @@ import (
 	"time"
 
 	"github.com/brandon-relentnet/myscrollr/api/internal/accounts"
+	"github.com/brandon-relentnet/myscrollr/api/internal/events"
 	"github.com/brandon-relentnet/myscrollr/api/internal/platform"
 	"github.com/brandon-relentnet/myscrollr/api/internal/widgets"
 	"github.com/getsentry/sentry-go"
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stripe/stripe-go/v82"
 	stripesubscription "github.com/stripe/stripe-go/v82/subscription"
 	"github.com/stripe/stripe-go/v82/webhook"
@@ -145,10 +145,9 @@ func HandleStripeWebhook(c *fiber.Ctx) error {
 // billingDB abstracts *pgxpool.Conn and *pgxpool.Pool so webhook handlers run
 // all SQL inside withUserBillingLock on the single already-acquired connection,
 // eliminating pool-starvation deadlocks even on a 1-connection pool.
-type billingDB interface {
-	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
+// billingDB is the connection a billing lock holder works on (see
+// withUserBillingLock): every query inside the lock goes through it.
+type billingDB = platform.Querier
 
 const (
 	billingLockTimeout      = 15 * time.Second
@@ -292,8 +291,9 @@ func HandleCheckoutCompleted(event stripe.Event) error {
 		}
 
 		// Subscription state changed — overview's tier + subscription
-		// blocks are now stale.
+		// blocks are now stale, and the user's apps should refresh now.
 		platform.InvalidateOverviewCache(context.Background(), logtoSub)
+		events.PublishEntitlementChanged(logtoSub)
 		return nil
 	})
 }
@@ -411,13 +411,18 @@ func HandleSubscriptionUpdated(event stripe.Event) error {
 		// downgrades and lost access.
 		switch {
 		case action.AssignTier != "":
-			widgets.PruneWidgetsForTier(context.Background(), logtoSub, action.AssignTier)
+			_ = widgets.PruneWidgetsForTierWith(context.Background(), db, logtoSub, action.AssignTier)
 		case action.ClearPaidRoles:
-			widgets.PruneWidgetsForTier(context.Background(), logtoSub, "free")
+			if !keepActiveTrial(db, logtoSub) {
+				_ = widgets.PruneWidgetsForTierWith(context.Background(), db, logtoSub, "free")
+			}
 		}
 
 		// Tier and subscription fields in the overview response just changed.
 		platform.InvalidateOverviewCache(context.Background(), logtoSub)
+		if action.ClearPaidRoles || action.AssignTier != "" {
+			events.PublishEntitlementChanged(logtoSub)
+		}
 		return nil
 	})
 }
@@ -485,8 +490,12 @@ func HandleSubscriptionDeleted(event stripe.Event) error {
 				return err
 			}
 			// Full cancellation drops the user to the free tier — disable any
-			// widgets over the free slot cap (newest first, never deleted).
-			widgets.PruneWidgetsForTier(context.Background(), logtoSub, "free")
+			// widgets over the free slot cap (newest first, never deleted) —
+			// unless their cardless trial is still running.
+			if !keepActiveTrial(db, logtoSub) {
+				_ = widgets.PruneWidgetsForTierWith(context.Background(), db, logtoSub, "free")
+			}
+			events.PublishEntitlementChanged(logtoSub)
 		}
 
 		// Subscription went away (or downgraded to free) — overview is stale.
@@ -680,6 +689,7 @@ func handlePaymentIntentSucceeded(event stripe.Event) error {
 			return fmt.Errorf("assign ultimate role: %w", err)
 		}
 		platform.InvalidateOverviewCache(context.Background(), logtoSub)
+		events.PublishEntitlementChanged(logtoSub)
 		return nil
 	})
 }

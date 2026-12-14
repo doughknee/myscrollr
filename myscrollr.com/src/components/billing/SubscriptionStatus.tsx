@@ -59,6 +59,20 @@ export function planName(plan: string): string {
   return 'Uplink'
 }
 
+// The cardless 14-day trial from the desktop app: plan is free and nothing
+// is billed, so there is no Stripe subscription to manage or cancel.
+// Returns when it ends, or null for anything else.
+export function cardlessTrialEnd(sub: SubStatus | null): Date | null {
+  if (!sub?.cardless_trial || sub.status !== 'trialing' || !sub.trial_end) {
+    return null
+  }
+  return new Date(sub.trial_end * 1000)
+}
+
+function daysLeft(end: Date): number {
+  return Math.max(0, Math.ceil((end.getTime() - Date.now()) / 86_400_000))
+}
+
 function billingCadence(sub: SubStatus): string {
   const label = PLAN_LABELS[sub.plan]
   if (label) return label
@@ -203,6 +217,45 @@ export default function SubscriptionStatus({
     )
   }
 
+  const cardlessEnd = cardlessTrialEnd(subscription)
+  if (cardlessEnd) {
+    const left = daysLeft(cardlessEnd)
+    return (
+      <div className="space-y-4">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Crown size={16} className="text-primary" />
+            <span className="text-sm font-semibold text-primary">
+              Uplink — 14-Day Free Trial
+            </span>
+          </div>
+          <span className="text-xs font-semibold uppercase tracking-wide text-info">
+            Free Trial
+          </span>
+        </div>
+        <div className="flex items-center gap-2">
+          <Calendar size={14} className="text-base-content/30" />
+          <span className="text-sm text-base-content/40">
+            Trial ends {cardlessEnd.toLocaleDateString()} · {left} day
+            {left !== 1 ? 's' : ''} remaining
+          </span>
+        </div>
+        <p className="text-xs text-base-content/40">
+          No card required — your trial ends automatically.
+        </p>
+        <Link
+          to="/uplink"
+          search={{ session_id: undefined }}
+          className="flex items-center justify-center gap-1.5 py-2.5 text-xs font-semibold rounded-lg bg-primary
+                     text-primary-content hover:brightness-110 transition-[filter]"
+        >
+          <Crown size={12} />
+          Subscribe to Uplink <ArrowRight size={12} />
+        </Link>
+      </div>
+    )
+  }
+
   if (!subscription || subscription.plan === 'free') {
     return (
       <div className="space-y-3">
@@ -230,10 +283,7 @@ export default function SubscriptionStatus({
   // Compute trial days once
   const trialDays =
     subscription.status === 'trialing' && subscription.trial_end
-      ? Math.max(
-          0,
-          Math.ceil((subscription.trial_end * 1000 - Date.now()) / 86_400_000),
-        )
+      ? daysLeft(new Date(subscription.trial_end * 1000))
       : null
 
   return (

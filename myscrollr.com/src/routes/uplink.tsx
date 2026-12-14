@@ -296,8 +296,9 @@ const PERKS = [
   },
 ]
 
+const TRIAL_ASSURANCE = '✓ 7-DAY FREE TRIAL'
 const ASSURANCES = [
-  '✓ 7-DAY FREE TRIAL',
+  TRIAL_ASSURANCE,
   '✓ CANCEL WITH ONE CLICK',
   '✓ NO HIDDEN FEES',
   '✓ INSTANT ACTIVATION',
@@ -356,12 +357,20 @@ function UplinkPage() {
   const [trialCanceling, setTrialCanceling] = useState(false)
   const [openFaq, setOpenFaq] = useState<number | null>(null)
 
-  const isTrialing = currentSub?.status === 'trialing'
+  // A Stripe trial: cancelable, billed when it ends. The cardless trial is
+  // also "trialing" but has no subscription behind it, so it gets the
+  // checkout button instead (uplinkCta).
+  const isTrialing =
+    currentSub?.status === 'trialing' && !currentSub.cardless_trial
   const cta = uplinkCta({
     isAuthenticated,
     sub: currentSub,
     lookup: subLookup,
   })
+  // The 7-day trial is advertised only where checkout would grant it:
+  // always to signed-out visitors (and in the prerender), to a signed-in
+  // account only once its lookup confirms it never had a trial.
+  const offersTrial = cta.kind === 'checkout' && cta.trial
 
   // Nothing to click for a lifetime member, while the portal opens, or until
   // a signed-in account's subscription is known (a subscriber must never be
@@ -543,7 +552,7 @@ function UplinkPage() {
           <div>
             <p className="text-xs font-bold text-success">Uplink Activated</p>
             <p className="text-[11px] text-base-content/60">
-              {currentSub?.status === 'trialing'
+              {isTrialing
                 ? 'Your 7-day free trial is active with unlimited widgets. If Scrollr Desktop is already open, restart it or refresh your account to unlock right away.'
                 : 'Unlimited widgets are now active on your account. If Scrollr Desktop is already open, restart it or refresh your account to unlock right away.'}
             </p>
@@ -587,7 +596,7 @@ function UplinkPage() {
           ================================================================ */}
       <PageHeader
         eyebrowLeft="UPLINK ／ PRICING"
-        eyebrowRight="ONE UNLIMITED PLAN · 7-DAY FREE TRIAL · CANCEL ANYTIME"
+        eyebrowRight={`ONE UNLIMITED PLAN · ${offersTrial ? '7-DAY FREE TRIAL · ' : ''}CANCEL ANYTIME`}
         line1="Unlimited widgets."
         line2="One simple plan."
         sub="Free gives you three widgets, Clock, Weather, and live updates forever. Uplink removes the widget cap completely — no tiered feature matrix to squint at."
@@ -694,7 +703,9 @@ function UplinkPage() {
 
                 <ul className="mb-7 space-y-2.5 text-[13.5px] text-base-content/65">
                   <li>• All sports, finance, and news widgets</li>
-                  <li>• {symbolLimit(tierLimits, 'free')} symbols per watchlist</li>
+                  <li>
+                    • {symbolLimit(tierLimits, 'free')} symbols per watchlist
+                  </li>
                   <li>• Same real-time streaming connection</li>
                 </ul>
 
@@ -816,7 +827,9 @@ function UplinkPage() {
 
                 <ul className="mb-7 space-y-2.5 text-[13.5px] text-base-content/75">
                   <li>• Unlimited simultaneous widgets &amp; pages</li>
-                  <li>• {symbolLimit(tierLimits, 'uplink')} symbols per watchlist</li>
+                  <li>
+                    • {symbolLimit(tierLimits, 'uplink')} symbols per watchlist
+                  </li>
                   <li>• Priority support directly from the developer</li>
                   <li>• Early access to new widgets &amp; test builds</li>
                 </ul>
@@ -870,17 +883,19 @@ function UplinkPage() {
 
           {/* Assurance strip */}
           <div className="flex flex-wrap justify-center gap-x-7 gap-y-2 border-t border-hairline-minor pb-[26px] pt-5 font-mono text-[11px] tracking-[0.1em] text-base-content/45">
-            {ASSURANCES.map((a, i) => (
-              <motion.span
-                key={a}
-                initial={{ opacity: 0, y: 8 }}
-                whileInView={{ opacity: 1, y: 0 }}
-                viewport={{ once: true }}
-                transition={{ duration: 0.35, ease: EASE, delay: i * 0.05 }}
-              >
-                {a}
-              </motion.span>
-            ))}
+            {ASSURANCES.filter((a) => offersTrial || a !== TRIAL_ASSURANCE).map(
+              (a, i) => (
+                <motion.span
+                  key={a}
+                  initial={{ opacity: 0, y: 8 }}
+                  whileInView={{ opacity: 1, y: 0 }}
+                  viewport={{ once: true }}
+                  transition={{ duration: 0.35, ease: EASE, delay: i * 0.05 }}
+                >
+                  {a}
+                </motion.span>
+              ),
+            )}
           </div>
         </TerminalContainer>
       </section>

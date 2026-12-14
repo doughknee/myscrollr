@@ -255,6 +255,7 @@ function PaymentForm({
           confirmedSetupIntentId,
           plan.priceId,
           getToken,
+          hasTrial,
         )
         onSuccess()
         return
@@ -311,6 +312,7 @@ function PaymentForm({
           confirmedSi.id,
           plan.priceId,
           getToken,
+          hasTrial,
         )
         onSuccess()
       }

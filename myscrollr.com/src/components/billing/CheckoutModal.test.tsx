@@ -104,6 +104,8 @@ describe('CheckoutModal resilience', () => {
       client_secret: 'seti_secret',
       amount: 999,
       currency: 'usd',
+      has_trial: true,
+      trial_days: 7,
     })
     mocks.elementsSubmit.mockResolvedValue({})
     mocks.confirmSetup.mockResolvedValue({
@@ -152,6 +154,9 @@ describe('CheckoutModal resilience', () => {
         'seti_confirmed_1',
         'price_uplink_monthly',
         expect.any(Function),
+        // The form showed a trial; the API refuses rather than charge if
+        // the trial is gone by now.
+        true,
       )
       expect(onSuccess).toHaveBeenCalledTimes(1)
     } finally {

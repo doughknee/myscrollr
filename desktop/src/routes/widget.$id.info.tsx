@@ -24,6 +24,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { openExternal } from "../lib/openExternal";
+import { openCheckout } from "../lib/upgrade";
 
 import {
   catalogItemById,
@@ -164,13 +165,13 @@ function WidgetInfoPage() {
       : tierLocked
         ? {
             label: `Requires ${TIER_LABELS[item.requiredTier]} — Upgrade`,
-            onClick: () => void openExternal("https://myscrollr.com/uplink"),
+            onClick: () => void openCheckout("annual", authenticated),
             external: true,
           }
         : slotLocked
           ? {
               label: "Upgrade for more pages",
-              onClick: () => void openExternal("https://myscrollr.com/uplink"),
+              onClick: () => void openCheckout("annual", authenticated),
               external: true,
             }
           : {
@@ -420,7 +421,7 @@ function WidgetInfoPage() {
               Every page on your bar is in use. You can always swap — remove a
               widget you're not using to free its page for this one, or{" "}
               <button
-                onClick={() => void openExternal("https://myscrollr.com/uplink").catch(() => {})}
+                onClick={() => void openCheckout("annual", authenticated).catch(() => {})}
                 className="font-semibold text-accent hover:underline"
               >
                 upgrade for more

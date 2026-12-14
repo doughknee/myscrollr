@@ -16,6 +16,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { openExternal } from "../../../lib/openExternal";
+import { openCheckout } from "../../../lib/upgrade";
 import { toast } from "sonner";
 import { TIER_LABELS, getUserIdentity } from "../../../auth";
 import {
@@ -171,8 +172,13 @@ export default function ProfilePlanPage({
 
   const status = sub?.status ?? "none";
   const statusCfg = STATUS_CONFIG[status] ?? STATUS_CONFIG.none;
-  const hasSub = sub && sub.plan !== "free" && status !== "none";
+  // The cardless trial keeps plan "free" but is a subscription to show:
+  // its countdown and the Upgrade that converts it.
+  const hasSub = sub && (sub.plan !== "free" || sub.cardless_trial === true) && status !== "none";
   const isLifetime = sub?.lifetime === true;
+  // The cardless trial has no Stripe customer behind it: nothing to manage
+  // in the portal, so its billing action is Upgrade.
+  const cardlessTrial = sub?.cardless_trial === true;
 
   const displayTier: SubscriptionTier =
     tier === "super_user"
@@ -200,7 +206,9 @@ export default function ProfilePlanPage({
         : "Update payment"
       : status === "canceled"
         ? "See plans"
-        : status === "trialing"
+        : cardlessTrial
+          ? "Upgrade"
+          : status === "trialing"
           ? openingPortal
             ? "Opening…"
             : "Manage trial"
@@ -215,8 +223,8 @@ export default function ProfilePlanPage({
       !isLifetime);
 
   const handleBillingAction =
-    status === "canceled"
-      ? () => openExternal("https://myscrollr.com/uplink")
+    status === "canceled" || cardlessTrial
+      ? () => void openCheckout("annual")
       : handleOpenPortal;
 
   // ── Signed out ────────────────────────────────────────────────
@@ -396,14 +404,18 @@ export default function ProfilePlanPage({
                     ? "Update payment method"
                     : status === "canceled"
                       ? "Plans"
-                      : "Manage"
+                      : cardlessTrial
+                        ? "Keep Unlimited"
+                        : "Manage"
                 }
                 description={
                   status === "past_due"
                     ? "Your last payment failed. Update your card to keep your plan."
                     : status === "canceled"
                       ? "Browse plans and resubscribe."
-                      : "Open the Stripe billing portal."
+                      : cardlessTrial
+                        ? "No card on file. Upgrade to keep Unlimited after your trial."
+                        : "Open the Stripe billing portal."
                 }
                 action={billingActionLabel}
                 tone={status === "past_due" ? "error" : "accent"}
@@ -434,11 +446,11 @@ export default function ProfilePlanPage({
             tier !== "super_user" &&
             !isLifetime && (
               <ActionRow
-                label={tier === "free" ? "Upgrade to Uplink" : "Upgrade plan"}
+                label={tier === "free" ? "Upgrade to Unlimited" : "Upgrade plan"}
                 description="More pages on your bar — run more widgets at once."
                 action="Upgrade"
                 tone="accent"
-                onClick={() => openExternal("https://myscrollr.com/uplink")}
+                onClick={() => void openCheckout("annual")}
               />
             )}
         </RowList>

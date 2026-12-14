@@ -18,10 +18,14 @@
  *   - at slot cap, + opens the panel (where the upgrade path lives) and
  *     the cap reads on the sidebar chip, the rail and the hub line.
  */
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { openExternal } from "../lib/openExternal";
+import { AnimatePresence } from "motion/react";
+import { toast } from "sonner";
+import { openCheckout, startTrial } from "../lib/upgrade";
+import type { CheckoutPlan } from "../lib/upgrade";
+import { ApiError } from "../api/client";
 
 import {
   CATEGORY_LABELS,
@@ -36,8 +40,10 @@ import { useShell, useShellData } from "../shell-context";
 import { useCatalog } from "../hooks/useCatalog";
 import { useAddWidget } from "../hooks/useAddWidget";
 import { useRemoveWidget } from "../hooks/useRemoveWidget";
-import { getMaxWidgets, pagesRoomLine, tierMeets } from "../tierLimits";import { useSlotUsage } from "../components/SlotMeter";
+import { getMaxWidgets, pagesRoomLine, tierMeets } from "../tierLimits";
+import { useSlotUsage } from "../components/SlotMeter";
 import WidgetPanel from "../components/marketplace/WidgetPanel";
+import UpgradeModal from "../components/marketplace/UpgradeModal";
 import CatalogHub from "../components/marketplace/CatalogHub";
 import CatalogDirectory from "../components/marketplace/CatalogDirectory";
 import { kindFromSearch } from "../components/marketplace/catalogSearch";
@@ -80,14 +86,12 @@ export const Route = createFileRoute("/catalog")({
   },
 });
 
-export const UPGRADE_URL = "https://myscrollr.com/uplink";
-
 // ── Page ────────────────────────────────────────────────────────
 
 function CatalogPage() {
   const navigate = useNavigate();
   const search = Route.useSearch();
-  const { prefs, authenticated, tier, onLogin } = useShell();
+  const { prefs, authenticated, tier, onLogin, subscriptionInfo, refreshEntitlement } = useShell();
   const { widgets } = useShellData();
   const { error: dashboardError } = useQuery(dashboardQueryOptions());
   // The symbol list the Stocks / Crypto watchlists search; only fetched
@@ -184,7 +188,30 @@ function CatalogPage() {
     [go, search.kind, search.q, search.sort],
   );
 
-  const onUpgrade = useCallback(() => void openExternal(UPGRADE_URL).catch(() => {}), []);
+  // ── Upgrade (v1.9.0) ──────────────────────────────────────────
+  // Every Upgrade intent here opens one modal: the trial when the account
+  // may still take it, else one-click checkout. Signed out, Upgrade goes
+  // straight to the website (checkout needs an account).
+  const [upsell, setUpsell] = useState<{ item: CatalogItem | null } | null>(null);
+  const [trialRefused, setTrialRefused] = useState(false);
+  const trialEligible = subscriptionInfo?.trial_eligible === true && !trialRefused;
+
+  // The widget panel is a native <dialog> opened with showModal(): it sits
+  // in the top layer and makes everything else inert, whatever the
+  // z-index. So the panel closes before the upgrade modal opens, or the
+  // modal shows but cannot be clicked.
+  const openUpsell = useCallback(
+    (item: CatalogItem | null) => {
+      if (search.widget) setOpen(null);
+      setUpsell({ item });
+    },
+    [search.widget, setOpen],
+  );
+
+  const onUpgrade = useCallback(() => {
+    if (!authenticated) void openCheckout("annual", false);
+    else openUpsell(null);
+  }, [authenticated, openUpsell]);
   const onRequestWidget = useCallback(
     () => void navigate({ to: "/support" }),
     [navigate],
@@ -225,19 +252,62 @@ function CatalogPage() {
     [addedIds, authenticated, tier, capped],
   );
 
-  // At capacity (or gated) the + opens the panel instead of adding —
-  // the panel is where the upgrade path is explained.
+  // At capacity (or gated) the + opens the upgrade modal, named for this
+  // widget; signed out it opens the panel, where sign-in lives.
   const handleAdd = useCallback(
     (item: CatalogItem) => {
       const { tierLocked, slotLocked } = lockedFor(item);
-      if (!authenticated || tierLocked || slotLocked) {
+      if (!authenticated) {
         setOpen(item);
+        return;
+      }
+      if (tierLocked || slotLocked) {
+        openUpsell(item);
         return;
       }
       void addWidget(item);
     },
-    [addWidget, authenticated, lockedFor, setOpen],
+    [addWidget, authenticated, lockedFor, setOpen, openUpsell],
   );
+
+  const onTrial = useCallback(async () => {
+    try {
+      await startTrial();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        setTrialRefused(true);
+        toast.error("Your free trial has already been used.");
+      } else {
+        toast.error("Couldn't start your trial. Try again in a moment.");
+      }
+      return;
+    }
+    // Pull the new tier into the token before adding: the server checks
+    // the page limit against it. If that failed, adding now would only hit
+    // the old limit; the shell's focus/poll checks catch up shortly.
+    const refreshed = (await refreshEntitlement?.().catch(() => false)) ?? false;
+    const item = upsell?.item;
+    setUpsell(null);
+    if (!refreshed) {
+      toast("Your trial has started. Unlimited turns on here in a moment — then add it again.");
+      return;
+    }
+    if (item && !addedIds.has(item.id)) await addWidget(item);
+  }, [refreshEntitlement, upsell, addedIds, addWidget]);
+
+  const onCheckout = useCallback(async (plan: CheckoutPlan) => {
+    const via = await openCheckout(plan, authenticated);
+    setUpsell(null);
+    toast(via === "checkout"
+      ? "Checkout opened in your browser. Unlimited turns on here as soon as you pay."
+      : "Plans opened in your browser.");
+  }, [authenticated]);
+
+  const onReplace = useCallback(() => {
+    setUpsell(null);
+    void navigate({ to: "/catalog", search: {} });
+    toast("Remove a widget under “In your ticker”, then add the new one.");
+  }, [navigate]);
 
   // Symbol rows ("Add AAPL to your Stocks"). Appending to a widget the user
   // already has needs no slot; only creating one goes through the usual gate.
@@ -365,7 +435,7 @@ function CatalogPage() {
         authenticated={authenticated}
         related={related}
         onClose={() => setOpen(null)}
-        onAdd={(item) => void addWidget(item)}
+        onAdd={handleAdd}
         onRemove={(item) => {
           void removeWidget(item);
           setOpen(null);
@@ -374,9 +444,24 @@ function CatalogPage() {
           void navigate({ to: "/widget/$id", params: { id: item.id } });
         }}
         onSignIn={onLogin}
-        onUpgrade={onUpgrade}
+        onUpgrade={() => (authenticated ? openUpsell(openItem) : onUpgrade())}
         onPick={setOpen}
       />
+
+      <AnimatePresence>
+        {upsell && (
+          <UpgradeModal
+            key="upgrade"
+            item={upsell.item}
+            trialEligible={trialEligible}
+            planLine={planLine}
+            onClose={() => setUpsell(null)}
+            onTrial={onTrial}
+            onCheckout={onCheckout}
+            onReplace={onReplace}
+          />
+        )}
+      </AnimatePresence>
     </PageLayout>
   );
 }
