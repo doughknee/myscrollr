@@ -81,6 +81,7 @@ pub(crate) struct BatchStats {
 #[derive(Debug, Deserialize)]
 pub(crate) struct QuoteResponse {
     pub close: Option<String>,
+    pub volume: Option<String>,
     pub previous_close: Option<String>,
     /// Session high/low, used for the chip's day-range rail. Free — they
     /// ride along on the quote this job already fetches.
@@ -90,11 +91,29 @@ pub(crate) struct QuoteResponse {
     pub percent_change: Option<String>,
     /// Present on error responses (e.g. 400, 401, 429).
     pub code: Option<u16>,
+    #[allow(dead_code)]
     pub message: Option<String>,
     pub status: Option<String>,
 }
 
 impl QuoteResponse {
+    pub(crate) fn tick(&self) -> Option<crate::database::Tick> {
+        let price = self.close_f64();
+        if self.is_error() || !price.is_finite() || price <= 0.0 {
+            return None;
+        }
+        let pc = self.previous_close_f64();
+        let (low, high) = (self.low_f64(), self.high_f64());
+        let valid_range = low > 0.0 && high >= low && high.is_finite();
+        Some(crate::database::Tick {
+            price,
+            open: (pc.is_finite() && pc > 0.0).then_some(pc),
+            low: valid_range.then_some(low),
+            high: valid_range.then_some(high),
+            volume: self.volume.as_deref().and_then(|s| s.parse().ok()),
+        })
+    }
+
     /// Returns true when TwelveData returned an error instead of quote data.
     pub fn is_error(&self) -> bool {
         self.code.is_some() || self.status.as_deref() == Some("error")
@@ -135,6 +154,7 @@ pub(crate) struct TimeSeriesResponse {
     pub values: Option<Vec<TimeSeriesPoint>>,
     /// Present on error responses (e.g. 400, 401, 429).
     pub code: Option<u16>,
+    #[allow(dead_code)]
     pub message: Option<String>,
     pub status: Option<String>,
 }
@@ -218,6 +238,9 @@ impl FinanceState {
         // A reqwest builder failure here would indicate a broken TLS/dns
         // subsystem — unrecoverable, exit rather than fall back silently.
         let client = match Client::builder()
+            // A second upstream send must go back through the credit gate.
+            .retry(reqwest::retry::never())
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_millis(10_000))
             .build()
         {
@@ -246,6 +269,7 @@ pub struct FinanceHealth {
     pub active_symbols_count: usize,
     pub status: String,
     pub connection_status: String,
+    pub crypto_connected: bool,
     pub batch_number: u64,
     pub error_count: u64,
     pub last_error: Option<String>,
@@ -265,6 +289,7 @@ impl FinanceHealth {
             active_symbols_count: 0,
             status: String::from("healthy"),
             connection_status: String::from("disconnected"),
+            crypto_connected: false,
             batch_number: 0,
             error_count: 0,
             last_error: None,
@@ -276,6 +301,12 @@ impl FinanceHealth {
         self.batch_number = batch_number;
         self.error_count = error_count;
         self.last_error = last_error;
+    }
+
+    /// Only the legacy WebSocket can assert readiness from its connection
+    /// alone. REST must keep producing real batches or intentional idle ticks.
+    pub fn advances_readiness(&self, last_batch: u64) -> bool {
+        self.connection_status == "connected" || self.batch_number > last_batch
     }
 
     pub fn get_health(&self) -> Self {
@@ -291,6 +322,7 @@ mod tests {
     #[test]
     fn test_quote_response_success() {
         let qr = QuoteResponse {
+            volume: None,
             high: None,
             low: None,
             close: Some("150.75".to_string()),
@@ -311,6 +343,7 @@ mod tests {
     #[test]
     fn test_quote_response_error_by_code() {
         let qr = QuoteResponse {
+            volume: None,
             high: None,
             low: None,
             close: None, previous_close: None, change: None, percent_change: None,
@@ -322,6 +355,7 @@ mod tests {
     #[test]
     fn test_quote_response_error_by_status() {
         let qr = QuoteResponse {
+            volume: None,
             high: None,
             low: None,
             close: None, previous_close: None, change: None, percent_change: None,
@@ -333,6 +367,7 @@ mod tests {
     #[test]
     fn test_quote_response_no_error() {
         let qr = QuoteResponse {
+            volume: None,
             high: None,
             low: None,
             close: None, previous_close: None, change: None, percent_change: None,
@@ -344,6 +379,7 @@ mod tests {
     #[test]
     fn test_quote_response_missing_fields_defaults_to_zero() {
         let qr = QuoteResponse {
+            volume: None,
             high: None,
             low: None,
             close: Some("invalid".to_string()),
@@ -361,6 +397,7 @@ mod tests {
     #[test]
     fn test_quote_response_negative_values() {
         let qr = QuoteResponse {
+            volume: None,
             high: None,
             low: None,
             close: Some("-5.50".to_string()),
@@ -378,6 +415,7 @@ mod tests {
     #[test]
     fn test_quote_response_large_numbers() {
         let qr = QuoteResponse {
+            volume: None,
             high: None,
             low: None,
             close: Some("999999999.99".to_string()),

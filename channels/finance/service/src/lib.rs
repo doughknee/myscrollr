@@ -1,7 +1,7 @@
 use std::{sync::Arc, time::{Duration, Instant}, fs};
 
 use chrono::{Timelike, Utc};
-use futures_util::future::join_all;
+use tokio::sync::watch;
 use reqwest::Client;
 use tokio::{sync::Mutex, time::{self, sleep}};
 use crate::log::{error, info, warn};
@@ -16,12 +16,33 @@ use crate::database::{
 
 use crate::{types::{FinanceHealth, FinanceState, QuoteResponse, TimeSeriesResponse, TrackedSymbolConfig, TwelveDataStocksResponse}, websocket::connect};
 
+mod crypto_ws;
 mod demand;
+mod rest_poller;
 pub mod types;
 mod websocket;
 pub mod log;
 pub mod database;
 pub mod init;
+
+// Protect the handoff of a pair between providers. Hold only across the
+// final coverage check, one SQL write and (for Coinbase) publication.
+// Never hold while waiting for credits, upstream responses or a timer.
+static PRICE_WRITES: Mutex<()> = Mutex::const_new(());
+
+async fn store_rest(
+    pool: &PgPool,
+    covered: &watch::Receiver<Vec<String>>,
+    mut rows: Vec<(String, database::Tick)>,
+) -> anyhow::Result<()> {
+    let _write = PRICE_WRITES.lock().await;
+    rows.retain(|(symbol, _)| !covered.borrow().contains(symbol));
+    if !rows.is_empty() {
+        let applied = database::update_prices(pool, &rows).await?;
+        anyhow::ensure!(applied.len() == rows.len(), "Missing trade rows");
+    }
+    Ok(())
+}
 
 pub async fn start_finance_services(
     pool: Arc<PgPool>,
@@ -78,10 +99,13 @@ pub async fn start_finance_services(
     let (publish, active) = tokio::sync::watch::channel(state.subscriptions.clone());
     initialize_symbols(state.clone()).await;
     
-    // Fetch exchange metadata for symbols that don't have it yet
-    fetch_exchange_metadata(state.clone()).await;
-    
-    update_all_previous_closes(state.clone()).await;
+    let rest = rest_poller::enabled();
+    let (publish_covered, covered) = watch::channel(Vec::new());
+    if rest {
+        tokio::spawn(crypto_ws::run(
+            state.clone(), active.clone(), publish_covered, health_state.clone(),
+        ));
+    }
 
     if demand_driven {
         tokio::spawn(demand::run(state.clone(), publish));
@@ -99,7 +123,7 @@ pub async fn start_finance_services(
             } else {
                 get_tracked_symbols(bg_state.pool.clone()).await
             };
-            verify_exchange_metadata(bg_state.clone()).await;
+            fetch_exchange_metadata(bg_state.clone(), true).await;
         }
     });
 
@@ -112,8 +136,12 @@ pub async fn start_finance_services(
     // double our REST request rate or delay the five-minute demand poll.
     let mut quotes = state.clone();
     let mut close_symbols = active.clone();
+    let quote_coverage = covered.clone();
     tokio::spawn(async move {
+        // A paced refresh may take minutes. Live ingestion must start immediately.
         let mut daily = time::Instant::now() + duration_until_next_utc(21, 30);
+        update_all_previous_closes(&quotes, &quote_coverage).await;
+        fetch_exchange_metadata(quotes.clone(), false).await;
         loop {
             let full_refresh = tokio::select! {
                 _ = time::sleep_until(daily) => true,
@@ -124,19 +152,23 @@ pub async fn start_finance_services(
             let previous = std::mem::replace(&mut quotes.subscriptions, next);
             let mut added = quotes.clone();
             added.subscriptions.retain(|s| !previous.contains(s));
-            if !added.subscriptions.is_empty() {
-                fetch_exchange_metadata(added.clone()).await;
-            }
             if full_refresh {
                 info!("[ TwelveData ] Running daily previous close refresh...");
-                update_all_previous_closes(quotes.clone()).await;
+                update_all_previous_closes(&quotes, &quote_coverage).await;
                 daily = time::Instant::now() + duration_until_next_utc(21, 30);
             } else if !added.subscriptions.is_empty() {
                 // New symbols need a price even when their market is closed.
-                update_all_previous_closes(added).await;
+                update_all_previous_closes(&added, &quote_coverage).await;
+            }
+            if !added.subscriptions.is_empty() {
+                fetch_exchange_metadata(added, false).await;
             }
         }
     });
+
+    if rest {
+        return rest_poller::run_with_clock(state, active, covered, health_state, Utc::now).await;
+    }
 
     let mut attempt = 0u32;
     loop {
@@ -258,7 +290,7 @@ pub(crate) fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<
     None
 }
 
-/// Choose how long `update_all_previous_closes` pauses after a rate-limited
+/// Choose how long all REST requests pause after a rate-limited
 /// batch: honor `Retry-After` when present (clamped to `REST_RATE_LIMIT_CAP`),
 /// otherwise apply exponential backoff starting at `REST_RATE_LIMIT_BASE`.
 pub(crate) fn rest_rate_limit_delay(streak: u32, retry_after: Option<Duration>) -> Duration {
@@ -279,117 +311,63 @@ fn is_twelvedata_rate_limit(code: u16, msg: &str) -> bool {
     lower.contains("api credits") || lower.contains("rate limit") || lower.contains("too many requests")
 }
 
-fn rate_limited_retry_after(err: &anyhow::Error) -> Option<Option<Duration>> {
-    err.downcast_ref::<RateLimitedError>().map(|e| e.retry_after)
-}
-
-pub async fn update_all_previous_closes(state: FinanceState) {
+async fn update_all_previous_closes(state: &FinanceState, covered: &watch::Receiver<Vec<String>>) {
     info!("Updating previous closes for {} symbols...", state.subscriptions.len());
-
-    // TwelveData Pro tier: 610 API credits/min, 500 WS symbols.
-    //
-    // Each symbol now costs TWO requests, not one: a /quote (price, previous
-    // close, day high/low) and a /time_series (the sparkline series). At the
-    // old batch of 8 that is 16 requests per second — 960/min, comfortably
-    // over the ceiling. Halved to 4 so the rate is unchanged at 8 req/s
-    // (480/min), which is what this pacing was tuned for.
-    //
-    // The cost is wall-clock: ~500 symbols now take about 125s instead of
-    // 63s. This runs once a day after close, so that is free.
-    //
-    // If a third per-symbol request is ever added here, halve this again —
-    // the June 2026 api-football exhaustion was exactly this, a multiplier
-    // added to a batched loop without redoing the arithmetic.
-    let batch_size = 4;
-    let mut rate_limit_streak: u32 = 0;
-
-    for batch in state.subscriptions.chunks(batch_size) {
-        time::sleep(Duration::from_millis(1_000)).await;
-        let futures: Vec<_> = batch.iter().map(|symbol| {
-            let client = state.client.clone();
-            let api_key = state.api_key.clone();
-            let pool = &state.pool;
-            async move {
-                // Fetch the sparkline series alongside the quote. Same
-                // symbol, same batch, same pacing -- one extra credit each,
-                // once a day. A failure here must not cost the quote: the
-                // price is the point of this job, the sparkline is garnish —
-                // unless TwelveData explicitly rate-limited us, in which case
-                // skip the follow-up quote immediately so we stop hammering it.
-                match get_time_series(symbol.to_string(), client.clone(), &api_key).await {
-                    Ok(points) if !points.is_empty() => {
-                        let _ = update_sparkline(pool.clone(), symbol.to_string(), points).await;
-                    }
-                    Ok(_) => {}
-                    Err(e) => {
-                        warn!("[ TwelveData ] Sparkline error for {}: {e}", symbol);
-                        if let Some(retry_after) = rate_limited_retry_after(&e) {
-                            return Some(retry_after);
-                        }
-                    }
-                }
-
-                let quote_response = get_quote(symbol.to_string(), client, &api_key).await;
-                match quote_response {
-                    Ok(quote) => {
-                        let pc = quote.previous_close_f64();
-                        if pc > 0.0 {
-                            let _ = update_previous_close(pool.clone(), symbol.to_string(), pc).await;
-                        }
-
-                        // Session range for the chip's day-range rail. Rides
-                        // along on this quote, so it costs nothing extra.
-                        let _ = update_day_range(
-                            pool.clone(),
-                            symbol.to_string(),
-                            quote.low_f64(),
-                            quote.high_f64(),
-                        )
-                        .await;
-
-                        let close = quote.close_f64();
-                        if close > 0.0 {
-                            let change = quote.change_f64();
-                            let pct = quote.percent_change_f64();
-                            let direction = if change >= 0.0 { "up" } else { "down" };
-                            let _ = update_trade(
-                                pool.clone(),
-                                symbol.to_string(),
-                                close,
-                                change,
-                                pct,
-                                direction,
-                                None,
-                            ).await;
-                        } else {
-                            warn!("[ TwelveData ] Skipping price update for {}: close is 0", symbol);
-                        }
-                        None
-                    }
-                    Err(e) => {
-                        warn!("[ TwelveData ] Quote Error for {}: {e}", symbol);
-                        rate_limited_retry_after(&e)
-                    }
-                }
+    // Price baselines take priority over chart history on cold starts.
+    let mut symbols = state.subscriptions.clone();
+    symbols.sort_by_key(|s| !database::PUBLIC_SYMBOLS.contains(&s.as_str()));
+    for symbol in &symbols {
+        if covered.borrow().contains(symbol) {
+            continue;
+        }
+        let quote = match get_quote(symbol.clone(), state.client.clone(), &state.api_key).await {
+            Ok(quote) => quote,
+            Err(e) => {
+                warn!("TwelveData quote for {symbol}: {e}");
+                continue;
             }
-        }).collect();
-        let outcomes = join_all(futures).await;
-        let rate_limits: Vec<Option<Duration>> = outcomes.into_iter().flatten().collect();
-        if rate_limits.is_empty() {
-            rate_limit_streak = 0;
-        } else {
-            let retry_after = rate_limits.into_iter().flatten().max();
-            let delay = rest_rate_limit_delay(rate_limit_streak, retry_after);
-            rate_limit_streak = rate_limit_streak.saturating_add(1);
-            warn!(
-                "[ TwelveData ] Rate limited during previous-closes refresh; backing off {}s (streak {})",
-                delay.as_secs(),
-                rate_limit_streak
-            );
-            time::sleep(delay).await;
+        };
+        if let Err(e) = store_quote(state.pool.clone(), symbol, quote, covered).await {
+            warn!("Storing quote for {symbol}: {e}");
         }
     }
-    info!("[ TwelveData ] Previous closes update complete.");
+    for symbol in symbols {
+        match get_time_series(symbol.clone(), state.client.clone(), &state.api_key).await {
+            Ok(points) => {
+                if let Err(e) = update_sparkline(state.pool.clone(), symbol, points).await {
+                    warn!("Storing sparkline: {e}");
+                }
+            }
+            Err(e) => warn!("TwelveData sparkline for {symbol}: {e}"),
+        }
+    }
+}
+
+async fn store_quote(
+    pool: Arc<PgPool>,
+    symbol: &str,
+    quote: QuoteResponse,
+    covered: &watch::Receiver<Vec<String>>,
+) -> anyhow::Result<()> {
+    let pc = quote.previous_close_f64();
+    let close = quote.close_f64();
+    if rest_poller::enabled() {
+        let tick = quote.tick().ok_or_else(|| anyhow::anyhow!("Empty quote"))?;
+        return store_rest(&pool, covered, vec![(symbol.into(), tick)]).await;
+    }
+    if pc > 0.0 {
+        update_previous_close(pool.clone(), symbol.into(), pc).await?;
+    }
+    update_day_range(pool.clone(), symbol.into(), quote.low_f64(), quote.high_f64()).await?;
+    if close > 0.0 {
+        let change = quote.change_f64();
+        let volume = quote.volume.as_deref().and_then(|s| s.parse().ok());
+        update_trade(
+            pool, symbol.into(), close, change, quote.percent_change_f64(),
+            if change >= 0.0 { "up" } else { "down" }, volume,
+        ).await?;
+    }
+    Ok(())
 }
 
 /// Returns the `Duration` until the next occurrence of `hour:minute` UTC.
@@ -407,49 +385,29 @@ fn duration_until_next_utc(hour: u32, minute: u32) -> Duration {
     Duration::from_secs(delta as u64)
 }
 
+fn rest_base() -> String {
+    std::env::var("TWELVEDATA_REST_URL")
+        .unwrap_or_else(|_| "https://api.twelvedata.com".to_string())
+        .trim_end_matches('/').to_owned()
+}
+
 pub(crate) async fn get_quote(symbol: String, client: Arc<Client>, api_key: &str) -> anyhow::Result<QuoteResponse> {
-    let rest_base = std::env::var("TWELVEDATA_REST_URL")
-        .unwrap_or_else(|_| "https://api.twelvedata.com".to_string());
-    get_quote_from_base(&rest_base, symbol, client, api_key).await
+    get_quote_from_base(&rest_poller::CREDITS, &rest_base(), symbol, client, api_key).await
 }
 
 async fn get_quote_from_base(
+    credits: &rest_poller::Credits,
     rest_base: &str,
     symbol: String,
     client: Arc<Client>,
     api_key: &str,
 ) -> anyhow::Result<QuoteResponse> {
-    let url = format!(
-        "{}/quote?symbol={}&apikey={}",
-        rest_base.trim_end_matches('/'), symbol, api_key
-    );
-    let resp = client.get(&url).send().await.map_err(reqwest::Error::without_url)?;
-    let status = resp.status();
-    let retry_after = parse_retry_after(resp.headers());
-    let response = resp.text().await.map_err(reqwest::Error::without_url)?;
-    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        return Err(anyhow::Error::new(RateLimitedError {
-            retry_after,
-            message: format!("TwelveData HTTP 429 for {symbol}"),
-        }));
-    }
-    let data: QuoteResponse = serde_json::from_str(&response).map_err(|e| {
-        if !status.is_success() {
-            anyhow::anyhow!("TwelveData HTTP {status} for {symbol}")
-        } else {
-            anyhow::Error::new(e)
-        }
-    })?;
+    let request = client.get(format!("{rest_base}/quote"))
+        .query(&[("symbol", symbol.as_str()), ("apikey", api_key)]);
+    let data: QuoteResponse = serde_json::from_value(credits.single(request).await?)?;
     if data.is_error() {
-        let msg = data.message.as_deref().unwrap_or("unknown error");
         let code = data.code.unwrap_or(0);
-        if is_twelvedata_rate_limit(code, msg) {
-            return Err(anyhow::Error::new(RateLimitedError {
-                retry_after,
-                message: format!("TwelveData API error {code}: {msg}"),
-            }));
-        }
-        anyhow::bail!("TwelveData API error {code}: {msg}");
+        anyhow::bail!("TwelveData API error {code} for {symbol}");
     }
     Ok(data)
 }
@@ -463,57 +421,27 @@ const SPARKLINE_POINTS: usize = 30;
 const SPARKLINE_INTERVAL: &str = "15min";
 
 /// Fetch the recent intraday closes for one symbol, oldest first.
-///
-/// Costs the same one API credit as the `/quote` call it runs beside, which
-/// is why it lives in the existing daily batch rather than getting a loop of
-/// its own — that loop is already paced for the 610 credits/min ceiling.
 pub(crate) async fn get_time_series(
     symbol: String,
     client: Arc<Client>,
     api_key: &str,
 ) -> anyhow::Result<Vec<f64>> {
-    let rest_base = std::env::var("TWELVEDATA_REST_URL")
-        .unwrap_or_else(|_| "https://api.twelvedata.com".to_string());
-    get_time_series_from_base(&rest_base, symbol, client, api_key).await
+    get_time_series_from_base(&rest_poller::CREDITS, &rest_base(), symbol, client, api_key).await
 }
 
 async fn get_time_series_from_base(
+    credits: &rest_poller::Credits,
     rest_base: &str,
     symbol: String,
     client: Arc<Client>,
     api_key: &str,
 ) -> anyhow::Result<Vec<f64>> {
-    let url = format!(
-        "{}/time_series?symbol={}&interval={}&outputsize={}&apikey={}",
-        rest_base.trim_end_matches('/'), symbol, SPARKLINE_INTERVAL, SPARKLINE_POINTS, api_key
-    );
-    let resp = client.get(&url).send().await.map_err(reqwest::Error::without_url)?;
-    let status = resp.status();
-    let retry_after = parse_retry_after(resp.headers());
-    let response = resp.text().await.map_err(reqwest::Error::without_url)?;
-    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        return Err(anyhow::Error::new(RateLimitedError {
-            retry_after,
-            message: format!("TwelveData HTTP 429 for {symbol}"),
-        }));
-    }
-    let data: TimeSeriesResponse = serde_json::from_str(&response).map_err(|e| {
-        if !status.is_success() {
-            anyhow::anyhow!("TwelveData HTTP {status} for {symbol}")
-        } else {
-            anyhow::Error::new(e)
-        }
-    })?;
+    let request = client.get(format!("{rest_base}/time_series"))
+        .query(&[("symbol", symbol.as_str()), ("apikey", api_key), ("interval", SPARKLINE_INTERVAL), ("outputsize", &SPARKLINE_POINTS.to_string())]);
+    let data: TimeSeriesResponse = serde_json::from_value(credits.single(request).await?)?;
     if data.is_error() {
-        let msg = data.message.as_deref().unwrap_or("unknown error");
         let code = data.code.unwrap_or(0);
-        if is_twelvedata_rate_limit(code, msg) {
-            return Err(anyhow::Error::new(RateLimitedError {
-                retry_after,
-                message: format!("TwelveData API error {code}: {msg}"),
-            }));
-        }
-        anyhow::bail!("TwelveData API error {code}: {msg}");
+        anyhow::bail!("TwelveData API error {code} for {symbol}");
     }
     Ok(data.closes_oldest_first())
 }
@@ -540,141 +468,43 @@ fn generate_google_finance_link(symbol: &str, exchange: Option<&str>) -> String 
     }
 }
 
-/// Fetches exchange info from TwelveData /stocks endpoint for a single symbol.
-/// Returns None if the symbol is not found (crypto, delisted, etc.)
-async fn fetch_stock_exchange(
-    symbol: &str,
-    client: Arc<Client>,
-    api_key: &str,
-) -> Option<String> {
-    let rest_base = std::env::var("TWELVEDATA_REST_URL")
-        .unwrap_or_else(|_| "https://api.twelvedata.com".to_string());
-    
-    // Must include country=United States to get US exchanges (otherwise returns first alphabetical)
-    let url = format!(
-        "{}/stocks?symbol={}&country=United%20States&apikey={}",
-        rest_base, symbol, api_key
-    );
-    
-    match client.get(&url).send().await {
-        Ok(resp) => match resp.text().await {
-            Ok(text) => {
-                match serde_json::from_str::<TwelveDataStocksResponse>(&text) {
-                    Ok(data) if !data.data.is_empty() => {
-                        Some(data.data[0].exchange.clone())
-                    }
-                    _ => None,
+/// Startup and new demand only need missing exchanges. The daily pass
+/// verifies existing rows too. A failed lookup must not clear good metadata.
+async fn fetch_exchange_metadata(state: FinanceState, verify: bool) {
+    let symbols = if verify {
+        state.subscriptions
+    } else {
+        let mut missing = get_symbols_without_exchange(state.pool.clone()).await;
+        missing.retain(|s| state.subscriptions.contains(s));
+        missing
+    };
+    for symbol in symbols {
+        let exchange = if symbol.contains('/') {
+            None
+        } else {
+            let request = state.client.get(format!("{}/stocks", rest_base())).query(&[
+                ("symbol", symbol.as_str()), ("country", "United States"), ("apikey", &state.api_key),
+            ]);
+            let result = rest_poller::CREDITS.single(request).await
+                .and_then(|v| Ok(serde_json::from_value::<TwelveDataStocksResponse>(v)?));
+            match result {
+                Ok(data) => match data.data.into_iter().find(|row| row.symbol == symbol) {
+                    Some(row) => Some(row.exchange),
+                    None => continue,
+                },
+                Err(e) => {
+                    warn!("TwelveData metadata for {symbol}: {e}");
+                    continue;
                 }
             }
-            Err(_) => None,
-        },
-        Err(_) => None,
-    }
-}
-
-/// Fetches exchange metadata for symbols that don't have it yet.
-/// Called at startup - fast path if all symbols already have exchange data.
-async fn fetch_exchange_metadata(state: FinanceState) {
-    let mut symbols = get_symbols_without_exchange(state.pool.clone()).await;
-    symbols.retain(|s| state.subscriptions.contains(s));
-    
-    if symbols.is_empty() {
-        info!("[ TwelveData ] All symbols already have exchange metadata.");
-        return;
-    }
-    
-    info!("[ TwelveData ] Fetching exchange metadata for {} symbols...", symbols.len());
-    
-    // Batch 50 at a time with 5-second delays to stay well under 610 req/min limit
-    let batch_size = 50;
-    let mut processed = 0;
-    
-    for batch in symbols.chunks(batch_size) {
-        let futures: Vec<_> = batch.iter().map(|symbol| {
-            let client = state.client.clone();
-            let api_key = state.api_key.clone();
-            let pool = state.pool.clone();
-            let symbol = symbol.clone();
-            
-            async move {
-                // Crypto symbols contain '/' - no need to call TwelveData
-                let (exchange, link) = if symbol.contains('/') {
-                    let link = generate_google_finance_link(&symbol, None);
-                    (None, link)
-                } else {
-                    // Stock - fetch exchange from TwelveData
-                    let exchange = fetch_stock_exchange(&symbol, client, &api_key).await;
-                    let link = generate_google_finance_link(&symbol, exchange.as_deref());
-                    (exchange, link)
-                };
-                
-                if let Err(e) = update_symbol_exchange_link(
-                    pool,
-                    &symbol,
-                    exchange.as_deref(),
-                    &link,
-                ).await {
-                    warn!("[ TwelveData ] Failed to update exchange/link for {}: {}", symbol, e);
-                }
-            }
-        }).collect();
-        
-        join_all(futures).await;
-        processed += batch.len();
-        
-        // Only delay if there are more batches to process
-        if processed < symbols.len() {
-            time::sleep(Duration::from_secs(5)).await;
+        };
+        let link = generate_google_finance_link(&symbol, exchange.as_deref());
+        if let Err(e) = update_symbol_exchange_link(
+            state.pool.clone(), &symbol, exchange.as_deref(), &link,
+        ).await {
+            warn!("Storing metadata for {symbol}: {e}");
         }
     }
-    
-    info!("[ TwelveData ] Exchange metadata fetch complete for {} symbols.", symbols.len());
-}
-
-/// Background verification task - re-fetches exchange data for all symbols.
-/// Runs every 24 hours to catch any changes or fix previous failures.
-async fn verify_exchange_metadata(state: FinanceState) {
-    let symbols = state.subscriptions;
-    
-    if symbols.is_empty() {
-        return;
-    }
-    
-    info!("[ TwelveData ] Verifying exchange metadata for {} symbols...", symbols.len());
-    
-    let batch_size = 50;
-    let mut processed = 0;
-    
-    for batch in symbols.chunks(batch_size) {
-        let futures: Vec<_> = batch.iter().map(|symbol| {
-            let client = state.client.clone();
-            let api_key = state.api_key.clone();
-            let pool = state.pool.clone();
-            let symbol = symbol.clone();
-            
-            async move {
-                let (exchange, link) = if symbol.contains('/') {
-                    let link = generate_google_finance_link(&symbol, None);
-                    (None, link)
-                } else {
-                    let exchange = fetch_stock_exchange(&symbol, client, &api_key).await;
-                    let link = generate_google_finance_link(&symbol, exchange.as_deref());
-                    (exchange, link)
-                };
-                
-                let _ = update_symbol_exchange_link(pool, &symbol, exchange.as_deref(), &link).await;
-            }
-        }).collect();
-        
-        join_all(futures).await;
-        processed += batch.len();
-        
-        if processed < symbols.len() {
-            time::sleep(Duration::from_secs(5)).await;
-        }
-    }
-    
-    info!("[ TwelveData ] Exchange metadata verification complete.");
 }
 
 /// Whether this process should poll TwelveData.
@@ -815,26 +645,26 @@ mod rate_limit_tests {
         let client = Arc::new(Client::new());
         let key = "SECRET_KEY_MUST_NOT_LEAK";
 
-        let err = get_quote_from_base(&format!("{base}/http429"), "AAPL".into(), client.clone(), key)
+        let err = get_quote_from_base(&rest_poller::Credits::new(45, Duration::ZERO), &format!("{base}/http429"), "AAPL".into(), client.clone(), key)
             .await
             .unwrap_err();
         let rl = err.downcast_ref::<RateLimitedError>().expect("HTTP 429 must be RateLimitedError");
         assert_eq!(rl.retry_after, Some(Duration::from_secs(37)));
         assert!(!format!("{err:#}").contains(key));
 
-        let err = get_time_series_from_base(&format!("{base}/http429"), "AAPL".into(), client.clone(), key)
+        let err = get_time_series_from_base(&rest_poller::Credits::new(45, Duration::ZERO), &format!("{base}/http429"), "AAPL".into(), client.clone(), key)
             .await
             .unwrap_err();
         let rl = err.downcast_ref::<RateLimitedError>().expect("HTTP 429 must be RateLimitedError");
         assert_eq!(rl.retry_after, Some(Duration::from_secs(25)));
         assert!(!format!("{err:#}").contains(key));
 
-        let err = get_quote_from_base(&format!("{base}/inband"), "AAPL".into(), client.clone(), key)
+        let err = get_quote_from_base(&rest_poller::Credits::new(45, Duration::ZERO), &format!("{base}/inband"), "AAPL".into(), client.clone(), key)
             .await
             .unwrap_err();
         assert!(err.downcast_ref::<RateLimitedError>().is_some(), "in-band 429 must be RateLimitedError");
 
-        let err = get_time_series_from_base(&format!("{base}/inband"), "AAPL".into(), client, key)
+        let err = get_time_series_from_base(&rest_poller::Credits::new(45, Duration::ZERO), &format!("{base}/inband"), "AAPL".into(), client, key)
             .await
             .unwrap_err();
         assert!(err.downcast_ref::<RateLimitedError>().is_some(), "in-band 429 must be RateLimitedError");

@@ -6,7 +6,11 @@ metadata:
   labels:
     app: finance-service
 spec:
+  # One shared TwelveData key. Never run two independent budgets on rollout.
   replicas: 1
+  strategy:
+    type: Recreate
+    rollingUpdate: null
   progressDeadlineSeconds: 1500
   selector:
     matchLabels:
@@ -52,6 +56,16 @@ spec:
                   key: TWELVEDATA_API_KEY
             - name: PORT
               value: "3001"
+            - name: FINANCE_PRICE_MODE
+              valueFrom:
+                configMapKeyRef:
+                  name: channels-config
+                  key: FINANCE_PRICE_MODE
+            - name: FINANCE_REST_CREDITS_PER_MIN
+              valueFrom:
+                configMapKeyRef:
+                  name: channels-config
+                  key: FINANCE_REST_CREDITS_PER_MIN
             - name: FINANCE_DEMAND_DRIVEN
               valueFrom:
                 configMapKeyRef:
@@ -83,7 +97,7 @@ spec:
             limits:
               cpu: 500m
               memory: 256Mi
-          # Startup: wait for DB init + first WebSocket connect. 5 min
+          # Startup: wait for DB init + first price update or idle tick. 5 min
           # runway is enough even when TwelveData is slow to respond.
           startupProbe:
             httpGet:

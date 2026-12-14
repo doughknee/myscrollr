@@ -10,6 +10,9 @@ data:
 
   # Stream enabled watchlists and the public feed baseline.
   FINANCE_DEMAND_DRIVEN: "true"
+  FINANCE_PRICE_MODE: "rest"
+  # Shared across prices, quotes, metadata and sparklines.
+  FINANCE_REST_CREDITS_PER_MIN: "45"
 
   # Sports ingester (sports-service). Fallback daily quota per api-sports
   # host until a response carries x-ratelimit-requests-limit; the header
