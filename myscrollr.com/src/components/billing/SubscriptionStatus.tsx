@@ -35,14 +35,40 @@ const PLAN_LABELS: Record<string, string> = {
   ultimate_annual: 'Annual',
 }
 
-const PLAN_PRICES: Record<string, string> = {
-  monthly: '$9.99/mo',
-  annual: '$79.99/yr',
-  pro_monthly: '$24.99/mo',
-  pro_annual: '$199.99/yr',
-  ultimate_monthly: '$49.99/mo',
-  ultimate_annual: '$399.99/yr',
-  lifetime: '$999 one-time',
+// The price shown is the one Stripe is actually charging (amount, currency
+// and interval come from the live subscription), never a table kept here:
+// people on an older plan or an older rate must see their own price.
+// Returns null when the API sent no amount (lifetime, or Stripe unreachable).
+export function billedPrice(sub: SubStatus): string | null {
+  if (!sub.amount || !sub.currency) return null
+  const price = new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: sub.currency.toUpperCase(),
+    minimumFractionDigits: sub.amount % 100 === 0 ? 0 : 2,
+  }).format(sub.amount / 100)
+  const per =
+    sub.interval === 'year' ? '/yr' : sub.interval === 'month' ? '/mo' : ''
+  return `${price}${per}`
+}
+
+// Uplink is the one paid plan on sale. Uplink Pro and Uplink Ultimate are
+// older plans some accounts still hold; they keep their name here.
+export function planName(plan: string): string {
+  if (plan.startsWith('ultimate')) return 'Uplink Ultimate'
+  if (plan.startsWith('pro')) return 'Uplink Pro'
+  return 'Uplink'
+}
+
+function billingCadence(sub: SubStatus): string {
+  const label = PLAN_LABELS[sub.plan]
+  if (label) return label
+  // A plan id this page does not know (a retired price): fall back to what
+  // Stripe says the billing interval is rather than printing the raw id.
+  return sub.interval === 'year'
+    ? 'Annual'
+    : sub.interval === 'month'
+      ? 'Monthly'
+      : ''
 }
 
 const DOWNGRADE_PLAN_NAMES: Record<string, string> = {
@@ -76,14 +102,12 @@ export default function SubscriptionStatus({
   const [error, setError] = useState<string | null>(null)
   const [showCancelModal, setShowCancelModal] = useState(false)
 
+  // Every paid plan is unlimited now, so the unlimited styling follows the
+  // tier; the plan's display name follows the plan (see planName).
   const isUltimate =
     tier === 'uplink_ultimate' ||
     subscription?.plan === 'ultimate_monthly' ||
     subscription?.plan === 'ultimate_annual'
-  const isPro =
-    tier === 'uplink_pro' ||
-    subscription?.plan === 'pro_monthly' ||
-    subscription?.plan === 'pro_annual'
 
   // Re-runs when the parent passes a new tier hint (e.g. once the
   // overview fetch settles). loadSubscription is intentionally not in
@@ -189,8 +213,7 @@ export default function SubscriptionStatus({
           </span>
         </div>
         <p className="text-sm text-base-content/30">
-          Upgrade to Uplink for more pages on your bar, or Uplink Ultimate for
-          unlimited.
+          Upgrade to Uplink for unlimited pages on your bar.
         </p>
       </div>
     )
@@ -198,6 +221,8 @@ export default function SubscriptionStatus({
 
   const statusInfo = STATUS_LABELS[subscription.status] ??
     STATUS_LABELS.none ?? { label: 'Unknown', color: 'text-base-content/40' }
+  const price = billedPrice(subscription)
+  const cadence = billingCadence(subscription)
   const periodEnd = subscription.current_period_end
     ? new Date(subscription.current_period_end)
     : null
@@ -237,8 +262,7 @@ export default function SubscriptionStatus({
           <span
             className={`text-sm font-semibold text-primary ${isUltimate ? 'unlimited-text-glow' : ''}`}
           >
-            {isUltimate ? 'Uplink Ultimate' : isPro ? 'Uplink Pro' : 'Uplink'}{' '}
-            {PLAN_LABELS[subscription.plan] || subscription.plan}
+            {planName(subscription.plan)} {cadence}
           </span>
         </div>
         <span
@@ -249,14 +273,14 @@ export default function SubscriptionStatus({
       </div>
 
       {/* Billing Price */}
-      {PLAN_PRICES[subscription.plan] && (
+      {price && (
         <div className="flex items-center gap-2">
           <CreditCard size={14} className="text-base-content/30" />
           <span className="text-sm text-base-content/50">
-            {PLAN_PRICES[subscription.plan]}
-            {subscription.plan.includes('monthly')
+            {price}
+            {subscription.interval === 'month'
               ? ' · Monthly billing'
-              : subscription.plan.includes('annual')
+              : subscription.interval === 'year'
                 ? ' · Annual billing'
                 : ''}
             {subscription.status === 'trialing' && subscription.trial_end
@@ -266,15 +290,13 @@ export default function SubscriptionStatus({
         </div>
       )}
 
-      {/* Trial: full Ultimate access + days remaining (consolidated) */}
+      {/* Trial: full access + days remaining (consolidated) */}
       {subscription.status === 'trialing' && (
         <div className="flex items-center gap-2 py-2.5 px-3 bg-info/5 border border-info/15 rounded-lg">
           <Zap size={14} className="text-info shrink-0" />
           <span className="text-xs text-base-content/50">
             Your trial includes full{' '}
-            <span className="font-semibold text-base-content/70">
-              Uplink Ultimate
-            </span>{' '}
+            <span className="font-semibold text-base-content/70">Uplink</span>{' '}
             access
             {trialDays !== null && (
               <>
@@ -468,8 +490,8 @@ export default function SubscriptionStatus({
               <>
                 <p>
                   If you cancel now, you&apos;ll lose access to all premium
-                  features immediately &mdash; including the extra pages on your
-                  bar and Uplink Ultimate access.
+                  features immediately &mdash; including unlimited pages on your
+                  bar.
                 </p>
                 <p className="font-semibold text-base-content/70">
                   This is the only free trial offered per account. Once
