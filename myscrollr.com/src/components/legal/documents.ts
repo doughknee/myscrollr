@@ -142,7 +142,7 @@ export const LEGAL_DOCUMENTS: Array<LegalDocument> = [
     shortTitle: 'Privacy',
     icon: Shield,
     category: 'data',
-    lastUpdated: 'November 13, 2026',
+    lastUpdated: 'December 14, 2026',
     effectiveDate: 'September 11, 2026',
     sections: [
       {
@@ -183,7 +183,7 @@ export const LEGAL_DOCUMENTS: Array<LegalDocument> = [
         heading: 'Third-Party Services',
         content: [
           'The Platform integrates with several third-party services. Each has its own privacy policy that we encourage you to review:',
-          'Logto (authentication) handles your login credentials and identity verification. TwelveData provides financial market data. api-sports.io provides sports scores and game data (MLB games are also checked against the public MLB Stats API). RSS feed publishers provide news content through their public feeds. Open-Meteo provides weather forecasts and city search for the Weather widget, and ipwho.is is contacted directly from the desktop app only when you choose the optional location lookup in the Weather widget. PostHog receives only the limited analytics described above; website analytics default on only in the US and can be turned off in the footer, while other locations are asked first. The desktop also provides an opt-out control.',
+          'Logto (authentication) handles your login credentials and identity verification. Twelve Data provides stock and cryptocurrency prices. Coinbase Exchange also provides cryptocurrency prices for supported pairs. api-sports.io provides sports scores and game data (MLB games are also checked against the public MLB Stats API). RSS feed publishers provide news content through their public feeds. Open-Meteo provides weather forecasts and city search for the Weather widget, and ipwho.is is contacted directly from the desktop app only when you choose the optional location lookup in the Weather widget. PostHog receives only the limited analytics described above; website analytics default on only in the US and can be turned off in the footer, while other locations are asked first. The desktop also provides an opt-out control.',
           'Our Core API serves all widget reads in-process using your authenticated account identifier. Third-party data providers do not receive your personal information directly from us.',
         ],
       },
@@ -350,7 +350,7 @@ export const LEGAL_DOCUMENTS: Array<LegalDocument> = [
     shortTitle: 'Financial',
     icon: TrendingUp,
     category: 'data',
-    lastUpdated: 'July 2026',
+    lastUpdated: 'December 14, 2026',
     effectiveDate: 'July 2, 2026',
     sections: [
       {
@@ -366,9 +366,9 @@ export const LEGAL_DOCUMENTS: Array<LegalDocument> = [
       {
         heading: 'Data Accuracy and Timeliness',
         content: [
-          'Financial market data is sourced from TwelveData, a third-party data provider. While we strive to display accurate and timely information, we cannot guarantee that the data shown is accurate, complete, or current at any given moment.',
+          'Scrollr receives market data from Twelve Data and Coinbase Exchange. While we strive to display accurate and timely information, we cannot guarantee that the data shown is accurate, complete, or current at any given moment.',
           'Data may be delayed, interrupted, or incorrect due to network latency, API rate limits, service outages, data provider errors, or other technical factors. Real-time data may not reflect the most recent market activity. Historical data, price changes, and percentage calculations are derived from the data we receive and may not match values from other sources.',
-          'The "previous close" values and calculated price changes displayed are based on data provided by TwelveData and may differ from official exchange closing prices.',
+          'For Twelve Data quotes, the "previous close" may differ from the official exchange closing price. For Coinbase Exchange quotes, Scrollr measures price changes from the opening price of the rolling 24-hour period.',
         ],
       },
       {
@@ -388,14 +388,14 @@ export const LEGAL_DOCUMENTS: Array<LegalDocument> = [
       {
         heading: 'Cryptocurrency Disclaimer',
         content: [
-          'Cryptocurrency data displayed through the Platform (sourced via Binance through TwelveData) is subject to high volatility and additional risks. Cryptocurrency markets operate 24/7 and prices can change rapidly. The data displayed may not reflect the most current prices across all exchanges.',
+          'Cryptocurrency quotes come from Coinbase Exchange or Twelve Data, depending on the trading pair and feed availability. Cryptocurrency markets operate 24/7 and prices can change rapidly. The data displayed may not reflect the most current prices across all exchanges.',
           'Cryptocurrency investments carry a high degree of risk, including the risk of total loss. We do not endorse or recommend any particular cryptocurrency.',
         ],
       },
       {
-        heading: 'Third-Party Data Provider',
+        heading: 'Third-Party Data Providers',
         content: [
-          "Financial data is provided by TwelveData (twelvedata.com). Each provider's terms of service and data usage policies apply to the data we display. We are not responsible for the accuracy, availability, or completeness of data provided by TwelveData or any other third-party data source.",
+          "Financial data comes from Twelve Data (twelvedata.com) and Coinbase Exchange (coinbase.com). Each provider's terms of service and data usage policies apply to the data we display. We are not responsible for the accuracy, availability, or completeness of data provided by these or other third-party data sources.",
         ],
       },
     ],
@@ -410,7 +410,7 @@ export const LEGAL_DOCUMENTS: Array<LegalDocument> = [
     shortTitle: 'Third-Party',
     icon: Link2,
     category: 'data',
-    lastUpdated: 'November 2026',
+    lastUpdated: 'December 14, 2026',
     effectiveDate: 'July 2, 2026',
     sections: [
       {
@@ -420,10 +420,10 @@ export const LEGAL_DOCUMENTS: Array<LegalDocument> = [
         ],
       },
       {
-        heading: 'Financial Market Data — TwelveData',
+        heading: 'Financial Market Data — Twelve Data and Coinbase Exchange',
         content: [
-          "Real-time and historical market data is provided by TwelveData (twelvedata.com). This includes stock prices, cryptocurrency prices, trade data, and derived calculations. TwelveData's data is sourced from various exchanges and data providers. Use of this data is subject to TwelveData's terms of service.",
-          'We track a curated set of symbols spanning stocks and cryptocurrency pairs. Data is received via WebSocket connection for real-time updates.',
+          'Twelve Data (twelvedata.com) provides stock quotes and historical market data. Stock prices may update at intervals.',
+          'Coinbase Exchange (coinbase.com) streams prices for supported cryptocurrency pairs. Scrollr uses Twelve Data for other pairs and when the Coinbase Exchange feed is unavailable or out of date.',
         ],
       },
       {

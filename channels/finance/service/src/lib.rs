@@ -468,7 +468,14 @@ fn generate_google_finance_link(symbol: &str, exchange: Option<&str>) -> String 
     }
 }
 
-/// Startup and new demand only need missing exchanges. The daily pass
+fn stock_exchange(symbol: &str, data: TwelveDataStocksResponse) -> anyhow::Result<Option<String>> {
+    anyhow::ensure!(data.status == "ok", "Unsuccessful stock lookup");
+    Ok(data.data.into_iter()
+        .find(|row| row.symbol == symbol && !row.exchange.trim().is_empty())
+        .map(|row| row.exchange))
+}
+
+/// Startup and new demand only need missing links. The daily pass
 /// verifies existing rows too. A failed lookup must not clear good metadata.
 async fn fetch_exchange_metadata(state: FinanceState, verify: bool) {
     let symbols = if verify {
@@ -486,12 +493,9 @@ async fn fetch_exchange_metadata(state: FinanceState, verify: bool) {
                 ("symbol", symbol.as_str()), ("country", "United States"), ("apikey", &state.api_key),
             ]);
             let result = rest_poller::CREDITS.single(request).await
-                .and_then(|v| Ok(serde_json::from_value::<TwelveDataStocksResponse>(v)?));
+                .and_then(|v| stock_exchange(&symbol, serde_json::from_value(v)?));
             match result {
-                Ok(data) => match data.data.into_iter().find(|row| row.symbol == symbol) {
-                    Some(row) => Some(row.exchange),
-                    None => continue,
-                },
+                Ok(exchange) => exchange,
                 Err(e) => {
                     warn!("TwelveData metadata for {symbol}: {e}");
                     continue;
@@ -504,6 +508,49 @@ async fn fetch_exchange_metadata(state: FinanceState, verify: bool) {
         ).await {
             warn!("Storing metadata for {symbol}: {e}");
         }
+    }
+}
+
+#[cfg(test)]
+mod metadata_tests {
+    use super::*;
+
+    #[test]
+    fn etf_without_a_stock_match_gets_a_search_link_but_errors_are_not_cached() {
+        let response = serde_json::from_str(
+            r#"{"status":"ok","data":[{"symbol":"VOOG","exchange":"NYSE"}]}"#,
+        ).unwrap();
+        let exchange = stock_exchange("VOO", response).unwrap();
+        assert_eq!(exchange, None);
+        assert_eq!(
+            generate_google_finance_link("VOO", exchange.as_deref()),
+            "https://www.google.com/search?q=VOO+stock"
+        );
+        let error = serde_json::from_str(r#"{"status":"error","data":[]}"#).unwrap();
+        assert!(stock_exchange("VOO", error).is_err());
+    }
+
+    #[tokio::test]
+    async fn cached_etf_skips_startup_and_can_be_upgraded_by_daily_verification() {
+        let Ok(url) = std::env::var("TEST_DATABASE_URL") else { return };
+        let pool = Arc::new(sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1).connect(&url).await.unwrap());
+        sqlx::raw_sql("CREATE TEMP TABLE tracked_symbols (
+            symbol varchar(30), exchange varchar(20), link varchar(255), is_enabled boolean
+        ); INSERT INTO tracked_symbols VALUES ('VOO', NULL, NULL, true)")
+            .execute(&*pool).await.unwrap();
+        assert_eq!(get_symbols_without_exchange(pool.clone()).await, ["VOO"]);
+        let fallback = generate_google_finance_link("VOO", None);
+        update_symbol_exchange_link(pool.clone(), "VOO", None, &fallback).await.unwrap();
+        assert!(get_symbols_without_exchange(pool.clone()).await.is_empty());
+        let read = "SELECT exchange, link FROM tracked_symbols WHERE symbol = 'VOO'";
+        let cached: (Option<String>, String) = sqlx::query_as(read).fetch_one(&*pool).await.unwrap();
+        assert_eq!(cached, (None, fallback.clone()));
+        let direct = generate_google_finance_link("VOO", Some("NYSEARCA"));
+        update_symbol_exchange_link(pool.clone(), "VOO", Some("NYSEARCA"), &direct).await.unwrap();
+        update_symbol_exchange_link(pool.clone(), "VOO", None, &fallback).await.unwrap();
+        let verified: (String, String) = sqlx::query_as(read).fetch_one(&*pool).await.unwrap();
+        assert_eq!(verified, ("NYSEARCA".into(), direct));
     }
 }
 

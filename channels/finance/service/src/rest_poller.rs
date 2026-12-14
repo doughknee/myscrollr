@@ -30,6 +30,7 @@ use crate::{
 const MINUTE: Duration = Duration::from_secs(60);
 const TICK: Duration = Duration::from_secs(20);
 const BATCH: usize = 15;
+const BATCH_RETRY: Duration = Duration::from_secs(60 * 60);
 
 pub(crate) fn enabled() -> bool {
     std::env::var("FINANCE_PRICE_MODE").is_ok_and(|s| s.trim().eq_ignore_ascii_case("rest"))
@@ -276,11 +277,28 @@ fn batch_rejected(data: &Value) -> bool {
     data["status"] == "error" || data.get("price").is_some() || data.get("close").is_some()
 }
 
+#[derive(Default)]
+struct BatchMode {
+    singles_until: Option<Instant>,
+}
+
+impl BatchMode {
+    fn singles(&self) -> bool {
+        self.singles_until
+            .is_some_and(|until| Instant::now() < until)
+    }
+
+    fn rejected(&mut self) {
+        self.singles_until = Some(Instant::now() + BATCH_RETRY);
+        warn!("TwelveData rejected a batch, using paced singles for one hour");
+    }
+}
+
 async fn poll(
     state: &FinanceState,
     symbols: &[String],
     covered: &watch::Receiver<Vec<String>>,
-    singles: &mut bool,
+    mode: &mut BatchMode,
     quote: bool,
 ) -> Result<()> {
     let path = if quote { "quote" } else { "price" };
@@ -296,8 +314,7 @@ async fn poll(
     if rows.is_empty() && symbols.len() > 1 && batch_rejected(&data) {
         // Some plans reject multi-symbol calls. Charge the failed attempt,
         // then issue ordinary, separately paced singles from the next turn.
-        warn!("TwelveData rejected batch prices, switching to single requests");
-        *singles = true;
+        mode.rejected();
     }
     ensure!(
         !rows.is_empty(),
@@ -322,12 +339,16 @@ pub(crate) async fn run_with_clock(
     now: impl Fn() -> DateTime<Utc>,
 ) {
     let mut rotation = Rotation::default();
-    let mut singles = false;
+    let mut mode = BatchMode::default();
     let limit = CREDITS.limit;
     info!("TwelveData REST enabled, shared limit {limit} credits/min");
     loop {
         let started = Instant::now();
-        let size = if singles { 1 } else { CREDITS.batch_size() };
+        let size = if mode.singles() {
+            1
+        } else {
+            CREDITS.batch_size()
+        };
         let demand = active.borrow().clone();
         let mut symbols = rotation.next(&demand, &covered.borrow(), fast_market(now()), size);
         health.lock().await.active_symbols_count = demand.len();
@@ -350,7 +371,7 @@ pub(crate) async fn run_with_clock(
             // not a successful HTTP response. Keep the readiness bridge fresh.
             Ok("idle")
         } else {
-            poll(&state, &symbols, &covered, &mut singles, quote_turn(now()))
+            poll(&state, &symbols, &covered, &mut mode, quote_turn(now()))
                 .await
                 .map(|_| "polling")
         };
@@ -370,7 +391,7 @@ pub(crate) async fn run_with_clock(
                 }
             }
         }
-        let interval = if singles && !symbols.is_empty() {
+        let interval = if mode.singles() && !symbols.is_empty() {
             MINUTE.div_f64(limit as f64)
         } else {
             TICK
@@ -508,6 +529,20 @@ mod tests {
         }
         assert_eq!(budget(Some("12")), 12);
         assert_eq!(budget(Some("55")), 45);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn batch_mode_recovers_without_a_restart_and_can_back_off_again() {
+        let mut mode = BatchMode::default();
+        assert!(!mode.singles());
+        for _ in 0..2 {
+            mode.rejected();
+            assert!(mode.singles());
+            time::advance(Duration::from_secs(3599)).await;
+            assert!(mode.singles());
+            time::advance(Duration::from_secs(1)).await;
+            assert!(!mode.singles());
+        }
     }
 
     #[tokio::test(start_paused = true)]

@@ -320,9 +320,11 @@ pub async fn get_trades(pool: Arc<PgPool>) -> Result<Vec<DatabaseTradeData>> {
     Ok(data)
 }
 
-/// Returns symbols where exchange is NULL (need metadata fetch).
+/// A fallback link records a successful lookup with no exchange match.
+/// Leave those rows to the daily verification pass.
 pub async fn get_symbols_without_exchange(pool: Arc<PgPool>) -> Vec<String> {
-    let statement = "SELECT symbol FROM tracked_symbols WHERE exchange IS NULL AND is_enabled = TRUE";
+    let statement = "SELECT symbol FROM tracked_symbols
+        WHERE exchange IS NULL AND NULLIF(btrim(link), '') IS NULL AND is_enabled = TRUE";
     let res: Result<Vec<(String,)>, sqlx::Error> = async {
         let mut connection = pool.acquire().await?;
         let data = query_as(statement).fetch_all(&mut *connection).await?;
@@ -345,7 +347,9 @@ pub async fn update_symbol_exchange_link(
     exchange: Option<&str>,
     link: &str,
 ) -> Result<()> {
-    let statement = "UPDATE tracked_symbols SET exchange = $1, link = $2 WHERE symbol = $3";
+    // A no-match on daily verification must not erase a known exchange.
+    let statement = "UPDATE tracked_symbols SET exchange = $1, link = $2
+        WHERE symbol = $3 AND ($1::text IS NOT NULL OR exchange IS NULL)";
     let mut connection = pool.acquire().await?;
     query(statement)
         .bind(exchange)
