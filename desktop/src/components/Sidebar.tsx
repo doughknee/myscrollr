@@ -143,8 +143,9 @@ interface SidebarProps {
   tier: SubscriptionTier;
   /** The account may start the cardless trial: the Uplink row says "14d free". */
   trialEligible?: boolean;
-  /** On the cardless trial: still offered Uplink in the rail (nothing paid yet). */
-  cardlessTrial?: boolean;
+  /** Offer the Uplink row in the rail: the account can still buy (Free,
+   *  cardless trial, canceled — lib/upgrade `uplinkState`). Default: Free tier. */
+  offerUplink?: boolean;
   /** Optional explicit delivery health (used by tests); when omitted, the leaf
    *  account menu computes health from `deliveryMode` on a visibility-paused 5s tick. */
   health?: DeliveryHealth;
@@ -242,7 +243,7 @@ const Sidebar = memo(function Sidebar({
   activeItem,
   tier,
   trialEligible = false,
-  cardlessTrial = false,
+  offerUplink: offerUplinkProp,
   health,
   deliveryMode = "polling",
   sources,
@@ -333,7 +334,7 @@ const Sidebar = memo(function Sidebar({
 
   const slotCap = getMaxWidgets(tier);
   // The rail offers Uplink only to accounts that have not paid for it.
-  const offerUplink = !!onNavigateToUplink && (tier === "free" || cardlessTrial);
+  const offerUplink = !!onNavigateToUplink && (offerUplinkProp ?? tier === "free");
 
   return (
     <aside

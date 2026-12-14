@@ -202,7 +202,8 @@ export default function UpgradeModal({
           <button
             type="button"
             onClick={onReplace}
-            className="cursor-pointer text-ui-meta font-medium text-fg-3 hover:text-fg hover:underline"
+            disabled={busy !== null}
+            className="cursor-pointer text-ui-meta font-medium text-fg-3 hover:text-fg hover:underline disabled:cursor-not-allowed disabled:opacity-60"
           >
             Replace a widget instead
           </button>
@@ -210,7 +211,8 @@ export default function UpgradeModal({
             <button
               type="button"
               onClick={onComparePlans}
-              className="flex cursor-pointer items-center gap-1 text-ui-meta font-semibold text-accent hover:underline"
+              disabled={busy !== null}
+              className="flex cursor-pointer items-center gap-1 text-ui-meta font-semibold text-accent hover:underline disabled:cursor-not-allowed disabled:opacity-60"
             >
               Compare Free vs Uplink <ArrowRight size={13} aria-hidden />
             </button>

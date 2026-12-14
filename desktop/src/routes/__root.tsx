@@ -105,7 +105,7 @@ import { useToggleOnTicker } from "../hooks/useToggleOnTicker";
 import { isOnTicker } from "../utils/tickerMembership";
 import { queryKeys } from "../api/queries";
 import { getValidToken } from "../auth";
-import { expectedTier, isEntitlementEvent, tokenGrantsExpectedTier, upgradeWatchActive } from "../lib/upgrade";
+import { expectedTier, isEntitlementEvent, tokenGrantsExpectedTier, upgradeWatchActive, uplinkState } from "../lib/upgrade";
 
 // CDC
 import { useShellDashboard, useShellWidgetPolling } from "../hooks/useShellPolling";
@@ -1110,7 +1110,7 @@ function RootLayout() {
               activeItem={route.activeItem}
               tier={auth.tier}
               trialEligible={subscriptionInfo?.trial_eligible === true}
-              cardlessTrial={subscriptionInfo?.cardless_trial === true}
+              offerUplink={uplinkState(auth.tier, subscriptionInfo) !== "member"}
               deliveryMode={deliveryMode}
               sources={sidebarSources}
               onNavigateHome={handleNavigateToFeed}

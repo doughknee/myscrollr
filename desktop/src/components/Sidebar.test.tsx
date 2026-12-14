@@ -24,7 +24,7 @@ function renderSidebar(opts: {
   collapsed?: boolean;
   health?: DeliveryHealth;
   trialEligible?: boolean;
-  cardlessTrial?: boolean;
+  offerUplink?: boolean;
 }) {
   const onNavigateToUplink = vi.fn();
   const onNavigateToMarketplace = vi.fn();
@@ -54,7 +54,7 @@ function renderSidebar(opts: {
         activeItem=""
         tier={opts.tier}
         trialEligible={opts.trialEligible}
-        cardlessTrial={opts.cardlessTrial}
+        offerUplink={opts.offerUplink}
         onNavigateToUplink={onNavigateToUplink}
         health={
           opts.health ?? {
@@ -105,7 +105,7 @@ describe("Sidebar Uplink row", () => {
     expect(screen.getByRole("button", { name: /Uplink/ })).toBeInTheDocument();
     expect(screen.queryByText("14d free")).toBeNull();
     cleanup();
-    renderSidebar({ tier: "uplink_ultimate", sourceCount: 1, cardlessTrial: true });
+    renderSidebar({ tier: "uplink_ultimate", sourceCount: 1, offerUplink: true });
     expect(screen.getByRole("button", { name: /Uplink/ })).toBeInTheDocument();
   });
 
