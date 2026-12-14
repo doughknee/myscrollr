@@ -30,11 +30,12 @@ const CardlessTrialDays = 14
 const TrialExpiryInterval = 10 * time.Minute
 
 // desktopCheckoutPriceEnv maps the desktop's plan choice to the env var
-// holding the Unlimited price. An unset price means the plan is not on sale
-// yet: the handler answers 503 and the desktop opens the website instead.
+// holding that price: the same two prices the website sells, one source of
+// truth. Unset (a dev stack without Stripe) answers 503, and the desktop
+// opens the website instead.
 var desktopCheckoutPriceEnv = map[string]string{
-	"annual":  "STRIPE_PRICE_UNLIMITED_ANNUAL",
-	"monthly": "STRIPE_PRICE_UNLIMITED_MONTHLY",
+	"annual":  "STRIPE_PRICE_ANNUAL",
+	"monthly": "STRIPE_PRICE_MONTHLY",
 }
 
 // HandleDesktopCheckout answers POST /users/me/subscription/desktop-checkout
@@ -68,12 +69,12 @@ func HandleDesktopCheckout(c *fiber.Ctx) error {
 		})
 	}
 	priceID := os.Getenv(envName)
-	if priceID == "" {
+	plan, onSale := purchasablePlan(priceID)
+	if !onSale {
 		return c.Status(fiber.StatusServiceUnavailable).JSON(platform.ErrorResponse{
 			Status: "error", Error: "Checkout is not available from the app yet",
 		})
 	}
-	plan := planFromPriceID(priceID)
 
 	var existingPlan, existingStatus string
 	var isLifetime bool

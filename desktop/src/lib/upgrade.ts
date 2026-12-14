@@ -81,13 +81,11 @@ export function startTrial(): Promise<{ trial_ends_at: string; tier: string }> {
  * mismatch means the token predates a change and must be refreshed.
  */
 export function expectedTier(sub: SubscriptionInfo): SubscriptionTier {
-  if (sub.status === "trialing") return "uplink_ultimate";
+  if (sub.lifetime || sub.status === "trialing") return "uplink_ultimate";
   if (sub.plan === "free" || sub.status === "none") return "free";
-  if (sub.lifetime || sub.plan === "lifetime" || sub.plan.startsWith("ultimate") || sub.plan.startsWith("unlimited")) {
-    return "uplink_ultimate";
-  }
-  if (sub.plan.startsWith("pro")) return "uplink_pro";
-  return "uplink";
+  // Every paid plan, legacy ones included, grants Ultimate (tierForPlan in
+  // api/internal/billing/stripe_webhook_decisions.go).
+  return "uplink_ultimate";
 }
 
 /** True for core's `entitlement` SSE event (a purchase, cancel or trial). */

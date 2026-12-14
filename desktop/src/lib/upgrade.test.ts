@@ -69,12 +69,11 @@ describe("expectedTier", () => {
   it.each([
     [sub("free", "none"), "free"],
     [sub("free", "trialing"), "uplink_ultimate"], // the cardless trial
-    [sub("unlimited_annual", "active"), "uplink_ultimate"],
-    [sub("unlimited_monthly", "canceling"), "uplink_ultimate"],
-    [sub("ultimate_monthly", "active"), "uplink_ultimate"],
+    [sub("annual", "active"), "uplink_ultimate"],
+    [sub("monthly", "canceling"), "uplink_ultimate"],
+    [sub("ultimate_monthly", "active"), "uplink_ultimate"], // legacy
+    [sub("pro_annual", "past_due"), "uplink_ultimate"], // legacy
     [sub("lifetime", "active", true), "uplink_ultimate"],
-    [sub("pro_annual", "active"), "uplink_pro"],
-    [sub("annual", "active"), "uplink"],
   ])("%o → %s", (s, tier) => {
     expect(expectedTier(s)).toBe(tier);
   });

@@ -154,7 +154,7 @@ func TestIntegrationTrialExpiryKeepsPurchasedUltimate(t *testing.T) {
 	const sub = "user_trial_bought"
 	testsupport.MustExec(t, `INSERT INTO user_preferences (logto_sub, trial_started_at, trial_ends_at)
 	             VALUES ($1, now() - interval '15 days', now() - interval '1 day')`, sub)
-	seedStripeCustomer(t, sub, "cus_trial_bought", "unlimited_annual", "active", false)
+	seedStripeCustomer(t, sub, "cus_trial_bought", "annual", "active", false)
 
 	billing.RunTrialExpiryPass(context.Background())
 	if got := stub.removedRoles(); len(got) != 0 {
@@ -167,7 +167,7 @@ func TestIntegrationTrialExpiryKeepsPurchasedUltimate(t *testing.T) {
 
 func TestIntegrationDesktopCheckoutRefusesActiveSubscriber(t *testing.T) {
 	setupIntegrationDB(t)
-	t.Setenv("STRIPE_PRICE_UNLIMITED_ANNUAL", "price_unl_annual_it")
+	t.Setenv("STRIPE_PRICE_ANNUAL", "price_unl_annual_it")
 	const sub = "user_dc_active"
 	seedStripeCustomer(t, sub, "cus_dc_active", "annual", "active", false)
 	app := asUser("POST", "/users/me/subscription/desktop-checkout", sub, billing.HandleDesktopCheckout)
@@ -202,7 +202,7 @@ func TestIntegrationSubscriptionEndKeepsRunningTrial(t *testing.T) {
 	const sub = "user_trial_sub_end"
 	testsupport.MustExec(t, `INSERT INTO user_preferences (logto_sub, trial_started_at, trial_ends_at)
 	             VALUES ($1, now() - interval '2 days', now() + interval '12 days')`, sub)
-	seedStripeCustomer(t, sub, "cus_trial_sub_end", "unlimited_annual", "active", false)
+	seedStripeCustomer(t, sub, "cus_trial_sub_end", "annual", "active", false)
 	for i, w := range []string{"sports_nfl", "finance_stocks", "news_bbc", "sports_nba"} {
 		testsupport.MustExec(t, `INSERT INTO user_widgets (logto_sub, widget_type, enabled, config, created_at)
 		             VALUES ($1, $2, true, '{}', now() + make_interval(secs => $3))`, sub, w, i)

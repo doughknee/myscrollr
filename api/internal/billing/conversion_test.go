@@ -69,12 +69,12 @@ func TestTrialExpiryAction(t *testing.T) {
 		{"no purchase", billingRow{}, true, "free"},
 		{"customer row only", billingRow{Exists: true, Plan: "free", Status: "active"}, true, "free"},
 		{"lifetime keeps everything", billingRow{Exists: true, Plan: "lifetime", Status: "active", Lifetime: true}, false, ""},
-		{"bought Unlimited", billingRow{Exists: true, Plan: "unlimited_annual", Status: "active"}, false, ""},
-		{"bought Ultimate", billingRow{Exists: true, Plan: "ultimate_monthly", Status: "active"}, false, ""},
+		// Every paid plan grants Ultimate now (tierForPlan), legacy ones too.
+		{"bought Uplink annual", billingRow{Exists: true, Plan: "annual", Status: "active"}, false, ""},
+		{"legacy Ultimate", billingRow{Exists: true, Plan: "ultimate_monthly", Status: "active"}, false, ""},
 		{"Stripe trial keeps Ultimate", billingRow{Exists: true, Plan: "annual", Status: "trialing"}, false, ""},
-		{"bought Uplink", billingRow{Exists: true, Plan: "annual", Status: "active"}, true, tierUplink},
-		{"Pro in dunning", billingRow{Exists: true, Plan: "pro_monthly", Status: "past_due"}, true, tierPro},
-		{"Uplink canceling", billingRow{Exists: true, Plan: "monthly", Status: "canceling"}, true, tierUplink},
+		{"legacy Pro in dunning", billingRow{Exists: true, Plan: "pro_monthly", Status: "past_due"}, false, ""},
+		{"monthly canceling", billingRow{Exists: true, Plan: "monthly", Status: "canceling"}, false, ""},
 		{"ended subscription", billingRow{Exists: true, Plan: "free", Status: "canceled"}, true, "free"},
 	}
 	for _, tt := range tests {
@@ -98,7 +98,7 @@ func TestWithCardlessTrial(t *testing.T) {
 	}
 
 	// A paid plan is reported as it is, trial or not.
-	got = withCardlessTrial(platform.SubscriptionResponse{Plan: "unlimited_annual", Status: "active"}, running, false, now)
+	got = withCardlessTrial(platform.SubscriptionResponse{Plan: "annual", Status: "active"}, running, false, now)
 	if got.Status != "active" || got.CardlessTrial {
 		t.Errorf("paid plan = %+v, want untouched", got)
 	}
@@ -109,23 +109,10 @@ func TestWithCardlessTrial(t *testing.T) {
 	}
 }
 
-func TestUnlimitedPlansAreUltimate(t *testing.T) {
-	t.Setenv("STRIPE_PRICE_UNLIMITED_ANNUAL", "price_unl_annual")
-	t.Setenv("STRIPE_PRICE_UNLIMITED_MONTHLY", "price_unl_monthly")
-	for price, plan := range map[string]string{"price_unl_annual": "unlimited_annual", "price_unl_monthly": "unlimited_monthly"} {
-		if got := planFromPriceID(price); got != plan {
-			t.Errorf("planFromPriceID(%s) = %q, want %q", price, got, plan)
-		}
-		if tierForPlan(plan) != tierUltimate || decideCheckoutTier("active", plan) != tierUltimate {
-			t.Errorf("%s does not grant Ultimate", plan)
-		}
-	}
-}
-
 // The request checks that need no database or Stripe.
 func TestHandleDesktopCheckoutRefusals(t *testing.T) {
-	t.Setenv("STRIPE_PRICE_UNLIMITED_ANNUAL", "")
-	t.Setenv("STRIPE_PRICE_UNLIMITED_MONTHLY", "")
+	t.Setenv("STRIPE_PRICE_ANNUAL", "")
+	t.Setenv("STRIPE_PRICE_MONTHLY", "")
 	app := fiber.New()
 	app.Post("/anon", HandleDesktopCheckout)
 	app.Post("/me", func(c *fiber.Ctx) error {
