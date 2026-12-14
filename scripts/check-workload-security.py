@@ -59,7 +59,7 @@ rollout = next(step for step in steps if step.get("id") == "rollout")["run"]
 with tempfile.TemporaryDirectory() as directory:
     work = Path(directory)
     pins = work / "pins"
-    pins.write_text("\n".join(name + "=registry.digitalocean.com/scrollr/" + name + ":sha-previous"
+    pins.write_text("\n".join(name + "=ghcr.io/doughknee/scrollr/" + name + ":sha-previous"
                               for name in ["core-api", *allowed]))
     source = rollout.replace("/tmp/live-images.env", pins.as_posix())
     source = source.replace("${{ needs.detect-changes.outputs.image-tag }}", "sha-candidate")
@@ -92,7 +92,7 @@ kubectl() {
         (work / "restarts").write_text("")
         subprocess.run([bash, "-c", mock + source], cwd=root, check=True,
                        env={**os.environ, "MODE": mode, "TESTDIR": work.as_posix(),
-                            "REGISTRY": "registry.digitalocean.com/scrollr"})
+                            "REGISTRY": "ghcr.io/doughknee/scrollr"})
         count = len((work / "restarts").read_text().splitlines())
         assert count == (5 if mode == "unchanged" else 0), (mode, count)
 print("Five workload boundaries, deployment ordering, cleanup and full-template rollback verified")

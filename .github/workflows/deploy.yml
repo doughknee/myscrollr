@@ -35,7 +35,7 @@ on:
         default: "all"
 
 env:
-  REGISTRY: registry.digitalocean.com/scrollr
+  REGISTRY: ghcr.io/doughknee/scrollr
 
 jobs:
   # ── Detect which services changed ──────────────────────────────
@@ -187,6 +187,9 @@ jobs:
   build:
     needs: detect-changes
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     strategy:
       fail-fast: false
       matrix:
@@ -220,12 +223,6 @@ jobs:
         if: matrix.changed == 'true'
         with:
           ref: ${{ needs.detect-changes.outputs.checkout-sha }}
-
-      - name: Install doctl
-        if: matrix.changed == 'true'
-        uses: digitalocean/action-doctl@3cb3953159719656269e044e0e24ca16dd2a690f # v2 (v2.5.2)
-        with:
-          token: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
 
       - name: Validate website build env
         if: matrix.changed == 'true' && matrix.service == 'website'
@@ -291,9 +288,11 @@ jobs:
             fi
           done
 
-      - name: Log in to DOCR
+      - name: Log in to GHCR
         if: matrix.changed == 'true'
-        run: doctl registry login --expiry-seconds 600
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
 
       - name: Build and push
         if: matrix.changed == 'true'
