@@ -621,31 +621,42 @@ func DeleteWidget(c *fiber.Ctx) error {
 // lower tier. Local utility widgets live client-side and are enforced
 // by the desktop cap-gate, not here.
 //
-// Returns nothing — failures are logged but do not propagate, because
-// the webhook handler's primary job (role assignment, DB status update)
-// must complete even if a prune fails.
-func PruneWidgetsForTier(ctx context.Context, logtoSub, tier string) {
+// Failures are logged and returned. A webhook ignores the error (its
+// primary job, role assignment and the DB status update, must complete);
+// the trial expiry pass returns it so the next pass retries.
+func PruneWidgetsForTier(ctx context.Context, logtoSub, tier string) error {
+	return PruneWidgetsForTierWith(ctx, platform.DBPool, logtoSub, tier)
+}
+
+// PruneWidgetsForTierWith is PruneWidgetsForTier on the caller's
+// connection: a billing lock holder passes the connection holding the lock,
+// so it never waits on a second pooled one.
+func PruneWidgetsForTierWith(ctx context.Context, q platform.Querier, logtoSub, tier string) error {
 	max := MaxWidgetsForTier(tier)
 	if max == nil {
-		return // unlimited slots — nothing to prune
+		return nil // unlimited slots — nothing to prune
 	}
-	widgets, err := platform.GetUserWidgets(logtoSub) // ordered created_at ASC
+	widgets, err := platform.GetUserWidgetsWith(ctx, q, logtoSub) // ordered created_at ASC
 	if err != nil {
 		log.Printf("[Prune] Failed to list widgets for %s: %v", logtoSub, err)
-		return
+		return fmt.Errorf("list widgets: %w", err)
 	}
 	_, pruned := partitionWidgetsForCap(widgets, *max)
 	if len(pruned) == 0 {
-		return
+		return nil
 	}
 
+	var firstErr error
 	for _, ch := range pruned {
-		_, err := platform.DBPool.Exec(ctx, `
+		_, err := q.Exec(ctx, `
 			UPDATE user_widgets SET enabled = false, updated_at = now()
 			WHERE logto_sub = $1 AND widget_type = $2
 		`, logtoSub, ch.WidgetType)
 		if err != nil {
 			log.Printf("[Prune] Failed to disable %s/%s: %v", logtoSub, ch.WidgetType, err)
+			if firstErr == nil {
+				firstErr = fmt.Errorf("disable %s: %w", ch.WidgetType, err)
+			}
 			continue
 		}
 		log.Printf("[Prune] Disabled %s/%s: tier %s allows %d widget slots", logtoSub, ch.WidgetType, tier, *max)
@@ -656,6 +667,7 @@ func PruneWidgetsForTier(ctx context.Context, logtoSub, tier string) {
 	events.NotifyTopicSubscriptionChange(logtoSub)
 	platform.InvalidateDashboardCache(logtoSub)
 	platform.InvalidateOverviewCache(ctx, logtoSub)
+	return firstErr
 }
 
 // partitionWidgetsForCap splits a created_at-ascending widget list into

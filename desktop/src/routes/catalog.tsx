@@ -196,10 +196,22 @@ function CatalogPage() {
   const [trialRefused, setTrialRefused] = useState(false);
   const trialEligible = subscriptionInfo?.trial_eligible === true && !trialRefused;
 
+  // The widget panel is a native <dialog> opened with showModal(): it sits
+  // in the top layer and makes everything else inert, whatever the
+  // z-index. So the panel closes before the upgrade modal opens, or the
+  // modal shows but cannot be clicked.
+  const openUpsell = useCallback(
+    (item: CatalogItem | null) => {
+      if (search.widget) setOpen(null);
+      setUpsell({ item });
+    },
+    [search.widget, setOpen],
+  );
+
   const onUpgrade = useCallback(() => {
     if (!authenticated) void openCheckout("annual", false);
-    else setUpsell({ item: null });
-  }, [authenticated]);
+    else openUpsell(null);
+  }, [authenticated, openUpsell]);
   const onRequestWidget = useCallback(
     () => void navigate({ to: "/support" }),
     [navigate],
@@ -250,12 +262,12 @@ function CatalogPage() {
         return;
       }
       if (tierLocked || slotLocked) {
-        setUpsell({ item });
+        openUpsell(item);
         return;
       }
       void addWidget(item);
     },
-    [addWidget, authenticated, lockedFor, setOpen],
+    [addWidget, authenticated, lockedFor, setOpen, openUpsell],
   );
 
   const onTrial = useCallback(async () => {
@@ -271,10 +283,15 @@ function CatalogPage() {
       return;
     }
     // Pull the new tier into the token before adding: the server checks
-    // the page limit against it.
-    await refreshEntitlement?.();
+    // the page limit against it. If that failed, adding now would only hit
+    // the old limit; the shell's focus/poll checks catch up shortly.
+    const refreshed = (await refreshEntitlement?.().catch(() => false)) ?? false;
     const item = upsell?.item;
     setUpsell(null);
+    if (!refreshed) {
+      toast("Your trial has started. Unlimited turns on here in a moment — then add it again.");
+      return;
+    }
     if (item && !addedIds.has(item.id)) await addWidget(item);
   }, [refreshEntitlement, upsell, addedIds, addWidget]);
 
@@ -418,7 +435,7 @@ function CatalogPage() {
         authenticated={authenticated}
         related={related}
         onClose={() => setOpen(null)}
-        onAdd={(item) => void addWidget(item)}
+        onAdd={handleAdd}
         onRemove={(item) => {
           void removeWidget(item);
           setOpen(null);
@@ -427,7 +444,7 @@ function CatalogPage() {
           void navigate({ to: "/widget/$id", params: { id: item.id } });
         }}
         onSignIn={onLogin}
-        onUpgrade={() => (authenticated ? setUpsell({ item: openItem }) : onUpgrade())}
+        onUpgrade={() => (authenticated ? openUpsell(openItem) : onUpgrade())}
         onPick={setOpen}
       />
 

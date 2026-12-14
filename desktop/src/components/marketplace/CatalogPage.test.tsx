@@ -41,7 +41,7 @@ const api = vi.hoisted(() => ({
 const up = vi.hoisted(() => ({
   startTrial: vi.fn(async () => ({ trial_ends_at: "2026-12-28T00:00:00Z", tier: "uplink_ultimate" })),
   openCheckout: vi.fn(async () => "checkout" as const),
-  refresh: vi.fn(async () => {}),
+  refresh: vi.fn(async () => true),
 }));
 vi.mock("../../lib/upgrade", async (importOriginal) => {
   const mod = await importOriginal<typeof import("../../lib/upgrade")>();
@@ -480,6 +480,16 @@ describe("upgrade at the cap", () => {
     expect(api.create).not.toHaveBeenCalled();
   });
 
+  it("a trial whose token refresh fails does not try the 4th widget", async () => {
+    up.refresh.mockResolvedValueOnce(false);
+    mount("/catalog?kind=sports", { tier: "free", widgets: full, trialEligible: true });
+    fireEvent.click(await screen.findByRole("button", { name: "Add NHL" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Try Unlimited free for 14 days" }));
+    await waitFor(() => expect(up.refresh).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /Keep your current widgets/ })).toBeNull());
+    expect(api.create).not.toHaveBeenCalled();
+  });
+
   it("a trial the server refuses switches the modal to paying", async () => {
     const { ApiError } = await import("../../api/client");
     up.startTrial.mockRejectedValueOnce(new ApiError(409, "Your free trial has already been used"));
@@ -489,6 +499,28 @@ describe("upgrade at the cap", () => {
     expect(await screen.findByRole("tab", { name: "Annual · $59/yr" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Try Unlimited free for 14 days" })).toBeNull();
     expect(api.create).not.toHaveBeenCalled();
+  });
+
+  it("from the widget panel, Upgrade closes the panel so the modal can be used", async () => {
+    // jsdom has no <dialog>.showModal; the panel is a modal dialog.
+    HTMLDialogElement.prototype.showModal = function () {
+      this.setAttribute("open", "");
+    };
+    const { router } = mount("/catalog?kind=sports&widget=sports_nhl", {
+      tier: "free",
+      widgets: full,
+      trialEligible: true,
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Upgrade for more pages" }));
+    // The panel (a showModal() dialog that makes everything else inert) closes…
+    await waitFor(() => expect(router.state.location.search).not.toHaveProperty("widget"));
+    // (after its exit animation, the dialog leaves the DOM and the top layer)
+    await waitFor(() => expect(document.querySelector("dialog[open]")).toBeNull());
+    // …and the upgrade modal, named for the widget, works.
+    const dialog = await screen.findByRole("dialog", { name: /Keep your current widgets — add NHL too/ });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Try Unlimited free for 14 days" }));
+    await waitFor(() => expect(api.create).toHaveBeenCalled());
+    expect((api.create.mock.calls[0] as unknown[])[0]).toBe("sports_nhl");
   });
 
   it("under the cap, + still adds directly", async () => {

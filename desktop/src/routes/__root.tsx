@@ -515,11 +515,14 @@ function RootLayout() {
   const [subscriptionInfo, setSubscriptionInfo] = useState<SubscriptionInfo | null>(null);
   const lastSubFetchAtRef = useRef(0);
 
-  const refreshSubscription = useCallback(async () => {
+  // Resolves true when this window's token carries the tier the
+  // subscription grants, false when it could not get there (offline, or the
+  // token refresh failed): callers must not act as if Unlimited is on.
+  const refreshSubscription = useCallback(async (): Promise<boolean> => {
     if (!auth.authenticated) {
       lastSubFetchAtRef.current = 0;
       setSubscriptionInfo(null);
-      return;
+      return false;
     }
     try {
       const sub = await fetchSubscription();
@@ -528,14 +531,16 @@ function RootLayout() {
 
       // Super users get their tier from the Logto role, not from Stripe.
       // Skip mismatch detection — they have no subscription to compare against.
-      if (auth.tier === "super_user") return;
+      if (auth.tier === "super_user") return true;
 
       // Detect tier mismatch: the JWT may still carry stale roles after a
       // subscription change.  Force a token refresh so the new Logto roles
       // propagate to the JWT, which updates tier / SSE / enforcement.
       const expected = expectedTier(sub);
       if (auth.tier !== expected) {
-        await getValidToken(true);   // force refresh — writes new auth to store
+        // force refresh — writes new auth to store; null means it failed and
+        // the old token (old tier) is all this window has
+        if (!(await getValidToken(true))) return false;
         auth.refreshTier();          // re-read tier from the fresh JWT
         void queryClient.invalidateQueries({ queryKey: queryKeys.userOverview });
         if (auth.tier === "free" && expected !== "free") {
@@ -544,9 +549,11 @@ function RootLayout() {
             : "Thanks for upgrading. Unlimited is on.");
         }
       }
+      return true;
     } catch {
       // Keep the last known subscription state on transient offline/5xx/429
       // failures instead of blanking valid billing info (RES-M15).
+      return false;
     }
   }, [auth.authenticated, auth.tier, auth.refreshTier, queryClient]);
 

@@ -145,17 +145,20 @@ export function IdentifyButton() {
 /**
  * v1.9.0: on Free, the bar on a second screen and "Fill this display" are
  * Unlimited features. Nothing saved is ever taken away: a Free account that
- * already has two screens, or a filled display, keeps them; only turning a
- * new one on is gated. With one screen on, picking another MOVES the bar
- * there instead of adding it, so a Free bar can still live on any screen.
+ * already has two screens, or a filled display, keeps them (and may turn
+ * them off); only turning a new one on is gated. With one screen on,
+ * picking another MOVES the bar there instead of adding it, so a Free bar
+ * can still live on any screen. With several already on (saved before),
+ * another one is blocked: moving would drop screens they kept.
  */
 export function freeMonitorChoice(
   on: Set<string>,
   name: string,
   checked: boolean,
   locked: boolean,
-): "toggle" | "move" {
-  return locked && checked && !on.has(name) && on.size === 1 ? "move" : "toggle";
+): "toggle" | "move" | "block" {
+  if (!locked || !checked || on.has(name)) return "toggle";
+  return on.size <= 1 ? "move" : "block";
 }
 
 /** Switching this display to Fill needs Unlimited (a filled one stays). */
@@ -228,9 +231,16 @@ export function MonitorsRows({
   // Save in detection order so the first ticker window's screen is
   // stable no matter which switch was flipped last.
   const toggle = (name: string, checked: boolean) => {
-    if (freeMonitorChoice(on, name, checked, freeTier) === "move") {
+    const choice = freeMonitorChoice(on, name, checked, freeTier);
+    if (choice === "move") {
       onChange([name]);
       toast("Moved the bar to this screen. Show it on every screen with Unlimited.");
+      return;
+    }
+    if (choice === "block") {
+      toast("More screens are part of Unlimited. Turn one off to use this screen instead.", {
+        action: onUpgrade ? { label: upgradeLabel, onClick: onUpgrade } : undefined,
+      });
       return;
     }
     onChange(

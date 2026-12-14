@@ -17,7 +17,6 @@ import (
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stripe/stripe-go/v82"
 	stripesubscription "github.com/stripe/stripe-go/v82/subscription"
 	"github.com/stripe/stripe-go/v82/webhook"
@@ -146,10 +145,9 @@ func HandleStripeWebhook(c *fiber.Ctx) error {
 // billingDB abstracts *pgxpool.Conn and *pgxpool.Pool so webhook handlers run
 // all SQL inside withUserBillingLock on the single already-acquired connection,
 // eliminating pool-starvation deadlocks even on a 1-connection pool.
-type billingDB interface {
-	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
+// billingDB is the connection a billing lock holder works on (see
+// withUserBillingLock): every query inside the lock goes through it.
+type billingDB = platform.Querier
 
 const (
 	billingLockTimeout      = 15 * time.Second
@@ -413,10 +411,10 @@ func HandleSubscriptionUpdated(event stripe.Event) error {
 		// downgrades and lost access.
 		switch {
 		case action.AssignTier != "":
-			widgets.PruneWidgetsForTier(context.Background(), logtoSub, action.AssignTier)
+			_ = widgets.PruneWidgetsForTierWith(context.Background(), db, logtoSub, action.AssignTier)
 		case action.ClearPaidRoles:
 			if !keepActiveTrial(db, logtoSub) {
-				widgets.PruneWidgetsForTier(context.Background(), logtoSub, "free")
+				_ = widgets.PruneWidgetsForTierWith(context.Background(), db, logtoSub, "free")
 			}
 		}
 
@@ -495,7 +493,7 @@ func HandleSubscriptionDeleted(event stripe.Event) error {
 			// widgets over the free slot cap (newest first, never deleted) —
 			// unless their cardless trial is still running.
 			if !keepActiveTrial(db, logtoSub) {
-				widgets.PruneWidgetsForTier(context.Background(), logtoSub, "free")
+				_ = widgets.PruneWidgetsForTierWith(context.Background(), db, logtoSub, "free")
 			}
 			events.PublishEntitlementChanged(logtoSub)
 		}

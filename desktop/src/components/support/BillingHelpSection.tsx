@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { Settings, ExternalLink } from "lucide-react";
 import clsx from "clsx";
 import { openExternal } from "../../lib/openExternal";
@@ -8,11 +8,17 @@ import { isAuthenticated } from "../../auth";
 import { authFetch } from "../../api/client";
 import Disclosure from "./Disclosure";
 import { BILLING_FAQ } from "./support-content";
+import { ShellContext } from "../../shell-context";
 
 export default function BillingHelpSection() {
   const [expandedIndex, setExpandedIndex] = useState<number | null>(null);
   const [portalLoading, setPortalLoading] = useState(false);
   const authenticated = isAuthenticated();
+  // The Stripe portal only has something to show for a Stripe subscription:
+  // not for Free, and not for the cardless trial (no card, nothing billed).
+  const sub = useContext(ShellContext)?.subscriptionInfo ?? null;
+  const cardlessTrial = sub?.cardless_trial === true;
+  const hasStripeSub = sub !== null && sub.plan !== "free" && !cardlessTrial;
 
   async function handleManageSubscription() {
     setPortalLoading(true);
@@ -44,7 +50,7 @@ export default function BillingHelpSection() {
       {/* Quick Actions */}
       <div className="grid grid-cols-2 gap-3">
         {/* Manage Subscription */}
-        {authenticated ? (
+        {authenticated && hasStripeSub ? (
           <button
             onClick={handleManageSubscription}
             disabled={portalLoading}
@@ -64,9 +70,15 @@ export default function BillingHelpSection() {
           <div className="flex items-start gap-3 rounded-xl border border-edge/35 bg-base-150/35 p-4">
             <Settings size={18} className="mt-0.5 shrink-0 text-fg-3" />
             <div className="min-w-0">
-              <p className="text-ui-body font-semibold">Manage Subscription</p>
+              <p className="text-ui-body font-semibold">
+                {authenticated ? "No subscription to manage" : "Manage Subscription"}
+              </p>
               <p className="mt-0.5 text-ui-meta">
-                Sign in to manage your subscription
+                {!authenticated
+                  ? "Sign in to manage your subscription"
+                  : cardlessTrial
+                    ? "Your 14-day trial needs no card and ends on its own"
+                    : "Nothing is billed on Free"}
               </p>
             </div>
           </div>

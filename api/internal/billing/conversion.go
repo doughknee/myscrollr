@@ -110,7 +110,7 @@ func HandleDesktopCheckout(c *fiber.Ctx) error {
 		})
 	}
 
-	frontendURL := getFrontendURL(c)
+	frontendURL := configuredFrontendURL()
 	// No Stripe trial here: the cardless trial is the trial now, and
 	// someone clicking "Upgrade now" chose to pay.
 	params := &stripe.CheckoutSessionParams{
@@ -347,7 +347,11 @@ func expireTrial(ctx context.Context, userID string) error {
 			}
 		}
 		if pruneTier != "" {
-			widgets.PruneWidgetsForTier(ctx, userID, pruneTier)
+			// On the lock's connection (one pool slot, not two). A failure
+			// leaves the trial due, so the next pass retries it.
+			if err := widgets.PruneWidgetsForTierWith(ctx, db, userID, pruneTier); err != nil {
+				return fmt.Errorf("prune widgets: %w", err)
+			}
 		}
 		if _, err := db.Exec(ctx,
 			`UPDATE user_preferences SET trial_expired_at = now() WHERE logto_sub = $1`, userID,

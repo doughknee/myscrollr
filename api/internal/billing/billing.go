@@ -308,8 +308,15 @@ func getFrontendURL(c *fiber.Ctx) string {
 			return strings.TrimSuffix(origin, "/")
 		}
 	}
+	return configuredFrontendURL()
+}
+
+// configuredFrontendURL is the website, from FRONTEND_URL. Desktop checkout
+// uses it directly: the Tauri webview's Origin is no website (on Windows it
+// is http://tauri.localhost, which getFrontendURL would accept).
+func configuredFrontendURL() string {
 	if url := os.Getenv("FRONTEND_URL"); url != "" {
-		return url
+		return strings.TrimSuffix(url, "/")
 	}
 	return platform.DefaultFrontendURL
 }
@@ -553,6 +560,10 @@ func HandleCreateSetupIntent(c *fiber.Ctx) error {
 	})
 }
 
+// trialGoneMessage answers a confirm whose card form promised a trial the
+// account no longer has.
+const trialGoneMessage = "Your free trial is no longer available — please reopen checkout to confirm the current price."
+
 // HandleConfirmSubscription creates a Stripe Subscription after a SetupIntent is confirmed.
 // The frontend calls this after stripe.confirmSetup() succeeds.
 func HandleConfirmSubscription(c *fiber.Ctx) error {
@@ -580,7 +591,10 @@ func HandleConfirmSubscription(c *fiber.Ctx) error {
 	// One subscribe at a time per account: the check below, the Stripe calls
 	// and the upsert run under a transaction-scoped lock, so a second tab with
 	// its own SetupIntent waits, then sees the first tab's subscription and
-	// gets the conflict answer instead of creating a second one.
+	// gets the conflict answer instead of creating a second one. It is the
+	// same key as withUserBillingLock (webhooks, trial start and expiry), so
+	// a trial expiring mid-purchase cannot remove the role this grants.
+	// Everything under the lock runs on tx: no second pooled connection.
 	ctx := context.Background()
 	tx, err := platform.DBPool.Begin(ctx)
 	if err != nil {
@@ -590,7 +604,7 @@ func HandleConfirmSubscription(c *fiber.Ctx) error {
 		})
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('subscribe:' || $1, 0))`, userID); err != nil {
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('billing:' || $1, 0))`, userID); err != nil {
 		log.Printf("[Billing] Subscribe lock for %s: %v", userID, err)
 		return c.Status(fiber.StatusInternalServerError).JSON(platform.ErrorResponse{
 			Status: "error", Error: "Failed to create subscription",
@@ -617,6 +631,23 @@ func HandleConfirmSubscription(c *fiber.Ctx) error {
 	if err == nil && hasSubscriptionConflict(existingPlan, existingStatus, existingLifetime, plan) {
 		return c.Status(fiber.StatusConflict).JSON(platform.ErrorResponse{
 			Status: "error", Error: subscriptionConflictMessage(existingStatus),
+		})
+	}
+
+	// Trial eligibility, under the lock and before any Stripe call.
+	hadPriorSub, err := hadPriorSubscription(tx, userID)
+	if err != nil {
+		log.Printf("[Billing] Trial eligibility lookup failed for %s: %v", userID, err)
+		return c.Status(fiber.StatusInternalServerError).JSON(platform.ErrorResponse{
+			Status: "error", Error: "Failed to create subscription",
+		})
+	}
+	// The card form showed "$0.00 due today" for a trial that is gone now
+	// (a cardless trial started in another window, say): charging at once
+	// would bill a price the customer never saw.
+	if req.ExpectTrial != nil && *req.ExpectTrial && hadPriorSub {
+		return c.Status(fiber.StatusConflict).JSON(platform.ErrorResponse{
+			Status: "error", Error: trialGoneMessage,
 		})
 	}
 
@@ -679,15 +710,6 @@ func HandleConfirmSubscription(c *fiber.Ctx) error {
 	})
 	if err != nil {
 		log.Printf("[Billing] Failed to set default payment method for customer %s: %v", customerID, err)
-	}
-
-	// Check trial eligibility
-	hadPriorSub, err := hadPriorSubscription(tx, userID)
-	if err != nil {
-		log.Printf("[Billing] Trial eligibility lookup failed for %s: %v", userID, err)
-		return c.Status(fiber.StatusInternalServerError).JSON(platform.ErrorResponse{
-			Status: "error", Error: "Failed to create subscription",
-		})
 	}
 
 	// Create subscription

@@ -296,8 +296,9 @@ const PERKS = [
   },
 ]
 
+const TRIAL_ASSURANCE = '✓ 7-DAY FREE TRIAL'
 const ASSURANCES = [
-  '✓ 7-DAY FREE TRIAL',
+  TRIAL_ASSURANCE,
   '✓ CANCEL WITH ONE CLICK',
   '✓ NO HIDDEN FEES',
   '✓ INSTANT ACTIVATION',
@@ -366,6 +367,10 @@ function UplinkPage() {
     sub: currentSub,
     lookup: subLookup,
   })
+  // The 7-day trial is advertised only where checkout would grant it:
+  // always to signed-out visitors (and in the prerender), to a signed-in
+  // account only once its lookup confirms it never had a trial.
+  const offersTrial = cta.kind === 'checkout' && cta.trial
 
   // Nothing to click for a lifetime member, while the portal opens, or until
   // a signed-in account's subscription is known (a subscriber must never be
@@ -591,7 +596,7 @@ function UplinkPage() {
           ================================================================ */}
       <PageHeader
         eyebrowLeft="UPLINK ／ PRICING"
-        eyebrowRight="ONE UNLIMITED PLAN · 7-DAY FREE TRIAL · CANCEL ANYTIME"
+        eyebrowRight={`ONE UNLIMITED PLAN · ${offersTrial ? '7-DAY FREE TRIAL · ' : ''}CANCEL ANYTIME`}
         line1="Unlimited widgets."
         line2="One simple plan."
         sub="Free gives you three widgets, Clock, Weather, and live updates forever. Uplink removes the widget cap completely — no tiered feature matrix to squint at."
@@ -878,17 +883,19 @@ function UplinkPage() {
 
           {/* Assurance strip */}
           <div className="flex flex-wrap justify-center gap-x-7 gap-y-2 border-t border-hairline-minor pb-[26px] pt-5 font-mono text-[11px] tracking-[0.1em] text-base-content/45">
-            {ASSURANCES.map((a, i) => (
-              <motion.span
-                key={a}
-                initial={{ opacity: 0, y: 8 }}
-                whileInView={{ opacity: 1, y: 0 }}
-                viewport={{ once: true }}
-                transition={{ duration: 0.35, ease: EASE, delay: i * 0.05 }}
-              >
-                {a}
-              </motion.span>
-            ))}
+            {ASSURANCES.filter((a) => offersTrial || a !== TRIAL_ASSURANCE).map(
+              (a, i) => (
+                <motion.span
+                  key={a}
+                  initial={{ opacity: 0, y: 8 }}
+                  whileInView={{ opacity: 1, y: 0 }}
+                  viewport={{ once: true }}
+                  transition={{ duration: 0.35, ease: EASE, delay: i * 0.05 }}
+                >
+                  {a}
+                </motion.span>
+              ),
+            )}
           </div>
         </TerminalContainer>
       </section>

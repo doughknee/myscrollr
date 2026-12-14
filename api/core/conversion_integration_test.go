@@ -3,9 +3,11 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -223,17 +225,12 @@ func TestIntegrationSubscriptionEndKeepsRunningTrial(t *testing.T) {
 	}
 }
 
-// SCROLLR-507: someone on the cardless trial (no Stripe subscription) buys
-// Uplink. Every purchase path must let them through, and none may stack the
-// 7-day Stripe trial on top of the 14-day cardless one.
-func TestIntegrationCardlessTrialUserCanSubscribe(t *testing.T) {
-	setupIntegrationDB(t)
-	newLogtoStub(t)
-	setStripePriceEnv(t)
-	const sub = "user_trial_buys"
-
+// checkoutStripeStub answers every Stripe call the purchase paths make for
+// sub, and returns the last form body POSTed to a Stripe path.
+func checkoutStripeStub(t *testing.T, sub string) func(path string) (string, bool) {
+	t.Helper()
 	var mu sync.Mutex
-	posted := map[string]string{} // Stripe path -> last form body
+	posted := map[string]string{}
 	stubStripeAPI(t, func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		if r.Method == http.MethodPost {
@@ -266,17 +263,35 @@ func TestIntegrationCardlessTrialUserCanSubscribe(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(out))
 	})
-	noStripeTrial := func(path string) {
-		t.Helper()
+	return func(path string) (string, bool) {
 		mu.Lock()
 		defer mu.Unlock()
 		body, ok := posted[path]
+		delete(posted, path)
+		return body, ok
+	}
+}
+
+// SCROLLR-507: someone on the cardless trial (no Stripe subscription) buys
+// Uplink. Every purchase path must let them through, and none may stack the
+// 7-day Stripe trial on top of the 14-day cardless one.
+func TestIntegrationCardlessTrialUserCanSubscribe(t *testing.T) {
+	setupIntegrationDB(t)
+	newLogtoStub(t)
+	setStripePriceEnv(t)
+	t.Setenv("FRONTEND_URL", "https://site.example")
+	const sub = "user_trial_buys"
+	posted := checkoutStripeStub(t, sub)
+	noStripeTrial := func(path string) string {
+		t.Helper()
+		body, ok := posted(path)
 		if !ok {
 			t.Errorf("no Stripe POST to %s", path)
 		}
 		if strings.Contains(body, "trial_period_days") {
 			t.Errorf("POST %s stacks a Stripe trial on the cardless one: %s", path, body)
 		}
+		return body
 	}
 
 	start := asUser("POST", "/users/me/trial/start", sub, billing.HandleStartTrial)
@@ -291,17 +306,30 @@ func TestIntegrationCardlessTrialUserCanSubscribe(t *testing.T) {
 		t.Fatalf("subscription during trial = %d %v, want free/trialing/cardless/had_prior_sub", code, body)
 	}
 
-	// Desktop one-click checkout.
+	// Desktop one-click checkout, from the Windows webview: its Origin
+	// (http://tauri.localhost) is no website to return to.
 	dc := asUser("POST", "/users/me/subscription/desktop-checkout", sub, billing.HandleDesktopCheckout)
-	if code, body := postJSON(t, dc, "POST", "/users/me/subscription/desktop-checkout", `{"plan":"annual"}`); code != 200 || body["url"] == nil {
-		t.Fatalf("desktop checkout = %d %v, want 200 with a url", code, body)
+	req := httptest.NewRequest("POST", "/users/me/subscription/desktop-checkout", strings.NewReader(`{"plan":"annual"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "http://tauri.localhost")
+	resp, err := dc.Test(req, 10_000)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("desktop checkout = %v %v, want 200", resp, err)
 	}
-	noStripeTrial("/v1/checkout/sessions")
+	form := noStripeTrial("/v1/checkout/sessions")
+	for _, want := range []string{
+		"success_url=" + url.QueryEscape("https://site.example/account?upgraded=1"),
+		"cancel_url=" + url.QueryEscape("https://site.example/uplink"),
+	} {
+		if !strings.Contains(form, want) {
+			t.Errorf("desktop checkout session = %s, want %s", form, want)
+		}
+	}
+	if strings.Contains(form, "tauri.localhost") {
+		t.Errorf("desktop checkout returns to the webview origin: %s", form)
+	}
 
 	// Website embedded checkout.
-	mu.Lock()
-	delete(posted, "/v1/checkout/sessions")
-	mu.Unlock()
 	co := asUser("POST", "/checkout", sub, billing.HandleCreateCheckoutSession)
 	if code, body := postJSON(t, co, "POST", "/checkout", `{"price_id":"price_annual_t"}`); code != 200 {
 		t.Fatalf("website checkout = %d %v, want 200", code, body)
@@ -315,12 +343,39 @@ func TestIntegrationCardlessTrialUserCanSubscribe(t *testing.T) {
 		t.Fatalf("setup-intent = %d %v, want 200, has_trial false", code, body)
 	}
 	confirm := asUser("POST", "/checkout/subscribe", sub, billing.HandleConfirmSubscription)
-	code, body = postJSON(t, confirm, "POST", "/checkout/subscribe", `{"setup_intent_id":"seti_buys","price_id":"price_annual_t"}`)
+	code, body = postJSON(t, confirm, "POST", "/checkout/subscribe",
+		`{"setup_intent_id":"seti_buys","price_id":"price_annual_t","expect_trial":false}`)
 	if code != 200 || body["status"] != "active" || body["plan"] != "annual" {
 		t.Fatalf("confirm = %d %v, want 200 active annual", code, body)
 	}
 	noStripeTrial("/v1/subscriptions")
 	if row := readStripeCustomer(t, sub); row.Plan != "annual" || row.Status != "active" {
 		t.Errorf("stripe_customers = %+v, want annual/active", row)
+	}
+}
+
+// The card form showed a free trial ($0.00 today), but the account lost it
+// before confirming (a cardless trial started in the app meanwhile).
+// Confirm must refuse rather than charge a price the customer never saw.
+func TestIntegrationConfirmRefusesVanishedTrial(t *testing.T) {
+	setupIntegrationDB(t)
+	newLogtoStub(t)
+	setStripePriceEnv(t)
+	const sub = "user_trial_vanished"
+	posted := checkoutStripeStub(t, sub)
+	testsupport.MustExec(t, `INSERT INTO user_preferences (logto_sub, trial_started_at, trial_ends_at)
+	             VALUES ($1, now(), now() + interval '14 days')`, sub)
+
+	confirm := asUser("POST", "/checkout/subscribe", sub, billing.HandleConfirmSubscription)
+	code, body := postJSON(t, confirm, "POST", "/checkout/subscribe",
+		`{"setup_intent_id":"seti_buys","price_id":"price_annual_t","expect_trial":true}`)
+	if code != fiber.StatusConflict || !strings.Contains(fmt.Sprint(body["error"]), "no longer available") {
+		t.Fatalf("confirm = %d %v, want 409 trial no longer available", code, body)
+	}
+	if body, ok := posted("/v1/subscriptions"); ok {
+		t.Errorf("a subscription was created anyway: %s", body)
+	}
+	if n := queryCount(t, `SELECT count(*) FROM stripe_customers WHERE logto_sub = $1`, sub); n != 0 {
+		t.Errorf("stripe_customers rows = %d, want 0", n)
 	}
 }

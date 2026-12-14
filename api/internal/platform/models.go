@@ -5,13 +5,32 @@ import (
 	"encoding/json"
 	"log"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
+
+// Querier is what *pgxpool.Pool, *pgxpool.Conn and pgx.Tx share. Code that
+// may run while its caller holds a pooled connection (an advisory lock, a
+// transaction) takes one, so it reuses that connection instead of waiting
+// for a second one: with DB_MAX_CONNS=3, a few lock holders each waiting
+// on the pool would deadlock it.
+type Querier interface {
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
 
 // GetUserWidgets fetches all of a user's widgets (rows of user_widgets).
 // Lives beside the Widget model rather than with the widget CRUD handlers
 // because the SSE hub also reads it to build a user's topic subscriptions.
 func GetUserWidgets(logtoSub string) ([]Widget, error) {
-	rows, err := DBPool.Query(context.Background(), `
+	return GetUserWidgetsWith(context.Background(), DBPool, logtoSub)
+}
+
+// GetUserWidgetsWith is GetUserWidgets on the caller's connection.
+func GetUserWidgetsWith(ctx context.Context, q Querier, logtoSub string) ([]Widget, error) {
+	rows, err := q.Query(ctx, `
 		SELECT id, logto_sub, widget_type, enabled, ticker_enabled, config, created_at, updated_at
 		FROM user_widgets
 		WHERE logto_sub = $1
@@ -177,6 +196,9 @@ type SetupIntentResponse struct {
 type SubscribeRequest struct {
 	SetupIntentID string `json:"setup_intent_id"`
 	PriceID       string `json:"price_id"`
+	// ExpectTrial is what the card form showed: true means it promised a
+	// free trial ($0.00 due today). Absent from older clients.
+	ExpectTrial *bool `json:"expect_trial,omitempty"`
 }
 
 // SubscribeResponse returns the newly created subscription details.

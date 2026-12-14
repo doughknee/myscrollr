@@ -31,7 +31,7 @@ export interface ShellState {
   tier: SubscriptionTier;
   subscriptionInfo: SubscriptionInfo | null;
   /** Re-check the subscription and refresh the token if the tier changed. */
-  refreshEntitlement?: () => Promise<void>;
+  refreshEntitlement?: () => Promise<boolean>;
   onLogin: () => void;
   onLogout: () => void;
   autostartEnabled: boolean;

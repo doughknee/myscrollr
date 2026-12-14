@@ -125,7 +125,8 @@ describe("Free-tier screens and Fill", () => {
     const one = new Set(["A"]);
     expect(freeMonitorChoice(one, "B", true, true)).toBe("move");
     expect(freeMonitorChoice(one, "B", true, false)).toBe("toggle"); // paid
-    expect(freeMonitorChoice(new Set(["A", "B"]), "C", true, true)).toBe("toggle"); // grandfathered set
+    expect(freeMonitorChoice(new Set(["A", "B"]), "C", true, true)).toBe("block"); // grandfathered: keep, never grow
+    expect(freeMonitorChoice(new Set(["A", "B"]), "C", true, false)).toBe("toggle"); // paid
     expect(freeMonitorChoice(new Set(["A", "B"]), "B", false, true)).toBe("toggle"); // turning off is free
     expect(fillLocked(true, { mode: "docked", readingSize: 100 } as never)).toBe(true);
     expect(fillLocked(true, { mode: "grid", readingSize: 100 } as never)).toBe(false); // a saved Fill stays
@@ -175,6 +176,21 @@ describe("Free-tier screens and Fill", () => {
     expect(mode2.querySelector("[aria-checked=true]")?.textContent).toBe("Fill this display");
     expect(onChange).not.toHaveBeenCalled();
     expect(onDisplayChange).not.toHaveBeenCalled();
+    vi.doUnmock("@tauri-apps/api/core");
+    vi.doUnmock("@tauri-apps/api/event");
+    vi.doUnmock("@tauri-apps/api/window");
+  });
+
+  it("a grandfathered two-screen Free account cannot add a third, but can turn one off", async () => {
+    const { screen, fireEvent, onChange, onUpgrade } = await renderRows({
+      chosen: [DESK[0].name, DESK[1].name],
+    });
+    const switches = screen.getAllByRole("switch");
+    fireEvent.click(switches[2]);
+    expect(onChange).not.toHaveBeenCalled();
+    expect(onUpgrade).not.toHaveBeenCalled(); // asks, never starts the trial on its own
+    fireEvent.click(switches[1]);
+    expect(onChange).toHaveBeenCalledWith([DESK[0].name]);
     vi.doUnmock("@tauri-apps/api/core");
     vi.doUnmock("@tauri-apps/api/event");
     vi.doUnmock("@tauri-apps/api/window");

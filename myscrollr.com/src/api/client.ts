@@ -375,6 +375,9 @@ export const billingApi = {
     setupIntentId: string,
     priceId: string,
     getToken: () => Promise<string | null>,
+    /** What the card form showed: true = it promised a free trial ($0.00
+     *  today). The API refuses (409) rather than charge if that trial is gone. */
+    expectTrial?: boolean,
   ) =>
     authenticatedFetch<SubscribeResponse>(
       '/checkout/subscribe',
@@ -384,6 +387,7 @@ export const billingApi = {
         body: JSON.stringify({
           setup_intent_id: setupIntentId,
           price_id: priceId,
+          expect_trial: expectTrial,
         }),
       },
       getToken,

@@ -246,7 +246,7 @@ export const BILLING_FAQ: FAQItem[] = [
   {
     question: "How do I upgrade my plan?",
     answer:
-      "Open the Catalog or go to your Account page (avatar chip in the sidebar footer) and click \"Upgrade\". You'll be directed to our website to complete checkout with Stripe.",
+      "Open the Catalog or go to your Account page (avatar chip in the sidebar footer) and click \"Upgrade\". Checkout opens in your browser with Stripe, and Unlimited turns on in the app as soon as you pay.",
   },
   {
     question: "How do I cancel my subscription?",
@@ -256,7 +256,7 @@ export const BILLING_FAQ: FAQItem[] = [
   {
     question: "What happens when my trial ends?",
     answer:
-      "Your card is charged automatically at the rate you selected during checkout, monthly or annual. During the trial you get full Uplink access.",
+      "It depends on the trial. The 14-day trial you start in the app needs no card: it ends on its own, nothing is charged, and any widgets over the Free limit are paused, never deleted. The 7-day trial from checkout on the website bills your card automatically at the rate you picked (monthly or annual) unless you cancel before it ends. Both give full Uplink access.",
   },
   {
     question: "Can I change my plan?",
