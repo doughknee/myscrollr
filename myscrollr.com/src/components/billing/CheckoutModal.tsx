@@ -138,16 +138,15 @@ interface SubscriptionPlan {
 }
 
 interface LifetimePlan {
-  name: 'Lifetime'
+  name: string
   tier: 'lifetime'
-  price: 999
+  price: number
 }
 
 type PlanInfo = SubscriptionPlan | LifetimePlan
 
 interface CheckoutModalProps {
   plan: PlanInfo
-  hasTrial: boolean
   getToken: TokenGetter
   onSuccess: () => void
   onClose: () => void
@@ -200,6 +199,7 @@ function trialEndDate(days: number): string {
 
 interface PaymentFormProps {
   plan: PlanInfo
+  /** From the SetupIntent the server just created, never a client guess. */
   hasTrial: boolean
   returnTo: string
   getToken: TokenGetter
@@ -366,20 +366,24 @@ function PaymentForm({
 
 interface OrderSummaryProps {
   plan: PlanInfo
-  hasTrial: boolean
+  /** Trial length the server granted for this checkout; 0 = charged today.
+   *  Undefined until the SetupIntent answers: nothing is promised before. */
+  trialDays: number | undefined
   amount: number | undefined // in cents, from Stripe; undefined while loading
   currency: string
 }
 
 function OrderSummary({
   plan,
-  hasTrial,
+  trialDays,
   amount,
   currency: _currency,
 }: OrderSummaryProps) {
   const colors = TIER_COLORS[plan.tier]
   const isLifetime = isLifetimePlan(plan)
   const amountLabel = amount !== undefined ? formatCurrency(amount) : '—'
+  const days = !isLifetime && trialDays ? trialDays : 0
+  const hasTrial = days > 0
 
   return (
     <div className="flex flex-col gap-5">
@@ -422,14 +426,14 @@ function OrderSummary({
         )}
       </div>
 
-      {hasTrial && !isLifetime && (
+      {hasTrial && (
         <div className="bg-primary/5 border border-primary/15 rounded-lg p-3">
           <p className="text-xs font-semibold text-primary mb-1">
-            7-day free trial
+            {days}-day free trial
           </p>
           <p className="text-[10px] text-base-content/40 leading-relaxed">
             You won&apos;t be charged today. Your card will be charged{' '}
-            {amountLabel} on {trialEndDate(7)}.
+            {amountLabel} on {trialEndDate(days)}.
           </p>
         </div>
       )}
@@ -439,7 +443,7 @@ function OrderSummary({
           Due today
         </span>
         <span className={`text-lg font-bold ${colors.accent}`}>
-          {hasTrial && !isLifetime ? '$0.00' : amountLabel}
+          {hasTrial ? '$0.00' : amountLabel}
         </span>
       </div>
     </div>
@@ -450,7 +454,6 @@ function OrderSummary({
 
 export default function CheckoutModal({
   plan,
-  hasTrial,
   getToken,
   onSuccess,
   onClose,
@@ -570,7 +573,17 @@ export default function CheckoutModal({
 
   // Amount for order summary (in cents). We wait for the intent response
   // rather than hardcoding a price that drifts out of date.
-  const amount = isLifetime ? paymentIntent?.amount : (setupIntent?.amount ?? 0)
+  const amount = isLifetime ? paymentIntent?.amount : setupIntent?.amount
+  // Trial terms come from the SetupIntent the server created for this account
+  // and price: it alone knows whether this customer has had a trial before.
+  // Until it answers, the summary promises nothing ("—" due today).
+  const trialDays = isLifetime
+    ? 0
+    : setupIntent
+      ? setupIntent.has_trial
+        ? setupIntent.trial_days
+        : 0
+      : undefined
   const currency = isLifetime
     ? (paymentIntent?.currency ?? 'usd')
     : (setupIntent?.currency ?? 'usd')
@@ -652,7 +665,7 @@ export default function CheckoutModal({
           <div className="pb-6 md:pb-0 md:pr-6 md:border-r border-b md:border-b-0 border-base-content/10">
             <OrderSummary
               plan={plan}
-              hasTrial={hasTrial && !isLifetime}
+              trialDays={trialDays}
               amount={amount}
               currency={currency}
             />
@@ -669,7 +682,7 @@ export default function CheckoutModal({
               >
                 <PaymentForm
                   plan={plan}
-                  hasTrial={hasTrial}
+                  hasTrial={trialDays !== undefined && trialDays > 0}
                   returnTo={returnTo}
                   getToken={getToken}
                   onReady={() => setState('ready')}

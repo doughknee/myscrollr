@@ -51,8 +51,8 @@ type TierLimitsResponse struct {
 // per-tier gate; the ticker-row fields are kept for compatibility.
 var DefaultTierLimits = map[string]WidgetLimits{
 	"free":            {MaxWidgets: intPtr(3), MaxTickerRows: 1},
-	"uplink":          {MaxWidgets: intPtr(6), MaxTickerRows: 2},
-	"uplink_pro":      {MaxWidgets: intPtr(12), MaxTickerRows: 3},
+	"uplink":          {MaxTickerRows: 3, MaxTickerCustomization: true},
+	"uplink_pro":      {MaxTickerRows: 3, MaxTickerCustomization: true},
 	"uplink_ultimate": {MaxTickerRows: 3, MaxTickerCustomization: true},
 	"super_user":      {MaxTickerRows: 3, MaxTickerCustomization: true},
 }

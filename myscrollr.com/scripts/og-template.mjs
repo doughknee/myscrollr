@@ -29,7 +29,7 @@ export const PAGES = [
     file: 'uplink.png',
     eyebrow: 'Scrollr Uplink',
     title: 'Unlimited tracking. Real-time delivery.',
-    subtitle: 'From $9.99/month. 14-day free trial.',
+    subtitle: 'From $6.99/month. 7-day free trial.',
     accent: '#06b6d4',
   },
   {

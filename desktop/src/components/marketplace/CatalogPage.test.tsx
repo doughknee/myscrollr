@@ -286,7 +286,7 @@ describe("directory", () => {
     });
     const rail = await screen.findByRole("navigation", { name: "Kinds" });
     expect(within(rail).getByText("3/3")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Your bar has room for 3 pages on Free · Uplink fits 6/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Your bar has room for 3 pages on Free · Uplink fits unlimited/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Remove NFL" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Add NHL" })).toBeInTheDocument();
   });
@@ -370,7 +370,7 @@ describe("symbol results", () => {
     expect(api.create).not.toHaveBeenCalled();
     // The panel says the rule in the bar's words.
     expect(
-      await screen.findByText(/Your bar has room for 3 pages on Free · Uplink fits 6 · remove a page to swap/),
+      await screen.findByText(/Your bar has room for 3 pages on Free · Uplink fits unlimited · remove a page to swap/),
     ).toBeInTheDocument();
   });
 

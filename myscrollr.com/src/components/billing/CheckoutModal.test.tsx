@@ -84,7 +84,6 @@ describe('CheckoutModal resilience', () => {
       root.render(
         <CheckoutModal
           plan={plan}
-          hasTrial={false}
           getToken={() => Promise.resolve('token')}
           onSuccess={vi.fn()}
           onClose={vi.fn()}
@@ -124,7 +123,6 @@ describe('CheckoutModal resilience', () => {
         root.render(
           <CheckoutModal
             plan={plan}
-            hasTrial={false}
             getToken={() => Promise.resolve('token')}
             onSuccess={onSuccess}
             onClose={vi.fn()}
@@ -160,5 +158,83 @@ describe('CheckoutModal resilience', () => {
       await act(() => root.unmount())
       container.remove()
     }
+  })
+
+  // The server decides trial eligibility when it creates the SetupIntent.
+  // The summary and the button follow that answer, not anything the page
+  // guessed before the modal opened.
+  it.each([
+    {
+      name: 'a trial the server granted',
+      intent: { has_trial: true, trial_days: 7 },
+      shows: ['7-day free trial', '$0.00', 'Start free trial'],
+      hides: ['Subscribe'],
+    },
+    {
+      name: 'no trial for a returning customer',
+      intent: { has_trial: false, trial_days: 0 },
+      shows: ['Subscribe', '$6.99'],
+      hides: ['free trial', '$0.00'],
+    },
+  ])('shows $name', async ({ intent, shows, hides }) => {
+    vi.stubEnv('VITE_STRIPE_PUBLISHABLE_KEY', 'pk_test_123')
+    mocks.loadStripe.mockResolvedValue({ fakeStripe: true })
+    mocks.createSetupIntent.mockResolvedValue({
+      client_secret: 'seti_secret',
+      amount: 699,
+      currency: 'usd',
+      ...intent,
+    })
+
+    const { default: CheckoutModal } = await import('./CheckoutModal')
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    try {
+      await act(() => {
+        root.render(
+          <CheckoutModal
+            plan={plan}
+            getToken={() => Promise.resolve('token')}
+            onSuccess={vi.fn()}
+            onClose={vi.fn()}
+          />,
+        )
+      })
+      const dueToday = [...container.querySelectorAll('span')].find(
+        (el) => el.textContent === 'Due today',
+      )?.nextElementSibling?.textContent
+      expect(dueToday).toBe(intent.has_trial ? '$0.00' : '$6.99')
+      for (const text of shows) expect(container.textContent).toContain(text)
+      for (const text of hides) {
+        expect(container.textContent).not.toContain(text)
+      }
+    } finally {
+      await act(() => root.unmount())
+      container.remove()
+    }
+  })
+
+  it('promises no trial while the server has not answered yet', async () => {
+    vi.stubEnv('VITE_STRIPE_PUBLISHABLE_KEY', 'pk_test_123')
+    mocks.loadStripe.mockResolvedValue({ fakeStripe: true })
+    mocks.createSetupIntent.mockReturnValue(new Promise(() => {}))
+
+    const { default: CheckoutModal } = await import('./CheckoutModal')
+    const container = document.createElement('div')
+    const root = createRoot(container)
+    await act(() => {
+      root.render(
+        <CheckoutModal
+          plan={plan}
+          getToken={() => Promise.resolve('token')}
+          onSuccess={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      )
+    })
+    expect(container.textContent).not.toContain('free trial')
+    expect(container.textContent).not.toContain('$0.00')
+    await act(() => root.unmount())
   })
 })

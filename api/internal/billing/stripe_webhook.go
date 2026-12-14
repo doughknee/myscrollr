@@ -373,15 +373,20 @@ func HandleSubscriptionUpdated(event stripe.Event) error {
 
 		action := decideSubscriptionUpdate(status, sub.CancelAtPeriodEnd, plan, isLifetime)
 
-		_, err = db.Exec(context.Background(),
-			`UPDATE stripe_customers SET
-			   plan = $2, status = $3, current_period_end = $4,
-			   stripe_subscription_id = $5, updated_at = now()
-			 WHERE logto_sub = $1`,
-			logtoSub, plan, action.DBStatus, periodEnd, sub.ID,
-		)
-		if err != nil {
-			return fmt.Errorf("update subscription: %w", err)
+		// Lifetime members never have their stripe_customers row overwritten
+		// by a subscription event. Lifetime is no longer sold (2026-12), but
+		// legacy and manually granted lifetime = true rows must stay intact.
+		if !isLifetime {
+			_, err = db.Exec(context.Background(),
+				`UPDATE stripe_customers SET
+				   plan = $2, status = $3, current_period_end = $4,
+				   stripe_subscription_id = $5, updated_at = now()
+				 WHERE logto_sub = $1 AND lifetime = false`,
+				logtoSub, plan, action.DBStatus, periodEnd, sub.ID,
+			)
+			if err != nil {
+				return fmt.Errorf("update subscription: %w", err)
+			}
 		}
 
 		// Active subscriptions remove stale roles first to handle plan
@@ -674,6 +679,7 @@ func handlePaymentIntentSucceeded(event stripe.Event) error {
 		if err := accounts.AssignUltimateRole(logtoSub); err != nil {
 			return fmt.Errorf("assign ultimate role: %w", err)
 		}
+		platform.InvalidateOverviewCache(context.Background(), logtoSub)
 		return nil
 	})
 }

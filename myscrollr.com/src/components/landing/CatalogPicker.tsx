@@ -281,8 +281,8 @@ export function CatalogPicker() {
                   {used} PAGES ▓ UPLINK TERRITORY
                 </span>
                 <span className="min-w-0 flex-[1_1_260px] text-sm text-base-content/75">
-                  Your bar has room for 3 pages on Free · Uplink fits 6, Pro 12,
-                  Ultimate unlimited. From $6.67/mo, 7-day free trial.
+                  Your bar has room for 3 pages on Free · Uplink is unlimited.
+                  $4.92/mo billed annually, 7-day free trial.
                 </span>
                 <Link
                   to="/uplink"

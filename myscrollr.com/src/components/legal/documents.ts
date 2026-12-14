@@ -466,7 +466,7 @@ export const LEGAL_DOCUMENTS: Array<LegalDocument> = [
     shortTitle: 'Billing',
     icon: CreditCard,
     category: 'commerce',
-    lastUpdated: 'February 2026',
+    lastUpdated: 'December 14, 2026',
     effectiveDate: 'February 11, 2026',
     sections: [
       {
@@ -478,7 +478,8 @@ export const LEGAL_DOCUMENTS: Array<LegalDocument> = [
       {
         heading: 'Pricing and Plans',
         content: [
-          'Uplink is available in three billing options: Monthly at $9.99 per month (Uplink), $24.99 per month (Uplink Pro), or $49.99 per month (Uplink Ultimate). Annual billing is available at $79.99/year (Uplink), $199.99/year (Uplink Pro), or $399.99/year (Uplink Ultimate). A Lifetime option is available at $999.00 (one-time payment, permanent Uplink Ultimate access).',
+          'Uplink is a single plan with two billing options: Monthly at $6.99 per month, or Annual at $59 per year. Both include the same features.',
+          'Earlier plans (Uplink Pro, Uplink Ultimate, and Lifetime) are no longer available for purchase. If you already hold one, you keep it; the rate you are billed is shown on your account page.',
           'All prices are in US Dollars (USD). Prices may be adjusted with notice to existing subscribers. Existing subscribers will be honored at their original rate for the remainder of their current billing period.',
         ],
       },
@@ -486,7 +487,7 @@ export const LEGAL_DOCUMENTS: Array<LegalDocument> = [
         heading: 'Billing and Renewal',
         content: [
           'Monthly and Annual subscriptions automatically renew at the end of each billing period unless cancelled before the renewal date. You will be charged the applicable subscription fee at the beginning of each billing period.',
-          'Lifetime subscriptions are a one-time payment and do not renew. Lifetime access is valid for as long as the Scrollr platform operates.',
+          'Lifetime is no longer available for purchase. Existing Lifetime memberships were a one-time payment and do not renew. Lifetime access is valid for as long as the Scrollr platform operates.',
         ],
       },
       {

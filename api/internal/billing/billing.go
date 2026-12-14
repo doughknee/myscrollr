@@ -18,7 +18,6 @@ import (
 	checkoutsession "github.com/stripe/stripe-go/v82/checkout/session"
 	stripecustomer "github.com/stripe/stripe-go/v82/customer"
 	stripeinvoice "github.com/stripe/stripe-go/v82/invoice"
-	stripepaymentintent "github.com/stripe/stripe-go/v82/paymentintent"
 	stripepaymentmethod "github.com/stripe/stripe-go/v82/paymentmethod"
 	stripeprice "github.com/stripe/stripe-go/v82/price"
 	stripesetupintent "github.com/stripe/stripe-go/v82/setupintent"
@@ -61,18 +60,27 @@ func InitStripe() {
 	log.Println("[Billing] Stripe API initialized")
 }
 
-// planFromPriceID maps a Stripe price ID to a human-readable plan name.
-// Handles Uplink, Uplink Pro, and Uplink Ultimate tiers.
+// planFromPriceID maps a Stripe price ID to a plan name. It recognises every
+// price an account may still be billed on, which is wider than what is on
+// sale: webhooks and renewals for retired prices must keep resolving to a
+// real plan. What a customer may BUY is purchasablePlan, below.
 func planFromPriceID(priceID string) string {
 	priceMap := map[string]string{
-		// Uplink (base paid tier)
+		// Retired Uplink prices (the pre-2026-12 $9.99/mo and $79.99/yr).
+		// Optional. Once STRIPE_PRICE_MONTHLY/ANNUAL point at the current
+		// prices, these keep existing subscribers resolving to their plan
+		// instead of "unknown". Listed first so a current price wins if the
+		// same ID is ever set in both.
+		os.Getenv("STRIPE_PRICE_LEGACY_MONTHLY"): "monthly",
+		os.Getenv("STRIPE_PRICE_LEGACY_ANNUAL"):  "annual",
+		// Uplink, the one plan on sale
 		os.Getenv("STRIPE_PRICE_MONTHLY"):  "monthly",
 		os.Getenv("STRIPE_PRICE_ANNUAL"):   "annual",
 		os.Getenv("STRIPE_PRICE_LIFETIME"): "lifetime",
-		// Uplink Pro (mid-tier)
+		// Uplink Pro (retired, still billed for existing subscribers)
 		os.Getenv("STRIPE_PRICE_PRO_MONTHLY"): "pro_monthly",
 		os.Getenv("STRIPE_PRICE_PRO_ANNUAL"):  "pro_annual",
-		// Uplink Ultimate (top-tier)
+		// Uplink Ultimate (retired, still billed for existing subscribers)
 		os.Getenv("STRIPE_PRICE_ULTIMATE_MONTHLY"): "ultimate_monthly",
 		os.Getenv("STRIPE_PRICE_ULTIMATE_ANNUAL"):  "ultimate_annual",
 	}
@@ -84,6 +92,23 @@ func planFromPriceID(priceID string) string {
 		return plan
 	}
 	return "unknown"
+}
+
+// purchasablePlan reports the plan a price ID buys, and whether that price is
+// on sale. Only the current Uplink monthly and annual prices are: a retired
+// Pro, Ultimate, legacy or lifetime price ID is refused on every purchase
+// path, even though planFromPriceID still recognises it for renewals.
+func purchasablePlan(priceID string) (string, bool) {
+	if priceID == "" {
+		return "", false
+	}
+	switch priceID {
+	case os.Getenv("STRIPE_PRICE_MONTHLY"):
+		return "monthly", true
+	case os.Getenv("STRIPE_PRICE_ANNUAL"):
+		return "annual", true
+	}
+	return "", false
 }
 
 // isProPlan returns true if the plan name corresponds to the Uplink Pro tier.
@@ -118,8 +143,8 @@ func planRank(plan string) int {
 }
 
 // hasSubscriptionConflict reports whether an existing billing record blocks
-// starting a new subscription checkout for newPlan. Any active or trialing
-// paid plan conflicts — including lifetime, which since the 2026-07-02
+// starting a new subscription checkout for newPlan. Any active, trialing or
+// past-due paid plan conflicts — including lifetime, which since the 2026-07-02
 // repricing IS permanent Ultimate: there is no higher tier a lifetime
 // member could subscribe to, so the old "stack a discounted Ultimate on
 // top" exception (and its 50%-off coupon) is retired.
@@ -135,27 +160,27 @@ func hasSubscriptionConflict(existingPlan, existingStatus string, isLifetime boo
 	if existingPlan == "free" {
 		return false
 	}
-	if existingStatus != "active" && existingStatus != "trialing" {
-		return false
-	}
-	return true
-}
-
-// hasLifetimeCheckoutConflict reports whether an existing billing record blocks
-// purchasing the lifetime plan. Existing lifetime members are blocked, as is
-// anyone with an active or trialing paid subscription — a trial converts to a
-// paid subscription, which would then stack on top of lifetime.
-//
-// Shared by HandleCreateLifetimeCheckout and HandleCreatePaymentIntent so the
-// eligibility rule can't drift between the two lifetime purchase entry points.
-func hasLifetimeCheckoutConflict(existingPlan, existingStatus string, isLifetime bool) bool {
-	if isLifetime {
+	// past_due is a live Stripe subscription that is retrying its invoice,
+	// and canceling is one that runs to the end of its paid period. A second
+	// checkout on either would leave two subscriptions on one account, so
+	// the customer is sent to fix the one they have
+	// (subscriptionConflictMessage).
+	switch existingStatus {
+	case "active", "trialing", "past_due", "canceling":
 		return true
 	}
-	if existingPlan == "free" {
-		return false
+	return false
+}
+
+// subscriptionConflictMessage is what a refused checkout tells the customer.
+func subscriptionConflictMessage(existingStatus string) string {
+	switch existingStatus {
+	case "past_due":
+		return "Your last payment failed. Update your payment method from Manage Subscription on your account page instead of starting a new subscription."
+	case "canceling":
+		return "Your subscription is still active until the end of its billing period. Resume it from Manage Subscription on your account page instead of starting a new one."
 	}
-	return existingStatus == "active" || existingStatus == "trialing"
+	return "You already have an active subscription"
 }
 
 // hadPriorSubscription answers "has this account had a subscription before?"
@@ -293,9 +318,9 @@ func HandleCreateCheckoutSession(c *fiber.Ctx) error {
 		})
 	}
 
-	// Validate the price is one of our known recurring prices
-	plan := planFromPriceID(req.PriceID)
-	if plan == "unknown" || plan == "lifetime" {
+	// Only a price that is on sale can start a subscription.
+	plan, ok := purchasablePlan(req.PriceID)
+	if !ok {
 		return c.Status(fiber.StatusBadRequest).JSON(platform.ErrorResponse{
 			Status: "error", Error: "Invalid price_id for subscription checkout",
 		})
@@ -308,12 +333,21 @@ func HandleCreateCheckoutSession(c *fiber.Ctx) error {
 	err := platform.DBPool.QueryRow(context.Background(),
 		`SELECT plan, status, lifetime FROM stripe_customers WHERE logto_sub = $1`, userID,
 	).Scan(&existingPlan, &existingStatus, &isLifetime)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		// Not "no billing row yet": the read itself failed. Stop here, or
+		// the conflict check below is skipped and a subscriber could be
+		// sold a second subscription.
+		log.Printf("[Billing] Subscription check for %s failed: %v", userID, err)
+		return c.Status(fiber.StatusInternalServerError).JSON(platform.ErrorResponse{
+			Status: "error", Error: "Could not check your subscription. Please try again.",
+		})
+	}
 
 	// Lifetime = permanent Ultimate: lifetime members have nothing to
-	// subscribe to, and any active/trialing paid plan conflicts.
+	// subscribe to, and any active/trialing/past-due paid plan conflicts.
 	if err == nil && hasSubscriptionConflict(existingPlan, existingStatus, isLifetime, plan) {
 		return c.Status(fiber.StatusConflict).JSON(platform.ErrorResponse{
-			Status: "error", Error: "You already have an active subscription",
+			Status: "error", Error: subscriptionConflictMessage(existingStatus),
 		})
 	}
 
@@ -375,80 +409,17 @@ func HandleCreateCheckoutSession(c *fiber.Ctx) error {
 	})
 }
 
-// HandleCreateLifetimeCheckout creates a one-time payment Checkout Session for lifetime.
+// lifetimeClosedMessage is what both retired lifetime purchase endpoints say.
+const lifetimeClosedMessage = "Founding Lifetime is no longer offered. Uplink is available monthly or annually at myscrollr.com/uplink."
+
+// HandleCreateLifetimeCheckout used to open a one-time Checkout Session for
+// lifetime. Lifetime is no longer sold (2026-12), so it answers 410 Gone: the
+// route stays registered so an old client gets a clear reason, not a 404.
+// Existing stripe_customers.lifetime = true rows are untouched and still
+// honored by the webhook handlers.
 func HandleCreateLifetimeCheckout(c *fiber.Ctx) error {
-	userID := platform.GetUserID(c)
-	if userID == "" {
-		return c.Status(fiber.StatusUnauthorized).JSON(platform.ErrorResponse{
-			Status: "unauthorized", Error: "Authentication required",
-		})
-	}
-
-	lifetimePrice := os.Getenv("STRIPE_PRICE_LIFETIME")
-	if lifetimePrice == "" {
-		return c.Status(fiber.StatusInternalServerError).JSON(platform.ErrorResponse{
-			Status: "error", Error: "Lifetime pricing not configured",
-		})
-	}
-
-	// Check if user already has active subscription or lifetime
-	var existingPlan string
-	var existingStatus string
-	var isLifetime bool
-	err := platform.DBPool.QueryRow(context.Background(),
-		`SELECT plan, status, lifetime FROM stripe_customers WHERE logto_sub = $1`, userID,
-	).Scan(&existingPlan, &existingStatus, &isLifetime)
-	if err == nil {
-		if isLifetime {
-			return c.Status(fiber.StatusConflict).JSON(platform.ErrorResponse{
-				Status: "error", Error: "You already have a lifetime membership",
-			})
-		}
-		if hasLifetimeCheckoutConflict(existingPlan, existingStatus, isLifetime) {
-			return c.Status(fiber.StatusConflict).JSON(platform.ErrorResponse{
-				Status: "error", Error: "Please cancel your current subscription before purchasing lifetime",
-			})
-		}
-	}
-
-	email, _ := c.Locals("user_email").(string)
-	customerID, err := getOrCreateStripeCustomer(userID, email)
-	if err != nil {
-		log.Printf("[Billing] Failed to create Stripe customer for %s: %v", userID, err)
-		return c.Status(fiber.StatusInternalServerError).JSON(platform.ErrorResponse{
-			Status: "error", Error: "Failed to initialize billing",
-		})
-	}
-
-	frontendURL := getFrontendURL(c)
-
-	params := &stripe.CheckoutSessionParams{
-		Customer: stripe.String(customerID),
-		Mode:     stripe.String(string(stripe.CheckoutSessionModePayment)),
-		UIMode:   stripe.String(string(stripe.CheckoutSessionUIModeEmbedded)),
-		LineItems: []*stripe.CheckoutSessionLineItemParams{
-			{
-				Price:    stripe.String(lifetimePrice),
-				Quantity: stripe.Int64(1),
-			},
-		},
-		ReturnURL: stripe.String(frontendURL + "/uplink/lifetime?session_id={CHECKOUT_SESSION_ID}"),
-	}
-	params.AddMetadata("logto_sub", userID)
-	params.AddMetadata("plan", "lifetime")
-
-	session, err := checkoutsession.New(params)
-	if err != nil {
-		log.Printf("[Billing] Failed to create lifetime checkout for %s: %v", userID, err)
-		return c.Status(fiber.StatusInternalServerError).JSON(platform.ErrorResponse{
-			Status: "error", Error: "Failed to create checkout session",
-		})
-	}
-
-	return c.JSON(platform.CheckoutResponse{
-		ClientSecret:   session.ClientSecret,
-		SessionID:      session.ID,
-		PublishableKey: os.Getenv("STRIPE_PUBLISHABLE_KEY"),
+	return c.Status(fiber.StatusGone).JSON(platform.ErrorResponse{
+		Status: "gone", Error: lifetimeClosedMessage,
 	})
 }
 
@@ -469,9 +440,9 @@ func HandleCreateSetupIntent(c *fiber.Ctx) error {
 		})
 	}
 
-	// Validate the price is a known recurring price (not lifetime)
-	plan := planFromPriceID(req.PriceID)
-	if plan == "unknown" || plan == "lifetime" {
+	// Only a price that is on sale can start a subscription.
+	plan, ok := purchasablePlan(req.PriceID)
+	if !ok {
 		return c.Status(fiber.StatusBadRequest).JSON(platform.ErrorResponse{
 			Status: "error", Error: "Invalid price_id for subscription checkout",
 		})
@@ -484,11 +455,19 @@ func HandleCreateSetupIntent(c *fiber.Ctx) error {
 	err := platform.DBPool.QueryRow(context.Background(),
 		`SELECT plan, status, lifetime FROM stripe_customers WHERE logto_sub = $1`, userID,
 	).Scan(&existingPlan, &existingStatus, &isLifetime)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		// Not "no billing row yet": the read itself failed. Stop here, or
+		// the conflict check below is skipped and a subscriber could be
+		// sold a second subscription.
+		log.Printf("[Billing] Subscription check for %s failed: %v", userID, err)
+		return c.Status(fiber.StatusInternalServerError).JSON(platform.ErrorResponse{
+			Status: "error", Error: "Could not check your subscription. Please try again.",
+		})
+	}
 
-	// Lifetime members can add Ultimate or Pro on top
 	if err == nil && hasSubscriptionConflict(existingPlan, existingStatus, isLifetime, plan) {
 		return c.Status(fiber.StatusConflict).JSON(platform.ErrorResponse{
-			Status: "error", Error: "You already have an active subscription",
+			Status: "error", Error: subscriptionConflictMessage(existingStatus),
 		})
 	}
 
@@ -578,8 +557,8 @@ func HandleConfirmSubscription(c *fiber.Ctx) error {
 		})
 	}
 
-	plan := planFromPriceID(req.PriceID)
-	if plan == "unknown" || plan == "lifetime" {
+	plan, ok := purchasablePlan(req.PriceID)
+	if !ok {
 		return c.Status(fiber.StatusBadRequest).JSON(platform.ErrorResponse{
 			Status: "error", Error: "Invalid price_id",
 		})
@@ -612,11 +591,19 @@ func HandleConfirmSubscription(c *fiber.Ctx) error {
 	err = tx.QueryRow(ctx,
 		`SELECT plan, status, lifetime FROM stripe_customers WHERE logto_sub = $1`, userID,
 	).Scan(&existingPlan, &existingStatus, &existingLifetime)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		// Not "no billing row yet": the read itself failed. Stop here, or
+		// the conflict check below is skipped and a subscriber could be
+		// sold a second subscription.
+		log.Printf("[Billing] Subscription check for %s failed: %v", userID, err)
+		return c.Status(fiber.StatusInternalServerError).JSON(platform.ErrorResponse{
+			Status: "error", Error: "Could not check your subscription. Please try again.",
+		})
+	}
 
-	// Lifetime members can add Ultimate or Pro on top
 	if err == nil && hasSubscriptionConflict(existingPlan, existingStatus, existingLifetime, plan) {
 		return c.Status(fiber.StatusConflict).JSON(platform.ErrorResponse{
-			Status: "error", Error: "You already have an active subscription",
+			Status: "error", Error: subscriptionConflictMessage(existingStatus),
 		})
 	}
 
@@ -771,88 +758,10 @@ func HandleConfirmSubscription(c *fiber.Ctx) error {
 	})
 }
 
-// HandleCreatePaymentIntent creates a Stripe PaymentIntent for lifetime purchases.
-// The frontend confirms this directly via stripe.confirmPayment().
+// HandleCreatePaymentIntent used to create the PaymentIntent for a lifetime
+// purchase (its only use). Retired with it: 410 Gone, same as the handler above.
 func HandleCreatePaymentIntent(c *fiber.Ctx) error {
-	userID := platform.GetUserID(c)
-	if userID == "" {
-		return c.Status(fiber.StatusUnauthorized).JSON(platform.ErrorResponse{
-			Status: "unauthorized", Error: "Authentication required",
-		})
-	}
-
-	lifetimePrice := os.Getenv("STRIPE_PRICE_LIFETIME")
-	if lifetimePrice == "" {
-		return c.Status(fiber.StatusInternalServerError).JSON(platform.ErrorResponse{
-			Status: "error", Error: "Lifetime pricing not configured",
-		})
-	}
-
-	// Check eligibility
-	var existingPlan string
-	var existingStatus string
-	var existingLifetime bool
-	err := platform.DBPool.QueryRow(context.Background(),
-		`SELECT plan, status, lifetime FROM stripe_customers WHERE logto_sub = $1`, userID,
-	).Scan(&existingPlan, &existingStatus, &existingLifetime)
-
-	if err == nil {
-		if existingLifetime {
-			return c.Status(fiber.StatusConflict).JSON(platform.ErrorResponse{
-				Status: "error", Error: "You already have lifetime access",
-			})
-		}
-		if hasLifetimeCheckoutConflict(existingPlan, existingStatus, existingLifetime) {
-			return c.Status(fiber.StatusConflict).JSON(platform.ErrorResponse{
-				Status: "error", Error: "Please cancel your current subscription before purchasing lifetime",
-			})
-		}
-	}
-
-	email, _ := c.Locals("user_email").(string)
-	customerID, err := getOrCreateStripeCustomer(userID, email)
-	if err != nil {
-		log.Printf("[Billing] Failed to create Stripe customer for %s: %v", userID, err)
-		return c.Status(fiber.StatusInternalServerError).JSON(platform.ErrorResponse{
-			Status: "error", Error: "Failed to initialize billing",
-		})
-	}
-
-	// Look up the lifetime price amount from Stripe
-	p, err := stripeprice.Get(lifetimePrice, nil)
-	if err != nil {
-		log.Printf("[Billing] Failed to fetch lifetime price %s: %v", lifetimePrice, err)
-		return c.Status(fiber.StatusInternalServerError).JSON(platform.ErrorResponse{
-			Status: "error", Error: "Failed to fetch price details",
-		})
-	}
-
-	// Create PaymentIntent
-	piParams := &stripe.PaymentIntentParams{
-		Amount:   stripe.Int64(p.UnitAmount),
-		Currency: stripe.String(string(p.Currency)),
-		Customer: stripe.String(customerID),
-		AutomaticPaymentMethods: &stripe.PaymentIntentAutomaticPaymentMethodsParams{
-			Enabled: stripe.Bool(true),
-		},
-	}
-	piParams.AddMetadata("logto_sub", userID)
-	piParams.AddMetadata("plan", "lifetime")
-
-	pi, err := stripepaymentintent.New(piParams)
-	if err != nil {
-		log.Printf("[Billing] Failed to create PaymentIntent for %s: %v", userID, err)
-		return c.Status(fiber.StatusInternalServerError).JSON(platform.ErrorResponse{
-			Status: "error", Error: "Failed to initialize payment",
-		})
-	}
-
-	return c.JSON(platform.PaymentIntentResponse{
-		ClientSecret:   pi.ClientSecret,
-		Amount:         p.UnitAmount,
-		Currency:       string(p.Currency),
-		PublishableKey: os.Getenv("STRIPE_PUBLISHABLE_KEY"),
-	})
+	return HandleCreateLifetimeCheckout(c)
 }
 
 // HandleCheckoutReturn returns the status of a checkout session.
@@ -879,6 +788,17 @@ func HandleCheckoutReturn(c *fiber.Ctx) error {
 	})
 }
 
+// lifetimeSubscriptionResponse is what every lifetime member's subscription
+// reads as, whatever else their row holds: no amount, no interval, no period.
+func lifetimeSubscriptionResponse() platform.SubscriptionResponse {
+	return platform.SubscriptionResponse{
+		Plan:        "lifetime",
+		Status:      "active",
+		Lifetime:    true,
+		HadPriorSub: true,
+	}
+}
+
 // HandleGetSubscription returns the current user's subscription status.
 func HandleGetSubscription(c *fiber.Ctx) error {
 	userID := platform.GetUserID(c)
@@ -903,6 +823,14 @@ func HandleGetSubscription(c *fiber.Ctx) error {
 			Plan:   "free",
 			Status: "none",
 		})
+	}
+
+	// Lifetime is permanent and has no recurring subscription behind it. Answer
+	// from the flag alone: never ask Stripe about a leftover subscription ID
+	// (an older subscription the member held before going lifetime), and never
+	// let its absence reset the row to free below.
+	if sc.Lifetime {
+		return c.JSON(lifetimeSubscriptionResponse())
 	}
 
 	// Check if user has ever had a subscription (for trial eligibility display)
@@ -933,15 +861,19 @@ func HandleGetSubscription(c *fiber.Ctx) error {
 		}
 		if err != nil {
 			// Subscription no longer exists in Stripe (deleted from Dashboard, etc.)
-			// Self-heal: reset the DB record so stale data isn't served.
+			// Self-heal: reset the DB record so stale data isn't served. Only
+			// the subscription that was looked up is cleared, so a checkout or
+			// webhook that stored a new one meanwhile is left alone.
 			log.Printf("[Billing] Stripe subscription %s not found, resetting record for %s: %v",
 				*sc.StripeSubscriptionID, userID, err)
 			_, _ = platform.DBPool.Exec(context.Background(),
 				`UPDATE stripe_customers
 				 SET plan = 'free', status = 'none', stripe_subscription_id = NULL,
 				     current_period_end = NULL, updated_at = now()
-				 WHERE logto_sub = $1`, userID)
-			return c.JSON(platform.SubscriptionResponse{Plan: "free", Status: "none"})
+				 WHERE logto_sub = $1 AND lifetime = false AND stripe_subscription_id = $2`,
+				userID, *sc.StripeSubscriptionID)
+			// The account did subscribe once, so it gets no second trial.
+			return c.JSON(platform.SubscriptionResponse{Plan: "free", Status: "none", HadPriorSub: true})
 		}
 
 		// Extract billing details from the subscription's current price
@@ -1098,9 +1030,9 @@ func HandleChangePlan(c *fiber.Ctx) error {
 		})
 	}
 
-	// Validate the price is a known recurring plan
-	newPlan := planFromPriceID(req.PriceID)
-	if newPlan == "unknown" || newPlan == "lifetime" {
+	// A plan change is a purchase too: the target must be a price on sale.
+	newPlan, ok := purchasablePlan(req.PriceID)
+	if !ok {
 		return c.Status(fiber.StatusBadRequest).JSON(platform.ErrorResponse{
 			Status: "error", Error: "Invalid price_id for plan change",
 		})
@@ -1343,9 +1275,9 @@ func HandlePreviewPlanChange(c *fiber.Ctx) error {
 		})
 	}
 
-	// Validate the price
-	newPlan := planFromPriceID(priceID)
-	if newPlan == "unknown" || newPlan == "lifetime" {
+	// Validate the price: only a price on sale can be the target.
+	newPlan, ok := purchasablePlan(priceID)
+	if !ok {
 		return c.Status(fiber.StatusBadRequest).JSON(platform.ErrorResponse{
 			Status: "error", Error: "Invalid price_id for plan change",
 		})

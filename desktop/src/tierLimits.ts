@@ -41,10 +41,10 @@ export const TIER_LIMITS: Record<SubscriptionTier, DataWidgetLimits> = {
     maxWidgets: 3,
   },
   uplink: {
-    maxWidgets: 6,
+    maxWidgets: Infinity,
   },
   uplink_pro: {
-    maxWidgets: 12,
+    maxWidgets: Infinity,
   },
   uplink_ultimate: {
     maxWidgets: Infinity,

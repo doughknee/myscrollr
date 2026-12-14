@@ -10,22 +10,22 @@
       "max_ticker_customization": false
     },
     "uplink": {
-      "max_widgets": 6,
-      "symbols": null,
-      "feeds": null,
-      "custom_feeds": null,
-      "leagues": null,
-      "max_ticker_rows": 2,
-      "max_ticker_customization": false
-    },
-    "uplink_pro": {
-      "max_widgets": 12,
+      "max_widgets": null,
       "symbols": null,
       "feeds": null,
       "custom_feeds": null,
       "leagues": null,
       "max_ticker_rows": 3,
-      "max_ticker_customization": false
+      "max_ticker_customization": true
+    },
+    "uplink_pro": {
+      "max_widgets": null,
+      "symbols": null,
+      "feeds": null,
+      "custom_feeds": null,
+      "leagues": null,
+      "max_ticker_rows": 3,
+      "max_ticker_customization": true
     },
     "uplink_ultimate": {
       "max_widgets": null,

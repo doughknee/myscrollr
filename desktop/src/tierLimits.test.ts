@@ -12,8 +12,8 @@ import type { SubscriptionTier } from "./auth";
 describe("getMaxWidgets", () => {
   it.each<[SubscriptionTier, number]>([
     ["free", 3],
-    ["uplink", 6],
-    ["uplink_pro", 12],
+    ["uplink", Infinity],
+    ["uplink_pro", Infinity],
     ["uplink_ultimate", Infinity],
     ["super_user", Infinity],
   ])("returns %s = %d", (tier, expected) => {
@@ -105,12 +105,9 @@ describe("pagesRoomLine", () => {
   };
 
   it.each<[SubscriptionTier, string]>([
-    ["free", "Your bar has room for 3 pages on Free · Uplink fits 6"],
-    ["uplink", "Your bar has room for 6 pages on Uplink · Uplink Pro fits 12"],
-    [
-      "uplink_pro",
-      "Your bar has room for 12 pages on Uplink Pro · Uplink Ultimate fits unlimited",
-    ],
+    ["free", "Your bar has room for 3 pages on Free · Uplink fits unlimited"],
+    ["uplink", "Your bar has no page limit on Uplink"],
+    ["uplink_pro", "Your bar has no page limit on Uplink Pro"],
     ["uplink_ultimate", "Your bar has no page limit on Uplink Ultimate"],
     ["super_user", "Your bar has no page limit on Super User"],
   ])("%s", (tier, expected) => {

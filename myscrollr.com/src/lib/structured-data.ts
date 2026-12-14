@@ -39,7 +39,7 @@ export const website = {
 // surfaces (Google "App" cards, AI crawlers). `screenshot` references the
 // channel hero screenshots that ship in /public/screenshots/ and are
 // already visible on /widgets. The `offers` array reflects the live
-// pricing tiers from /uplink (Free + the three paid Uplink tiers); keep
+// pricing from /uplink (Free + Uplink at its monthly price); keep
 // in sync with PRICING in routes/uplink.tsx.
 export const softwareApplication = {
   '@context': 'https://schema.org',
@@ -71,21 +71,7 @@ export const softwareApplication = {
     {
       '@type': 'Offer',
       name: 'Uplink',
-      price: '9.99',
-      priceCurrency: 'USD',
-      url: `${BASE_URL}/uplink`,
-    },
-    {
-      '@type': 'Offer',
-      name: 'Uplink Pro',
-      price: '24.99',
-      priceCurrency: 'USD',
-      url: `${BASE_URL}/uplink`,
-    },
-    {
-      '@type': 'Offer',
-      name: 'Uplink Ultimate',
-      price: '49.99',
+      price: '6.99',
       priceCurrency: 'USD',
       url: `${BASE_URL}/uplink`,
     },
@@ -105,7 +91,7 @@ export function productOffers(tiers: Array<Tier>) {
     '@type': 'Product',
     name: 'Scrollr Uplink',
     description:
-      'Premium subscription tiers for the Scrollr desktop app: more widgets at once, priority support, and early access to new widgets.',
+      'Premium subscription for the Scrollr desktop app: unlimited widgets at once, priority support, and early access to new widgets.',
     brand: { '@type': 'Brand', name: 'Scrollr' },
     offers: tiers.flatMap((t) => [
       {
