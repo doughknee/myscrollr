@@ -164,10 +164,15 @@ export function initSentry() {
  * once. A not-found or a redirect is the router working, not a fault.
  */
 export function reactErrorHandlers() {
-  const report = Sentry.reactErrorHandler()
-  const onError = (error: unknown, info: { componentStack?: string }) => {
-    if (isNotFound(error) || isRedirect(error)) return
-    report(error, info)
-  }
-  return { onCaughtError: onError, onUncaughtError: onError }
+  const handler =
+    (handled: boolean) =>
+    (error: unknown, info: { componentStack?: string }) => {
+      if (isNotFound(error) || isRedirect(error) || isExpected(error)) return
+      // reactErrorHandler() without a callback marks even recovered errors as
+      // unhandled, which incorrectly counts them as crashed sessions.
+      Sentry.captureReactException(error, info, {
+        mechanism: { type: 'auto.function.react.error_handler', handled },
+      })
+    }
+  return { onCaughtError: handler(true), onUncaughtError: handler(false) }
 }

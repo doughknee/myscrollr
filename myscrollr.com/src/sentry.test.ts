@@ -13,7 +13,7 @@ const sdk = vi.hoisted(() => ({
 vi.mock('@sentry/react', () => ({
   init: sdk.init,
   captureException: sdk.captureException,
-  reactErrorHandler: () => sdk.reactReport,
+  captureReactException: sdk.reactReport,
 }))
 
 const SECRET = 'private-canary'
@@ -224,6 +224,8 @@ describe('React root error hooks', () => {
     onCaughtError(error, info)
     onUncaughtError(error, info)
     expect(sdk.reactReport).toHaveBeenCalledTimes(2)
-    expect(sdk.reactReport).toHaveBeenCalledWith(error, info)
+    expect(
+      sdk.reactReport.mock.calls.map(([, , hint]) => hint.mechanism.handled),
+    ).toEqual([true, false])
   })
 })
