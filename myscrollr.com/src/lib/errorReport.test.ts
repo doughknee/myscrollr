@@ -163,12 +163,39 @@ describe('API failures are reported without anything private', () => {
     await expect(
       boundedAdminRequest(getToken, '/admin/me', 'f', 't', options),
     ).rejects.toThrow()
+    // Fetch may reject with AbortError without aborting the caller's signal.
+    await expect(authenticatedFetch('/catalog', {}, getToken)).rejects.toThrow()
+    await expect(
+      boundedAdminRequest(getToken, '/admin/me', 'f', 't'),
+    ).rejects.toThrow()
     expect(capture).not.toHaveBeenCalled()
+  })
+
+  it('reports a dropped body stream once as a network failure', async () => {
+    const { authenticatedFetch, reportCaught } = await load()
+    vi.stubGlobal('fetch', () =>
+      Promise.resolve(
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(new TypeError(SECRET))
+            },
+          }),
+        ),
+      ),
+    )
+    const err = await authenticatedFetch('/catalog', {}, getToken).catch(
+      (e: unknown) => e,
+    )
+    reportCaught('checkout', 'init', err)
+    expect(capture).toHaveBeenCalledTimes(1)
+    expect(fingerprint()).toEqual(['http-client', 'GET', '/catalog', '0'])
+    expect(sentText()).not.toContain(SECRET)
   })
 
   it('stays silent for an expected 4xx, also when the screen catches it', async () => {
     const { billingApi, boundedAdminRequest, reportCaught } = await load()
-    for (const status of [400, 401, 403, 404, 409, 429]) {
+    for (const status of [400, 401, 403, 404, 409, 422, 429]) {
       answer('{"error":"That trial has ended"}', status)
       const error = await billingApi
         .confirmSubscription(`seti_${SECRET}`, 'price_1', getToken, true)
@@ -206,6 +233,8 @@ describe('the helper cannot be made to leak by its caller', () => {
     const { reportHttpFailure } = await load()
     reportHttpFailure(SECRET, '/catalog', 401, 'http')
     reportHttpFailure('GET', '/catalog', 404, 'http')
+    reportHttpFailure('GET', '/catalog', 422, 'parse')
+    reportHttpFailure('GET', '/catalog', 409, 'network')
     reportHttpFailure('GET', '/catalog', 500, SECRET as 'http')
     reportHttpFailure('GET', '/catalog', Number.NaN, 'parse')
     expect(capture).not.toHaveBeenCalled()
@@ -216,9 +245,9 @@ describe('the helper cannot be made to leak by its caller', () => {
     expect(sentText().toLowerCase()).not.toContain(SECRET)
   })
 
-  it('keeps a network failure at status 0 whatever status it is handed', async () => {
+  it('uses status 0 for a dropped connection after headers', async () => {
     const { reportHttpFailure } = await load()
-    reportHttpFailure('post', '/business-leads', 418, 'network')
+    reportHttpFailure('post', '/business-leads', 200, 'network')
     expect(fingerprint()).toEqual([
       'http-client',
       'POST',

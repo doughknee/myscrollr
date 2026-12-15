@@ -30,7 +30,12 @@ const EVENT_FIELDS = [
 function buildAsset(url: string | undefined): string | undefined {
   const prefix = `${window.location.origin}/assets/`
   const name = url?.startsWith(prefix) ? url.slice(prefix.length) : ''
-  return /^[\w.-]+\.js$/.test(name) ? `app:///assets/${name}` : undefined
+  if (!/^[\w.$-]+-[\w-]{8}\.js$/.test(name)) return undefined
+  // A stack URL can be constructed by a third party. Only trust module
+  // names actually linked by this build, even on our own origin.
+  const asset = `/assets/${name}`
+  const selector = `script[type="module"][src="${asset}"],link[rel="modulepreload"][href="${asset}"]`
+  return document.querySelector(selector) ? `app://${asset}` : undefined
 }
 
 /**
@@ -67,7 +72,7 @@ export function scrubEvent(
   if (event.exception?.values) {
     event.exception.values = event.exception.values.map((value) => ({
       type: ERROR_NAMES.includes(value.type ?? '') ? value.type : 'Error',
-      value: safe ? value.value : undefined,
+      value: safe?.fingerprint.join(' '),
       mechanism: value.mechanism && {
         type: value.mechanism.type,
         handled: value.mechanism.handled,
@@ -125,7 +130,7 @@ export function initSentry() {
   // Dev mode — never report
   if (!import.meta.env.PROD) return
 
-  Sentry.init({
+  const client = Sentry.init({
     dsn: import.meta.env.VITE_SENTRY_DSN,
     // Same-origin tunnel avoids browser tracking protection/ad blockers
     // blocking direct requests to GlitchTip.
@@ -146,6 +151,10 @@ export function initSentry() {
 
     beforeSend: scrubEvent,
   })
+  // The SDK's own processing errors bypass beforeSend.
+  client?.addEventProcessor((event, hint) =>
+    hint.data?.__sentry__ ? null : event,
+  )
 }
 
 /**

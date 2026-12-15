@@ -2,7 +2,7 @@
 
 import type { TokenGetter } from '@/hooks/useGetToken'
 import { refreshTokenAfter401 } from '@/hooks/useGetToken'
-import { judged, reportHttpFailure } from '@/lib/errorReport'
+import { isExpected, judged, reportHttpFailure } from '@/lib/errorReport'
 
 export const API_BASE = import.meta.env.VITE_API_URL || ''
 
@@ -42,7 +42,7 @@ async function send(
   let response: Response
   try {
     response = await fetch(`${API_BASE}${path}`, { ...init, signal })
-  } catch {
+  } catch (error) {
     if (timeout.aborted) {
       reportHttpFailure(init.method, path, 0, 'timeout')
       throw judged(
@@ -52,7 +52,7 @@ async function send(
       )
     }
     // The caller walking away is not a failure.
-    if (!init.signal?.aborted) {
+    if (!init.signal?.aborted && !isExpected(error)) {
       reportHttpFailure(init.method, path, 0, 'network')
     }
     throw judged(
@@ -68,16 +68,21 @@ async function send(
 }
 
 /** Read a successful body. JSON we cannot parse is the server's fault. */
-async function readJson<T>(
+export async function readJson<T>(
   response: Response,
   method: string | undefined,
   path: string,
+  signal?: AbortSignal | null,
 ): Promise<T> {
   try {
     return await response.json()
   } catch (err) {
-    if (err instanceof SyntaxError) {
-      reportHttpFailure(method, path, response.status, 'parse')
+    if (!signal?.aborted && !isExpected(err)) {
+      if (err instanceof SyntaxError) {
+        reportHttpFailure(method, path, response.status, 'parse')
+      } else {
+        reportHttpFailure(method, path, 0, 'network')
+      }
     }
     throw judged(err)
   }
@@ -134,7 +139,7 @@ async function request<T>(
 
   if (!response.ok) await failFrom(response)
 
-  return readJson(response, options.method, path)
+  return readJson(response, options.method, path, options.signal)
 }
 
 export const analyticsPolicyApi = {
@@ -173,7 +178,7 @@ export async function authenticatedFetch<T>(
 
   if (!response.ok) await failFrom(response)
 
-  return readJson(response, options.method, path)
+  return readJson(response, options.method, path, options.signal)
 }
 
 // ── Widget Catalog ───────────────────────────────────────────────

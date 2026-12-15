@@ -21,6 +21,10 @@ const ORIGIN = 'https://myscrollr.com'
 
 beforeEach(() => {
   vi.stubGlobal('window', { location: { origin: ORIGIN } })
+  vi.stubGlobal('document', {
+    querySelector: (selector: string) =>
+      selector.includes('/assets/main-Ab12Cd34.js'),
+  })
   vi.stubGlobal('navigator', { onLine: true })
 })
 afterEach(() => {
@@ -65,7 +69,7 @@ const automaticEvent = (type = `Error${SECRET}`): ErrorEvent => ({
               function: SECRET,
             },
             {
-              filename: `https://cdn.example/assets/${SECRET}.js`,
+              filename: `${ORIGIN}/assets/${SECRET}-Ab12Cd34.js`,
               function: SECRET,
             },
             {
@@ -155,7 +159,7 @@ describe('error report privacy', () => {
         ],
       },
     })
-    // The source map still resolves: same file name on the frame and the image.
+    // Use the same file name on the frame and its source map reference.
     expect(event.debug_meta!.images).toEqual([
       {
         type: 'sourcemap',

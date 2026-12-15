@@ -157,11 +157,15 @@ export function judged<T>(error: T): T {
   return error
 }
 
-/** Not a fault: already judged above, or a request someone cancelled. */
-export const isExpected = (error: unknown) =>
-  isObject(error) &&
-  (judgedErrors.has(error) ||
-    (error as { name?: unknown }).name === 'AbortError')
+export function isExpected(error: unknown) {
+  if (!isObject(error)) return false
+  const { name, status } = error as { name?: unknown; status?: unknown }
+  return (
+    judgedErrors.has(error) ||
+    name === 'AbortError' ||
+    (typeof status === 'number' && status >= 400 && status < 500)
+  )
+}
 
 function capture(
   name: string,
@@ -191,7 +195,7 @@ export function reportHttpFailure(
   status: number,
   failure: 'http' | 'network' | 'timeout' | 'parse',
 ) {
-  if (!FAILURES.includes(failure)) return
+  if (!FAILURES.includes(failure) || (status >= 400 && status < 500)) return
   const code = failure === 'network' || failure === 'timeout' ? 0 : status
   const least = failure === 'http' ? 500 : failure === 'parse' ? 200 : 0
   if (!Number.isInteger(code) || code < least || code > 599) return
