@@ -4,9 +4,9 @@
 
 This is the authoritative product reference for support replies. Anything stated here is ground truth; the Policies section says what may and may not be repeated to a user.
 
-Current desktop version: **1.9.0**.
+Current desktop version: **1.9.1**.
 
-<!-- source: github.com/doughknee/myscrollr/releases (newest published desktop release per channel) @ desktop-v1.9.0 -->
+<!-- source: github.com/doughknee/myscrollr/releases (newest published desktop release per channel) @ desktop-v1.9.1 -->
 
 ## Policies
 
@@ -785,8 +785,21 @@ Order matters here. Today the page opens with *Scroll mode*, which is the fourth
 
 ## Recent release notes
 
-<!-- source: github.com/doughknee/myscrollr/releases @ desktop-v1.9.0 -->
+<!-- source: github.com/doughknee/myscrollr/releases @ desktop-v1.9.1 -->
 The last 8 published releases, newest first, as users read them.
+
+### Scrollr 1.9.1 — New in-app Uplink experience (`desktop-v1.9.1`, 2026-12-15)
+
+#### ✨ New
+- **A dedicated Scrollr Uplink page inside the app.** Open **Uplink** from the sidebar, Settings, Catalog, Display locks, or Billing Help to see your current bar and display setup, compare Free vs. Uplink, choose Annual ($59/yr) or Monthly ($6.99/mo), and start your 14-day cardless trial or check out in one click. (#610)
+
+#### 💄 Improvements
+- **Clearer upgrade prompt when your bar is full.** Clicking `+` on another widget now shows its real icon, a summary of everything Scrollr Uplink unlocks (unlimited pages, 50-symbol watchlists, multi-monitor bars, and Fill This Display), and lets you start the 14-day free trial or pick either Annual or Monthly right away. (#610)
+- **Consistent naming everywhere.** Plan screens, menus, and buttons now refer consistently to **Scrollr Uplink**. (#610)
+
+#### 🐛 Fixes
+- Repeated checkout clicks for the same plan now reopen your active Stripe session instead of opening duplicate checkouts. (#610)
+- Lifetime members no longer see a billing portal button under Support → Billing Help, and failed browser launches now show an error instead of reporting success. (#610)
 
 ### Scrollr 1.9.0 — One-Click Uplink & 14-Day Free Trial (`desktop-v1.9.0`, 2026-12-14)
 
@@ -873,13 +886,3 @@ Support security and privacy improvements are now live.
 Signup configuration and feed ownership are unchanged. No desktop update is required.
 
 Changes: https://github.com/doughknee/myscrollr/pull/521
-
-### Server update - Stronger account and data protection (`server-2026.10.23.2`, 2026-10-23)
-
-Scrollr now applies stricter checks to staff access, account invitations, and support actions. Email approval links ask for confirmation before sending or skipping a reply, and removed staff lose access to open support streams.
-
-Website error reports no longer include sign-in navigation details, and automated support replies no longer receive other customers' raw case histories. This update also patches dependencies and adds protections around production workloads.
-
-Profile email changes are temporarily unavailable while a verified mailbox-change flow is built. Display-name changes, sign-in, and existing feeds remain available.
-
-Discord support actions now require Administrator or Manage Server permission. Staff can also use the website support console.
