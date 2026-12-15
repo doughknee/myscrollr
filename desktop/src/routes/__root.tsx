@@ -117,7 +117,7 @@ import RouteTransition from "../components/layout/RouteTransition";
 
 // Store
 import { onStoreChange, setStore, removeStore } from "../lib/store";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../lib/invoke";
 import { setCrashReports } from "../sentry";
 
 /** One ticker window per chosen-and-attached monitor; Rust resolves an

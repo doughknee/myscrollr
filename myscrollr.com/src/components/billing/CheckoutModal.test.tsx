@@ -11,6 +11,11 @@ const mocks = vi.hoisted(() => ({
   elementsSubmit: vi.fn(),
   createSetupIntent: vi.fn(),
   confirmSubscription: vi.fn(),
+  captureException: vi.fn(),
+}))
+
+vi.mock('@sentry/react', () => ({
+  captureException: mocks.captureException,
 }))
 
 vi.mock('@stripe/stripe-js', () => ({
@@ -65,6 +70,7 @@ afterEach(() => {
   mocks.elementsSubmit.mockReset()
   mocks.createSetupIntent.mockReset()
   mocks.confirmSubscription.mockReset()
+  mocks.captureException.mockReset()
 })
 
 describe('CheckoutModal resilience', () => {
@@ -143,6 +149,18 @@ describe('CheckoutModal resilience', () => {
       expect(mocks.confirmSubscription).toHaveBeenCalledTimes(1)
       expect(container.textContent).toContain('Transient backend error')
       expect(submit().textContent).toContain('Retry subscription activation')
+      // The failure is reported by where it happened, not by what it said.
+      expect(mocks.captureException).toHaveBeenCalledTimes(1)
+      const [reported, context] = mocks.captureException.mock.calls[0]
+      expect(context.tags).toEqual({
+        source: 'flow',
+        category: 'checkout',
+        endpoint: 'submit',
+        kind: 'Error',
+      })
+      expect(JSON.stringify([reported.message, context])).not.toMatch(
+        /Transient|seti_|price_/,
+      )
 
       // Second submit: skips confirmSetup, retries only confirmSubscription
       await act(() => {

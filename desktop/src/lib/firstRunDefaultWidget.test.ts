@@ -29,7 +29,6 @@ vi.mock("../api/client", () => ({
   dataWidgetsApi: { applyStarter: vi.fn() },
 }));
 vi.mock("./windowRole", () => ({ ownsSharedConnection: vi.fn(async () => true) }));
-vi.mock("@sentry/react", () => ({ captureException: vi.fn() }));
 
 import { dataWidgetsApi } from "../api/client";
 import { ownsSharedConnection } from "./windowRole";

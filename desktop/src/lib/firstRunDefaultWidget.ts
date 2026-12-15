@@ -8,7 +8,6 @@
  * windows never race each other into N calls (see the effect in App.tsx).
  */
 import { useEffect, useRef, useState } from "react";
-import * as Sentry from "@sentry/react";
 import { dataWidgetsApi } from "../api/client";
 import { ownsSharedConnection } from "./windowRole";
 import type { AppPreferences } from "../preferences";
@@ -139,10 +138,8 @@ export function useFirstRunDefaultWidget(
         const applied = await applyStarterWidgets();
         setFailed(false);
         onAppliedRef.current(applied);
-      } catch (err) {
-        Sentry.captureException(err, {
-          tags: { feature: "first-run-default-widget" },
-        });
+      } catch {
+        // The API client already reported unexpected request failures.
         setFailed(true);
         if (!isRetry) timer = setTimeout(() => void attempt(true), DEFAULT_WIDGET_RETRY_MS);
       }

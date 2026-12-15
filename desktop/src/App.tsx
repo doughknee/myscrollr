@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./lib/invoke";
 import { setCrashReports } from "./lib/crashReports";
 import { openExternal } from "./lib/openExternal";
 import { useQuery, useQueryClient } from "@tanstack/react-query";

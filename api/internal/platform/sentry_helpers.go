@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
@@ -8,6 +9,19 @@ import (
 
 	"github.com/getsentry/sentry-go"
 )
+
+// ReportJobFailure takes a fixed operation name, never an error or item ID.
+// Call once per failed pass, excluding normal shutdown.
+func ReportJobFailure(ctx context.Context, operation string) {
+	if ctx.Err() != nil || os.Getenv("SENTRY_DSN") == "" {
+		return
+	}
+	event := sentry.NewEvent()
+	event.Level = sentry.LevelError
+	event.Message = operation + " failed"
+	event.Fingerprint = []string{"job", operation}
+	sentry.CaptureEvent(event)
+}
 
 // =============================================================================
 // Sentry helpers

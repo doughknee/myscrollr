@@ -15,6 +15,7 @@ import type {
 import type { PaymentIntentResponse, SetupIntentResponse } from '@/api/client'
 import type { TokenGetter } from '@/hooks/useGetToken'
 import { billingApi } from '@/api/client'
+import { reportCaught } from '@/lib/errorReport'
 
 const STRIPE_LOAD_TIMEOUT_MS = 15_000
 let cachedStripe: Stripe | null = null
@@ -284,6 +285,7 @@ function PaymentForm({
           redirect: 'if_required',
         })
         if (confirmError) {
+          reportCaught('checkout', 'confirm-payment', confirmError)
           setError(confirmError.message || 'Payment failed')
           setSubmitting(false)
           return
@@ -300,6 +302,7 @@ function PaymentForm({
             redirect: 'if_required',
           })
         if (confirmError) {
+          reportCaught('checkout', 'confirm-setup', confirmError)
           setError(confirmError.message || 'Payment setup failed')
           setSubmitting(false)
           return
@@ -317,6 +320,7 @@ function PaymentForm({
         onSuccess()
       }
     } catch (err) {
+      reportCaught('checkout', 'submit', err)
       const msg =
         err instanceof Error ? err.message : 'An unexpected error occurred'
       setError(msg)
@@ -541,6 +545,7 @@ export default function CheckoutModal({
           }
         }
       } catch (err) {
+        reportCaught('checkout', 'init', err)
         if (!cancelled) {
           setError(
             err instanceof Error

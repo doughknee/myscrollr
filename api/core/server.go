@@ -82,16 +82,10 @@ func (s *Server) Setup() {
 
 // setupMiddleware attaches security headers, CORS, and rate limiting.
 func (s *Server) setupMiddleware() {
-	// Sentry middleware MUST be first so panics from anything below it are
-	// captured. WaitForDelivery=false keeps requests off the Sentry HTTP
-	// path. Repanic=true lets Fiber's built-in recover see panics too, so
-	// the error response still reaches the client.
+	// Install the request hub first, then sanitize it before any handlers run.
 	if os.Getenv("SENTRY_DSN") != "" {
-		s.App.Use(sentryfiber.New(sentryfiber.Options{
-			Repanic:         true,
-			WaitForDelivery: false,
-			Timeout:         2 * time.Second,
-		}))
+		s.App.Use(sentryfiber.New(sentryfiber.Options{Repanic: true}))
+		s.App.Use(reportHTTPFailures)
 	}
 
 	// Request counters (REL-271). Placed above everything below it so it sees

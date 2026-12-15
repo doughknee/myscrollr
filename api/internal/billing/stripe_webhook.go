@@ -13,7 +13,6 @@ import (
 	"github.com/brandon-relentnet/myscrollr/api/internal/events"
 	"github.com/brandon-relentnet/myscrollr/api/internal/platform"
 	"github.com/brandon-relentnet/myscrollr/api/internal/widgets"
-	"github.com/getsentry/sentry-go"
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -84,6 +83,7 @@ func HandleStripeWebhook(c *fiber.Ctx) error {
 			// Some other DB error. Log and proceed — better to double-process than to
 			// drop events. The handlers below are all idempotent.
 			log.Printf("[Stripe Webhook] Failed to claim event idempotency slot: %v", claimErr)
+			platform.ReportJobFailure(c.UserContext(), "Stripe webhook claim")
 		}
 	}
 
@@ -118,7 +118,7 @@ func HandleStripeWebhook(c *fiber.Ctx) error {
 	// deleting another worker's reclaimed lease.
 	if handlerErr != nil {
 		log.Printf("[Stripe Webhook] Handling event %s (type: %s) failed, asking Stripe to retry: %v", event.ID, event.Type, handlerErr)
-		sentry.CaptureMessage(fmt.Sprintf("stripe webhook: %s handler failed, event released for retry", event.Type))
+		// The HTTP middleware reports the 500 once, without Stripe event data.
 		if platform.DBPool != nil {
 			if _, err := platform.DBPool.Exec(context.Background(),
 				`DELETE FROM stripe_webhook_events WHERE event_id = $1 AND status = 'processing' AND claim_token = $2`,
@@ -136,6 +136,7 @@ func HandleStripeWebhook(c *fiber.Ctx) error {
 			event.ID, claimToken,
 		); err != nil {
 			log.Printf("[Stripe Webhook] Failed to mark event %s completed: %v", event.ID, err)
+			platform.ReportJobFailure(c.UserContext(), "Stripe webhook completion")
 		}
 	}
 

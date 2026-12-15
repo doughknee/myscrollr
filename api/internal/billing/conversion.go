@@ -389,17 +389,24 @@ func RunTrialExpiryPass(ctx context.Context) {
 		 LIMIT 500`)
 	if err != nil {
 		log.Printf("[Trial] Expiry scan failed: %v", err)
+		platform.ReportJobFailure(ctx, "Trial expiry scan")
 		return
 	}
 	subs, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		log.Printf("[Trial] Expiry scan failed: %v", err)
+		platform.ReportJobFailure(ctx, "Trial expiry scan")
 		return
 	}
+	failed := false
 	for _, sub := range subs {
 		if err := expireTrial(ctx, sub); err != nil {
+			failed = true
 			log.Printf("[Trial] Expiry for %s failed (retrying next pass): %v", platform.HashUserSub(sub), err)
 		}
+	}
+	if failed {
+		platform.ReportJobFailure(ctx, "Trial expiry")
 	}
 }
 

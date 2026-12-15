@@ -2,6 +2,12 @@
 
 Non-obvious calls, newest first. Date, decision, why.
 
+## 2026-12-15 — Error reporting (SCROLLR-511)
+
+- Clear Fiber's copied request before handlers run and name sampled transactions from the matched route. The SDK otherwise has the original URL and body even when the handler returns a generic error. Recover panics inside the SDK middleware so one report keeps the stack and omits the panic value.
+- Group HTTP failures by method, route pattern and status. A client that never receives a response uses status 0. Report trial expiry failures once per pass so a Logto outage affecting hundreds of accounts produces one alert per worker pass.
+- Check the module IDs in every emitted embed chunk. The shared ticker can pull in the SDK through a hook even when the embed entry point never imports it.
+
 ## 2026-12-14 — Finance price feeds and the Grow 55 budget
 
 - Prepare a move from Twelve Data Pro 610 ($99/month) to Grow 55 REST ($29/month) plus the keyless Coinbase Exchange ticker ($0 feed access). At those prices the potential saving is $70/month or $840/year. **Before rollout**, confirm external display rights and actual plan entitlements in SCROLLR-508. [Twelve Data](https://support.twelvedata.com/en/articles/5332349-commercial-and-personal-usage) limits standard individual plans to internal use. [Coinbase](https://www.coinbase.com/legal/market_data) requires written consent for external display.

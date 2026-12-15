@@ -2,6 +2,7 @@
 
 import type { TokenGetter } from '@/hooks/useGetToken'
 import { refreshTokenAfter401 } from '@/hooks/useGetToken'
+import { isExpected, judged, reportHttpFailure } from '@/lib/errorReport'
 
 export const API_BASE = import.meta.env.VITE_API_URL || ''
 
@@ -30,7 +31,7 @@ type RequestOptions = RequestInit
  * sentence a visitor can act on. Every request below routes through it.
  */
 async function send(
-  url: string,
+  path: string,
   init: RequestInit,
   timeoutMs = 30_000,
 ): Promise<Response> {
@@ -38,34 +39,85 @@ async function send(
   // error the screen can offer a retry for, never in a spinner.
   const timeout = AbortSignal.timeout(timeoutMs)
   const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout
+  let response: Response
   try {
-    return await fetch(url, { ...init, signal })
-  } catch {
+    response = await fetch(`${API_BASE}${path}`, { ...init, signal })
+  } catch (error) {
     if (timeout.aborted) {
-      throw new Error(
-        'Scrollr is taking too long to answer. Try again in a minute.',
+      reportHttpFailure(init.method, path, 0, 'timeout')
+      throw judged(
+        new Error(
+          'Scrollr is taking too long to answer. Try again in a minute.',
+        ),
       )
     }
-    throw new Error(
-      'Could not reach Scrollr. Check your connection and try again in a moment.',
+    // The caller walking away is not a failure.
+    if (!init.signal?.aborted && !isExpected(error)) {
+      reportHttpFailure(init.method, path, 0, 'network')
+    }
+    throw judged(
+      new Error(
+        'Could not reach Scrollr. Check your connection and try again in a moment.',
+      ),
     )
   }
+  if (response.status >= 500) {
+    reportHttpFailure(init.method, path, response.status, 'http')
+  }
+  return response
 }
+
+/** Read a successful body. JSON we cannot parse is the server's fault. */
+export async function readJson<T>(
+  response: Response,
+  method: string | undefined,
+  path: string,
+  signal?: AbortSignal | null,
+): Promise<T> {
+  try {
+    return await response.json()
+  } catch (err) {
+    if (!signal?.aborted && !isExpected(err)) {
+      if (err instanceof SyntaxError) {
+        reportHttpFailure(method, path, response.status, 'parse')
+      } else {
+        reportHttpFailure(method, path, 0, 'network')
+      }
+    }
+    throw judged(err)
+  }
+}
+
+/** Check a body's shape, and report one that parsed but is not what we use. */
+const shaped =
+  <T>(path: string, parse: (body: unknown) => T) =>
+  (body: unknown) => {
+    try {
+      return parse(body)
+    } catch (err) {
+      reportHttpFailure('GET', path, 200, 'parse')
+      throw judged(err)
+    }
+  }
 
 /** Throw the server's own message for a failed response, or a plain one. */
 async function failFrom(response: Response): Promise<never> {
   if (response.status === 429) {
-    throw new Error(
-      'Too many attempts just now. Wait a few minutes and try again.',
+    throw judged(
+      new Error(
+        'Too many attempts just now. Wait a few minutes and try again.',
+      ),
     )
   }
   const body = await response.json().catch(() => null)
   const sent = typeof body?.error === 'string' ? body.error : ''
-  if (sent && response.status < 500) throw new Error(sent)
-  throw new Error(
-    response.status >= 500
-      ? 'Something went wrong on our side. Try again in a minute.'
-      : 'Request failed',
+  if (sent && response.status < 500) throw judged(new Error(sent))
+  throw judged(
+    new Error(
+      response.status >= 500
+        ? 'Something went wrong on our side. Try again in a minute.'
+        : 'Request failed',
+    ),
   )
 }
 
@@ -79,7 +131,7 @@ async function request<T>(
     ...options.headers,
   }
 
-  const response = await send(`${API_BASE}${path}`, {
+  const response = await send(path, {
     ...fetchOptions,
     headers,
     credentials: 'include',
@@ -87,7 +139,7 @@ async function request<T>(
 
   if (!response.ok) await failFrom(response)
 
-  return response.json()
+  return readJson(response, options.method, path, options.signal)
 }
 
 export const analyticsPolicyApi = {
@@ -107,7 +159,7 @@ export async function authenticatedFetch<T>(
     if (token) {
       ;(headers as Record<string, string>)['Authorization'] = `Bearer ${token}`
     }
-    return send(`${API_BASE}${path}`, {
+    return send(path, {
       ...options,
       headers,
       credentials: 'include',
@@ -126,7 +178,7 @@ export async function authenticatedFetch<T>(
 
   if (!response.ok) await failFrom(response)
 
-  return response.json()
+  return readJson(response, options.method, path, options.signal)
 }
 
 // ── Widget Catalog ───────────────────────────────────────────────
@@ -185,7 +237,8 @@ export const catalogApi = {
    * Fetch the widget catalog. Cached by the CDN for 5 min. A malformed
    * body rejects, and callers fall back to the bundled snapshot.
    */
-  get: () => request<unknown>('/catalog').then(parseCatalog),
+  get: () =>
+    request<unknown>('/catalog').then(shaped('/catalog', parseCatalog)),
 }
 
 // ── Tier Limits ──────────────────────────────────────────────────
@@ -236,7 +289,10 @@ export const tierLimitsApi = {
    * Fetch tier limits from the backend. Cached by the CDN for 5 min. A
    * malformed body rejects, and callers keep the bundled fallback.
    */
-  get: () => request<unknown>('/tier-limits').then(parseTierLimits),
+  get: () =>
+    request<unknown>('/tier-limits').then(
+      shaped('/tier-limits', parseTierLimits),
+    ),
 }
 
 // ── Preferences API ───────────────────────────────────────────────
@@ -565,7 +621,7 @@ export const userApi = {
     if (token) {
       headers['Authorization'] = `Bearer ${token}`
     }
-    const response = await send(`${API_BASE}/users/me/password/reset`, {
+    const response = await send('/users/me/password/reset', {
       method: 'POST',
       headers,
       credentials: 'include',
@@ -766,7 +822,7 @@ export const gdprApi = {
   exportData: async (getToken: TokenGetter) => {
     const fetchArchive = (token: string | null) =>
       send(
-        `${API_BASE}/users/me/export`,
+        '/users/me/export',
         {
           headers: token ? { Authorization: `Bearer ${token}` } : {},
           credentials: 'include',

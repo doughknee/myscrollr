@@ -1,8 +1,3 @@
-// Sentry must initialize before any other module imports so the SDK can
-// attach to browser globals before React/Tauri plugins start running.
-import { initSentry, SentryFallback } from "./sentry";
-initSentry("ticker");
-
 import { StrictMode } from "react";
 import * as Sentry from "@sentry/react";
 import ReactDOM from "react-dom/client";
@@ -10,6 +5,9 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { MotionConfig } from "motion/react";
 import "./api/fetchOverride";
+import { initSentry, SentryFallback } from "./sentry";
+import { onStoreLoadFailure } from "./lib/crashReports";
+import { loadPrefs } from "./preferences";
 import { initStore } from "./lib/store";
 import { fontsReady } from "./lib/fonts";
 import { createQueryClient } from "./query";
@@ -24,9 +22,11 @@ startDevBus(getCurrentWindow().label, { qc: queryClient });
 
 // SCROLLR-254 + PERF-23: load store and bundled fonts in parallel, then mount once.
 Promise.all([
-  initStore().catch((err) => console.error("[Scrollr] Store init failed:", err)),
+  initStore().catch(onStoreLoadFailure),
   fontsReady(),
 ]).then(() => {
+  // Respect the persisted opt-out before startup work or the first render.
+  const handlers = initSentry("ticker", loadPrefs().privacy.sendCrashReports);
   // SCROLLR-255: dev-only ticker jump detector. Dynamic import behind DEV so
   // a release bundle contains none of it.
   if (import.meta.env.DEV) void import("./dev/jumpDetector").then((m) => m.startJumpDetector(getCurrentWindow().label));
@@ -34,7 +34,7 @@ Promise.all([
   if (import.meta.env.DEV && new URLSearchParams(location.search).get("live") === "1") {
     void import("./dev/liveSim").then((m) => m.startLiveSim(queryClient));
   }
-  ReactDOM.createRoot(document.getElementById("root")!).render(
+  ReactDOM.createRoot(document.getElementById("root")!, handlers).render(
     <StrictMode>
       <Sentry.ErrorBoundary fallback={SentryFallback}>
         <MotionConfig reducedMotion="user">

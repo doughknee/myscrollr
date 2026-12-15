@@ -7,7 +7,7 @@
  * All categories pre-fill user identity from the auth JWT when available.
  */
 import { useState, useEffect, useRef, useCallback, useMemo, useId } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../../lib/invoke";
 import { Bug, Lightbulb, MessageSquare, CreditCard, UserCog, Radio, Paperclip, X } from "lucide-react";
 import clsx from "clsx";
 import { toast } from "sonner";

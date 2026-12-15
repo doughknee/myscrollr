@@ -12,7 +12,9 @@ const m = vi.hoisted(() => ({
     error: undefined as unknown,
   },
   onDone: undefined as undefined | (() => void),
+  reportCaught: vi.fn(),
 }))
+vi.mock('@/lib/errorReport', () => ({ reportCaught: m.reportCaught }))
 vi.mock('@tanstack/react-router', () => ({
   createFileRoute: () => (o: object) => ({ options: o }),
   useNavigate: () => m.navigate,
@@ -42,6 +44,7 @@ async function mount() {
 
 beforeEach(() => {
   m.navigate.mockClear()
+  m.reportCaught.mockClear()
   m.hook = { isLoading: false, isAuthenticated: false, error: undefined }
   sessionStorage.clear()
 })
@@ -60,4 +63,19 @@ it('already signed in with nothing stored goes to /account once', async () => {
   await mount()
   expect(m.navigate).toHaveBeenCalledTimes(1)
   expect(m.navigate).toHaveBeenCalledWith({ to: '/account' })
+})
+
+it('reports a failed sign-in once, however often the page re-renders', async () => {
+  const error = new Error('state mismatch')
+  m.hook = { isLoading: false, isAuthenticated: false, error }
+  const root = await mount()
+  await act(async () => root.render(<Callback />))
+  expect(m.reportCaught).toHaveBeenCalledTimes(1)
+  expect(m.reportCaught).toHaveBeenCalledWith('auth', 'callback', error)
+})
+
+it('reports nothing for a sign-in that works', async () => {
+  m.hook = { isLoading: false, isAuthenticated: true, error: undefined }
+  await mount()
+  expect(m.reportCaught).not.toHaveBeenCalled()
 })

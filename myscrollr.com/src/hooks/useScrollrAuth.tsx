@@ -11,6 +11,7 @@ import {
   beginWebsiteSignupFlow,
   resetWebsiteAnalyticsIdentity,
 } from '@/lib/posthog'
+import { reportCaught } from '@/lib/errorReport'
 
 // ── Context shape ─────────────────────────────────────────────────
 
@@ -56,6 +57,7 @@ export function ScrollrAuthProvider({ children }: { children: ReactNode }) {
     }
     const callbackUrl = `${window.location.origin}/callback`
     void logtoRef.current.signIn(callbackUrl).catch((error: unknown) => {
+      reportCaught('auth', 'sign-in', error)
       if (import.meta.env.DEV) {
         console.error('Logto sign-in failed', error)
       }

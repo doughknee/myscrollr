@@ -6,7 +6,7 @@ import * as Sentry from '@sentry/react'
 import { StartClient } from '@tanstack/react-start/client'
 import { hydrateRoot } from 'react-dom/client'
 import { LogtoProvider } from '@logto/react'
-import { initSentry } from './sentry'
+import { initSentry, reactErrorHandlers } from './sentry'
 import type { LogtoConfig } from '@logto/react'
 import { ScrollrAuthProvider } from '@/hooks/useScrollrAuth'
 import { WebsiteAnalyticsGate } from '@/components/WebsiteAnalyticsGate'
@@ -60,4 +60,5 @@ hydrateRoot(
       </LogtoProvider>
     </Sentry.ErrorBoundary>
   </StrictMode>,
+  reactErrorHandlers(),
 )
