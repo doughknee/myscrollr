@@ -14,7 +14,7 @@
  * that number on each screen so the user can match switch to glass.
  */
 import { Fragment, useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../../lib/invoke";
 import { toast } from "sonner";
 import { useTauriListener } from "../../hooks/useTauriListener";
 import {

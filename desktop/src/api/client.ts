@@ -134,11 +134,9 @@ export async function authFetch<T>(
   // The body is read under the same deadline as the headers (RC-7), so the
   // outcome is settled inside it and the 401 check reads the ApiError.
   const send = (init: RequestInit) =>
-    fetchWithTimeout(`${API_BASE}${path}`, init, (response) =>
-      handleResponse<T>(response).then(
-        (value) => ({ value }),
-        (error: unknown) => ({ error }),
-      ),
+    fetchWithTimeout(`${API_BASE}${path}`, init, handleResponse<T>).then(
+      (value) => ({ value }),
+      (error: unknown) => ({ error }),
     );
   const unwrap = (r: { value: T } | { error: unknown }): T => {
     if ("error" in r) throw r.error;
@@ -503,14 +501,17 @@ async function authRawFetch<T>(
     return fetchWithTimeout(
       `${API_BASE}${path}`,
       { ...options, headers },
-      async (response): Promise<{ error: ApiError } | { value: T }> => {
+      async (response) => {
         if (!response.ok) {
-          return { error: new ApiError(response.status, `${errorPrefix}: ${response.status}`) };
+          throw new ApiError(response.status, `${errorPrefix}: ${response.status}`);
         }
         return { value: await read(response) };
       },
       timeoutMs,
-    );
+    ).catch((error: unknown) => {
+      if (error instanceof ApiError) return { error };
+      throw error;
+    });
   };
 
   const token = await getValidToken();

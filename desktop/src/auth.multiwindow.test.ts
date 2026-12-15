@@ -294,6 +294,19 @@ describe("SCROLLR-248: the session survives restarts, many windows and sleep", (
 });
 
 describe("SCROLLR-472: refresh failures that are not a dead token keep the session", () => {
+  it("reports a handled refresh failure once and discards the OAuth response", async () => {
+    const [ticker] = await restartApp(["ticker"]);
+    const report = vi.fn();
+    const { registerFailureSink } = await import("./lib/failureReports");
+    registerFailureSink(report);
+    h.logto.override = { status: 502, body: { error: "secret" } };
+    expect(await token(ticker, true)).toBeNull();
+    expect(report).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      fingerprint: ["http-client", "POST", "/extension/token/refresh", "502"],
+    }));
+    expect(JSON.stringify(report.mock.calls)).not.toContain("secret");
+  });
+
   it.each([
     ["429", { status: 429, body: { error: "too many requests" } }],
     ["408", { status: 408, body: "" }],

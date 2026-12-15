@@ -4,41 +4,67 @@ import {
   registerCrashReportSink,
   setCrashReports,
 } from "./lib/crashReports";
+import { registerFailureSink, reportFailure, shouldSkipFailure } from "./lib/failureReports";
+import type { FailureReport } from "./lib/failureReports";
+import type { RootOptions } from "react-dom/client";
 
 declare const __APP_VERSION__: string;
 
 export { setCrashReports };
 
-/**
- * Initialize Sentry for the Tauri webview (ticker + main windows).
- *
- * Two windows, one DSN, one project. The `window` tag distinguishes
- * which window an event came from.
- *
- * Privacy posture (see AGENTS.md "Error Monitoring — Sentry"):
- * - No IPs, cookies, query strings, headers, or request bodies
- * - No user info (Sentry would normally infer some — we strip it)
- * - Filesystem paths in stack frames scrubbed to ~ (Tauri webviews can
- *   leak fs:// paths via stack traces)
- * - Trace propagation locked to our API
- *
- * Dev builds (npm run tauri:dev) skip init entirely so Sentry never
- * sees development crashes.
- */
-export function initSentry(window: "ticker" | "app") {
-  if (!import.meta.env.VITE_SENTRY_DSN) return;
-  if (!import.meta.env.PROD) return;
+const reactErrorHandlers: RootOptions = {
+  onCaughtError(error, info) {
+    // The outer boundary captures in componentDidCatch. Nested boundaries
+    // (e.g. the router) would otherwise swallow the error entirely.
+    if (info.errorBoundary instanceof Sentry.ErrorBoundary) return;
+    reportFailure(error, "react-caught");
+  },
+  onUncaughtError(error) {
+    reportFailure(error, "react-uncaught");
+  },
+};
 
-  registerCrashReportSink((enabled) => {
+// Trust the built document's own module list, never arbitrary stack basenames.
+function bundledScripts(): Map<string, string> {
+  const assets = new Map<string, string>();
+  const modules = document.querySelectorAll<HTMLScriptElement | HTMLLinkElement>(
+    'script[type="module"][src], link[rel="modulepreload"][href]',
+  );
+  for (const element of modules) {
+    const url = new URL("src" in element ? element.src : element.href);
+    if (url.protocol !== location.protocol || url.host !== location.host) continue;
+    if (!/^\/assets\/[\w.$-]+-[\w-]{8}\.js$/.test(url.pathname)) continue;
+    assets.set(url.href, url.pathname.slice("/assets/".length));
+  }
+  return assets;
+}
+
+/** Only desktop webviews with a production DSN install the SDK and root hooks. */
+export function initSentry(window: "ticker" | "app", enabled = isCrashReportsEnabled()): RootOptions | undefined {
+  if (!import.meta.env.VITE_SENTRY_DSN || !import.meta.env.PROD) return;
+  if (!enabled) setCrashReports(false);
+  // An SDK initialized disabled skips installing its automatic integrations.
+  // Defer initialization altogether until the first opt-in.
+  let initialized = false;
+  registerCrashReportSink((active) => {
+    if (!initialized && active) {
+      startClient(window);
+      initialized = true;
+    }
     const client = Sentry.getClient();
-    if (client) client.getOptions().enabled = enabled;
+    if (client) client.getOptions().enabled = active;
   });
+  return reactErrorHandlers;
+}
 
-  Sentry.init({
+function startClient(window: "ticker" | "app") {
+  const reports = new WeakMap<Error, FailureReport>();
+  const assets = bundledScripts();
+  const release = `scrollr-desktop@${__APP_VERSION__}`;
+  const client = Sentry.init({
     dsn: import.meta.env.VITE_SENTRY_DSN,
     environment: "production",
-    release: `scrollr-desktop@${__APP_VERSION__}`,
-
+    release,
     sendDefaultPii: false,
     attachStacktrace: true,
     maxBreadcrumbs: 0,
@@ -51,29 +77,45 @@ export function initSentry(window: "ticker" | "app") {
     tracesSampleRate: 0,
     tracePropagationTargets: [/^https:\/\/api\.myscrollr\./],
 
-    beforeSend(event) {
-      // Automatic breadcrumbs and request URLs can contain authentication credentials.
-      delete event.breadcrumbs;
-      delete event.request;
+    beforeSend(event, hint) {
+      const original = hint.originalException;
+      if (shouldSkipFailure(original)) return null;
+      const report = original instanceof Error ? reports.get(original) : undefined;
 
-      if (!isCrashReportsEnabled()) return null;
-      // Strip filesystem paths — Tauri webviews surface fs:// and
-      // tauri:// URLs in stack frames that can leak install paths.
-      if (event.exception?.values) {
-        for (const v of event.exception.values) {
-          for (const frame of v.stacktrace?.frames ?? []) {
-            if (frame.filename) {
-              frame.filename = frame.filename.replace(
-                /\/Users\/[^/]+|\/home\/[^/]+|C:\\Users\\[^\\]+/g,
-                "~",
-              );
-            }
-          }
-        }
-      }
-      delete event.user;
-      return event;
+      // Rebuild from a closed list. Automatic errors can carry arbitrary
+      // messages, linked causes, React context, scope tags and stack URLs.
+      // Only our synthetic exceptions may supply grouping or labels.
+      delete hint.attachments;
+      const frames = event.exception?.values?.at(-1)?.stacktrace?.frames?.map(frame => ({
+        filename: assets.get(frame.filename?.split(/[?#]/, 1)[0] ?? "") ?? "app.js",
+        lineno: Number.isSafeInteger(frame.lineno) ? frame.lineno : undefined,
+        colno: Number.isSafeInteger(frame.colno) ? frame.colno : undefined,
+      }));
+      return {
+        type: undefined,
+        event_id: event.event_id && /^[a-f0-9]{32}$/.test(event.event_id) ? event.event_id : undefined,
+        timestamp: Number.isFinite(event.timestamp) ? event.timestamp : undefined,
+        environment: "production",
+        release,
+        level: "error",
+        tags: { runtime: "webview", window, ...(report?.tags ?? { source: "automatic" }) },
+        fingerprint: report?.fingerprint,
+        exception: { values: [{
+          type: "Error",
+          value: report?.message ?? "Desktop application error",
+          stacktrace: frames?.length ? { frames } : undefined,
+        }] },
+      };
     },
+  });
+
+  // Sentry's own processing exceptions bypass beforeSend. Drop them before
+  // that branch rather than allowing an unsanitized fallback event.
+  client?.addEventProcessor((event, hint) => hint.data?.__sentry__ ? null : event);
+  registerFailureSink((report) => {
+    const error = new Error(report.message);
+    reports.set(error, report);
+    Sentry.captureException(error, { tags: report.tags, fingerprint: report.fingerprint });
   });
 }
 

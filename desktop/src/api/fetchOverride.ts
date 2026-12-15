@@ -7,6 +7,7 @@
  */
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
 import { API_HOST } from "../config";
+import { observeRequest } from "./fetchWithTimeout";
 import { CLIENT_USER_AGENT } from "./userAgent";
 
 const nativeFetch = window.fetch.bind(window);
@@ -34,7 +35,12 @@ window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
       if (!headers.has("User-Agent")) {
         headers.set("User-Agent", CLIENT_USER_AGENT);
       }
-      return tauriFetch(input, { ...init, headers });
+      const request = input instanceof Request ? input : undefined;
+      return observeRequest(
+        url, init?.method ?? request?.method, init?.signal ?? request?.signal,
+        () => tauriFetch(input, { ...init, headers }),
+        async (response) => response,
+      );
     }
   } catch {
     // Invalid URL — fall through to native fetch

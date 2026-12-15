@@ -6,7 +6,7 @@
  * since self-hosted Kuma instances may not set CORS headers.
  *
  */
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../../lib/invoke";
 import { fetchWithTimeout } from "../../api/fetchWithTimeout";
 import { LS_UPTIME_MONITORS } from "../../constants";
 import { getStore, setStore } from "../../lib/store";

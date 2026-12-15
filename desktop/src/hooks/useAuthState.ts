@@ -5,7 +5,7 @@
  * tracking, and tier synchronization on dashboard load.
  */
 import { useState, useCallback, useRef, useEffect } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../lib/invoke";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {

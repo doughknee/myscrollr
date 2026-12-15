@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../lib/invoke";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useTauriListener } from "./useTauriListener";
 import { DEFAULT_DISPLAY } from "../lib/tickerDisplay";

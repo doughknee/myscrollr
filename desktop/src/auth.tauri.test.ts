@@ -214,8 +214,18 @@ describe("auth.ts native Tauri keyring & mutex integration", () => {
     const auth = await import("./auth");
 
     // 1. Transient error keeps session intact.
+    const report = vi.fn();
+    const { registerFailureSink } = await import("./lib/failureReports");
+    registerFailureSink(report);
     h.refreshResult = { status: "transient_error", message: "429" };
     expect(await auth.getValidToken(true, oldToken)).toBeNull();
+    expect(report).not.toHaveBeenCalled();
+    h.refreshResult = { status: "transient_error", message: "Token refresh failed: 503 secret" };
+    expect(await auth.getValidToken(true, oldToken)).toBeNull();
+    expect(report).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      fingerprint: ["http-client", "POST", "/extension/token/refresh", "503"],
+    }));
+    expect(JSON.stringify(report.mock.calls)).not.toContain("secret");
     expect(h.disk.get("scrollr:auth")).toBeDefined();
     expect(auth.isSignedOut()).toBe(false);
 
@@ -242,6 +252,7 @@ describe("auth.ts native Tauri keyring & mutex integration", () => {
     expect(h.invokes.map(([c]) => c)).toContain("auth_clear_tokens");
     expect(h.disk.get("scrollr:auth")).toBeUndefined();
     expect(auth.isSignedOut()).toBe(true);
+    expect(report).toHaveBeenCalledTimes(1);
   });
 
   it("computes jittered exponential backoff for scheduleRefresh retries (15s..300s ±25%)", async () => {

@@ -1,8 +1,3 @@
-// Sentry must initialize before any other module imports so the SDK can
-// attach to browser globals before React/Tauri plugins start running.
-import { initSentry, SentryFallback } from "./sentry";
-initSentry("app");
-
 import { StrictMode } from "react";
 import * as Sentry from "@sentry/react";
 import ReactDOM from "react-dom/client";
@@ -10,6 +5,8 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
 import { MotionConfig } from "motion/react";
 import "./api/fetchOverride";
+import { initSentry, SentryFallback } from "./sentry";
+import { loadPrefs } from "./preferences";
 import { initStore } from "./lib/store";
 import { updateController } from "./lib/updateController";
 import { createQueryClient } from "./query";
@@ -23,12 +20,14 @@ import "sonner/dist/styles.css";
 const queryClient = createQueryClient();
 
 initStore().catch((err) => console.error("[Scrollr] Store init failed:", err)).then(async () => {
+  // Respect the persisted opt-out before startup work or the first render.
+  const handlers = initSentry("app", loadPrefs().privacy.sendCrashReports);
   // Capture first-install defaults before autostart consumes its marker.
   await updateController.initialize();
   const router = createAppRouter(queryClient);
   startDevBus("main", { qc: queryClient, router });
 
-  ReactDOM.createRoot(document.getElementById("root")!).render(
+  ReactDOM.createRoot(document.getElementById("root")!, handlers).render(
     <StrictMode>
       <Sentry.ErrorBoundary fallback={SentryFallback}>
         <MotionConfig reducedMotion="user">
