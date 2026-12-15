@@ -74,7 +74,7 @@ spec:
                   optional: true
             # Sentry — per-service DSN inlined (ingestion-only, not a leak).
             - name: SENTRY_DSN
-              value: "https://417c34bda8a4da7bc50b5c7dc5318e17@o4511384091033600.ingest.us.sentry.io/4511384412487680"
+              value: "https://f2be0ec9e82e4eca94ac5e7807f182bb@errors.relentnet.dev/11"
             - name: ENVIRONMENT
               valueFrom:
                 secretKeyRef:

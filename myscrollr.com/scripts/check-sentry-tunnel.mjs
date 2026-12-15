@@ -17,24 +17,34 @@ if (!sentrySource.includes("tunnel: '/api/sentry-envelope'")) {
   )
 }
 
-if (!dockerfile.includes('location = /api/sentry-envelope')) {
+// Limit assertions to this location. The analytics proxy also enables SNI.
+const tunnel = dockerfile
+  .split('location = /api/sentry-envelope {')[1]
+  ?.split(/\r?\n    }/)[0]
+
+if (!tunnel) {
   failures.push(
     'Dockerfile must define an exact nginx location for /api/sentry-envelope',
   )
 }
 
 if (
-  !dockerfile.includes(
-    'proxy_pass https://o4511384091033600.ingest.us.sentry.io/api/4511384375132160/envelope/',
-  )
+  !tunnel?.includes('proxy_pass https://errors.relentnet.dev/api/8/envelope/;')
 ) {
   failures.push(
-    'Dockerfile must proxy the tunnel to the scrollr-web Sentry envelope endpoint',
+    'Dockerfile must proxy the tunnel to the scrollr-web GlitchTip envelope endpoint',
   )
 }
 
-if (!dockerfile.includes('proxy_ssl_server_name on')) {
+if (!tunnel?.includes('proxy_ssl_server_name on')) {
   failures.push('Dockerfile must enable SNI for the Sentry ingest proxy')
+}
+
+if (
+  !tunnel?.includes('proxy_ssl_name errors.relentnet.dev;') ||
+  !tunnel?.includes('proxy_set_header Host errors.relentnet.dev;')
+) {
+  failures.push('The tunnel TLS name and Host header must match GlitchTip')
 }
 
 if (failures.length > 0) {

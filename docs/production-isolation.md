@@ -15,6 +15,18 @@ database live in readable `/app`, not root's private home. Ingester logs already
 go to stdout. Kubernetes service-account tokens remain unmounted and metadata
 egress remains blocked by the existing network policies.
 
+## Error reporting
+
+Scrollr uses the Sentry SDKs with self-hosted GlitchTip at https://errors.relentnet.dev
+(organization `relentnet`). The website uses the `SENTRY_DSN_WEB` Actions secret and
+the same-origin nginx tunnel at `/api/sentry-envelope` for project 8. Both desktop
+DSN secrets point to project 9. Core, finance, sports and RSS use ingestion-only
+DSNs in their Kubernetes manifests for projects 10, 11, 12 and 13 respectively.
+
+Actions sets `SENTRY_URL` to the GlitchTip origin for source maps and desktop
+release registration. Keep the upload token in Actions secrets. The SDK privacy
+rules in [AGENTS.md](../AGENTS.md) apply to all six projects.
+
 ## DigitalOcean control-plane firewall
 
 The management firewall protects Kubernetes API access. It does not filter the

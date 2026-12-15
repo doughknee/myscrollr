@@ -311,13 +311,12 @@ jobs:
           VITE_STRIPE_PRICE_ULTIMATE_MONTHLY: ${{ secrets.VITE_STRIPE_PRICE_ULTIMATE_MONTHLY }}
           VITE_STRIPE_PRICE_ULTIMATE_ANNUAL: ${{ secrets.VITE_STRIPE_PRICE_ULTIMATE_ANNUAL }}
           VITE_POSTHOG_KEY: ${{ secrets.VITE_POSTHOG_KEY }}
-          # Sentry — used at WEBSITE BUILD TIME so the Vite plugin can
-          # upload source maps. VITE_SENTRY_DSN is baked into the bundle.
-          # SENTRY_AUTH_TOKEN + SENTRY_ORG let @sentry/vite-plugin upload
-          # to api.sentry.io. All three are no-op if unset.
+          # Only the DSN goes into the website bundle. The Sentry plugin
+          # uses the remaining settings to upload source maps to GlitchTip.
           VITE_SENTRY_DSN: ${{ secrets.SENTRY_DSN_WEB }}
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
           SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
+          SENTRY_URL: https://errors.relentnet.dev
           # Motion+ registry token for scripts/ensure-motion-plus.mjs —
           # motion-plus is deliberately absent from package.json (public
           # repo; the install URL embeds the token), so the website build
@@ -352,6 +351,7 @@ jobs:
               "VITE_SENTRY_DSN=$VITE_SENTRY_DSN" \
               "SENTRY_AUTH_TOKEN=$SENTRY_AUTH_TOKEN" \
               "SENTRY_ORG=$SENTRY_ORG" \
+              "SENTRY_URL=$SENTRY_URL" \
               "GITHUB_TOKEN=$GH_API_TOKEN" \
               "CI=true"; do
               BUILD_ARGS="$BUILD_ARGS --build-arg $arg"

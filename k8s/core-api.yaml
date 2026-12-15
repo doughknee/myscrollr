@@ -261,7 +261,7 @@ spec:
                   key: SUPPORT_APPROVAL_HMAC_SECRET
                   optional: true
             - name: SENTRY_DSN
-              value: "https://2cb3c4a8a71b52241c127bc46495a070@o4511384091033600.ingest.us.sentry.io/4511384381554688"
+              value: "https://13a52f2b2707412d8ee48c094229d5fe@errors.relentnet.dev/10"
           volumeMounts:
             - name: tmp
               mountPath: /tmp
