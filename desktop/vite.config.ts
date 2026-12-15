@@ -64,6 +64,21 @@ export default defineConfig(({ mode }) => ({
     // Dev only (apply: "serve"): lets scripts/dev/devctl.mjs run code in a window.
     devBus(),
     webMode(),
+    // Check module IDs in every emitted chunk, even when minified.
+    // This also covers the website Docker build.
+    mode === "embed" && {
+      name: "scrollr-no-sentry-in-embed",
+      generateBundle(_, bundle) {
+        for (const output of Object.values(bundle)) {
+          if (output.type !== "chunk") continue;
+          for (const id of Object.keys(output.modules)) {
+            if (id.replaceAll("\\", "/").includes("/@sentry/")) {
+              this.error(`Sentry must stay out of /bar/: ${id}`);
+            }
+          }
+        }
+      },
+    },
     // Sentry plugin MUST be last so it sees the final bundle output.
     // v5.3 already logs upload failures and continues. A blanket
     // errorHandler would also mask invalid plugin configuration.
@@ -76,7 +91,7 @@ export default defineConfig(({ mode }) => ({
       sourcemaps: {
         filesToDeleteAfterUpload: ["./dist/**/*.map"],
       },
-      disable: !process.env.SENTRY_AUTH_TOKEN || !process.env.SENTRY_URL,
+      disable: mode === "embed" || !process.env.SENTRY_AUTH_TOKEN || !process.env.SENTRY_URL,
       telemetry: false,
     }),
   ],
