@@ -276,9 +276,11 @@ Components are rendered at build time in a Node environment. Any module-scope ac
 4. **Topic-based CDC PubSub**: Core maps CDC events to topics in-process and dispatches via Redis PubSub (O(1) per event); every replica fans out to its own SSE clients (ADR-0001).
 5. **Desktop is the primary product.** The website serves marketing, auth, and billing only.
 
-## Error Monitoring — Sentry
+## Error Monitoring — GlitchTip via Sentry SDKs
 
-Every component has Sentry wired in. **Privacy is the hard constraint** — the invariants below are canonical (this section, not any dated doc).
+Scrollr reports to self-hosted GlitchTip at https://errors.relentnet.dev (organization `relentnet`) through the Sentry SDKs. See [production configuration](docs/production-isolation.md#error-reporting) for DSNs and uploads.
+
+**Privacy is the hard constraint** — the invariants below are canonical (this section, not any dated doc).
 
 ### What's instrumented
 
@@ -288,7 +290,7 @@ Every component has Sentry wired in. **Privacy is the hard constraint** — the 
 | `desktop/` (webview, both windows) | `@sentry/react` | `scrollr-desktop` (tagged `runtime=webview`, `window=ticker|app`) |
 | `desktop/src-tauri/` (Rust core) | `sentry@0.42` crate | `scrollr-desktop` (tagged `runtime=rust-core`) |
 | `api/` (core Go) | `sentry-go@v0.46` + `sentry-go/fiber` | `scrollr-core-api` (finance/sports/rss report here since ADR-0002; fantasy and predictions were removed, SCROLLR-239) |
-| `channels/{finance,sports,rss}/service/` | `sentry@0.42` + `sentry-anyhow@0.42` Rust crates | `scrollr-{name}-svc` |
+| `channels/{finance,sports,rss}/service/` | `sentry@0.42` + `sentry-anyhow@0.42` Rust crates | `scrollr-{name}-service` |
 
 ### Adding a new error capture site
 

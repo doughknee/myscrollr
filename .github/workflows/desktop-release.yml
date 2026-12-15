@@ -374,7 +374,7 @@ jobs:
           VITE_API_URL: ${{ secrets.DESKTOP_VITE_API_URL }}
           VITE_AUTH_ENDPOINT: ${{ secrets.DESKTOP_VITE_AUTH_ENDPOINT }}
           VITE_LOGTO_APP_ID: ${{ secrets.DESKTOP_VITE_LOGTO_APP_ID }}
-          # Sentry — error monitoring. All four are optional: when any is
+          # GlitchTip via Sentry SDKs. When an optional secret is
           # unset, the corresponding integration becomes a no-op (the Vite
           # plugin skips source map upload; the Rust binary's option_env!
           # returns None and the SDK is disabled). The JS-side DSN is the
@@ -384,6 +384,7 @@ jobs:
           SENTRY_DSN_RUST: ${{ secrets.SENTRY_DSN_DESKTOP_RUST }}
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
           SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
+          SENTRY_URL: https://errors.relentnet.dev
           # Azure Artifact Signing (Windows only; ignored on other runners).
           AZURE_TENANT_ID: ${{ matrix.platform == 'windows-latest' && secrets.AZURE_TENANT_ID || '' }}
           AZURE_CLIENT_ID: ${{ matrix.platform == 'windows-latest' && secrets.AZURE_CLIENT_ID || '' }}
@@ -423,6 +424,7 @@ jobs:
           SENTRY_DSN_RUST: ${{ secrets.SENTRY_DSN_DESKTOP_RUST }}
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
           SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
+          SENTRY_URL: https://errors.relentnet.dev
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
@@ -453,12 +455,12 @@ jobs:
             desktop/src-tauri/target/release/bundle/msi/*.msi
             desktop/src-tauri/target/release/bundle/msi/*.msi.sig
 
-      # ── Register the release in Sentry ─────────────────────────
-      # Tells Sentry the release exists so events get clustered correctly.
+      # ── Register the release in GlitchTip ─────────────────────────
+      # Tells GlitchTip the release exists so events get clustered correctly.
       # Source map upload itself happens inside `npm run build` (via the
       # @sentry/vite-plugin); this step just registers the release name.
       # Runs only on Linux to avoid three duplicate registrations across
-      # the matrix. continue-on-error keeps a Sentry-side flake from
+      # the matrix. continue-on-error keeps a GlitchTip outage from
       # failing the whole release pipeline.
       - name: Register Sentry release
         if: matrix.platform == 'ubuntu-22.04' && env.SENTRY_AUTH_TOKEN != '' && env.SENTRY_ORG != ''
@@ -467,6 +469,7 @@ jobs:
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
           SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
+          SENTRY_URL: https://errors.relentnet.dev
           SENTRY_PROJECT: scrollr-desktop
         with:
           environment: production

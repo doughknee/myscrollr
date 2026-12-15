@@ -58,12 +58,12 @@ ARG VITE_STRIPE_PRICE_PRO_ANNUAL
 ARG VITE_STRIPE_PRICE_ULTIMATE_MONTHLY
 ARG VITE_STRIPE_PRICE_ULTIMATE_ANNUAL
 ARG VITE_POSTHOG_KEY
-# Sentry — VITE_SENTRY_DSN is baked into the bundle. SENTRY_AUTH_TOKEN
-# and SENTRY_ORG are read by @sentry/vite-plugin to upload source maps
-# during the build. If unset, the plugin disables itself (no upload).
+# Only VITE_SENTRY_DSN goes into the bundle. The Sentry plugin uses
+# SENTRY_AUTH_TOKEN, SENTRY_ORG and SENTRY_URL for GlitchTip uploads.
 ARG VITE_SENTRY_DSN
 ARG SENTRY_AUTH_TOKEN
 ARG SENTRY_ORG
+ARG SENTRY_URL
 ENV VITE_API_URL=${VITE_API_URL}
 ENV VITE_LOGTO_ENDPOINT=${VITE_LOGTO_ENDPOINT}
 ENV VITE_LOGTO_APP_ID=${VITE_LOGTO_APP_ID}
@@ -79,6 +79,7 @@ ENV VITE_POSTHOG_KEY=${VITE_POSTHOG_KEY}
 ENV VITE_SENTRY_DSN=${VITE_SENTRY_DSN}
 ENV SENTRY_AUTH_TOKEN=${SENTRY_AUTH_TOKEN}
 ENV SENTRY_ORG=${SENTRY_ORG}
+ENV SENTRY_URL=${SENTRY_URL}
 ENV SKIP_MOBILE_VIEWPORT_CHECK=1
 
 # Build (vite build + tsc)
@@ -153,13 +154,13 @@ server {\n\
     location = /api/sentry-envelope {\n\
         if ($request_method != POST) { return 405; }\n\
         resolver 1.1.1.1 8.8.8.8 valid=300s ipv6=off;\n\
-        proxy_pass https://o4511384091033600.ingest.us.sentry.io/api/4511384375132160/envelope/;\n\
+        proxy_pass https://errors.relentnet.dev/api/8/envelope/;\n\
         proxy_ssl_server_name on;\n\
-        proxy_ssl_name o4511384091033600.ingest.us.sentry.io;\n\
+        proxy_ssl_name errors.relentnet.dev;\n\
         proxy_ssl_verify on;\n\
         proxy_ssl_trusted_certificate /etc/ssl/cert.pem;\n\
         proxy_pass_request_headers off;\n\
-        proxy_set_header Host o4511384091033600.ingest.us.sentry.io;\n\
+        proxy_set_header Host errors.relentnet.dev;\n\
         proxy_set_header Content-Type $content_type;\n\
         proxy_set_header Content-Length $content_length;\n\
         proxy_hide_header Set-Cookie;\n\
