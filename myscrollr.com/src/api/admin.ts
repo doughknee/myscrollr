@@ -21,6 +21,7 @@ import type { TokenGetter } from '@/hooks/useGetToken'
 import type { GitHubHealth } from '@/types/api.generated'
 import { API_BASE } from '@/api/client'
 import { refreshTokenAfter401 } from '@/hooks/useGetToken'
+import { reportHttpFailure } from '@/lib/errorReport'
 
 export { AdminApiError } from './adminRequest'
 
@@ -901,6 +902,14 @@ export function subscribeToSupportEvents(
           onStatus?.(false)
           await response.body?.cancel().catch(() => {})
           return
+        }
+        if (response.status >= 500) {
+          reportHttpFailure(
+            'GET',
+            '/admin/support/stream',
+            response.status,
+            'http',
+          )
         }
         if (!response.ok || !response.body) {
           retryAfter = streamRetryAfter(response.headers.get('Retry-After'))

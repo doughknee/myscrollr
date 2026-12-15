@@ -15,6 +15,7 @@ import {
 import type { SubscriptionStatus as SubStatus } from '@/api/client'
 import type { TokenGetter } from '@/hooks/useGetToken'
 import { billingApi, getPreferences } from '@/api/client'
+import { reportCaught } from '@/lib/errorReport'
 import { Modal } from '@/components/Modal'
 
 interface SubscriptionStatusProps {
@@ -144,7 +145,8 @@ export default function SubscriptionStatus({
       ])
       setSubscription(sub)
       if (prefs?.subscription_tier) setTier(prefs.subscription_tier)
-    } catch {
+    } catch (err) {
+      reportCaught('billing', 'subscription', err)
       setError('Failed to load subscription')
     } finally {
       setLoading(false)
@@ -157,6 +159,7 @@ export default function SubscriptionStatus({
       const { url } = await billingApi.createPortalSession(getToken)
       window.location.href = url
     } catch (err) {
+      reportCaught('billing', 'portal', err)
       setError(
         err instanceof Error ? err.message : 'Failed to open billing portal',
       )
@@ -171,6 +174,7 @@ export default function SubscriptionStatus({
       await billingApi.cancelSubscription(getToken)
       await loadSubscription()
     } catch (err) {
+      reportCaught('billing', 'cancel', err)
       setError(err instanceof Error ? err.message : 'Failed to cancel')
     } finally {
       setCanceling(false)

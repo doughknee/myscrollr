@@ -21,6 +21,7 @@ import { uplinkCta } from '@/lib/uplinkCta'
 import { useScrollrAuth } from '@/hooks/useScrollrAuth'
 import { useGetToken } from '@/hooks/useGetToken'
 import { billingApi, tierLimitsApi } from '@/api/client'
+import { reportCaught } from '@/lib/errorReport'
 import { Modal } from '@/components/Modal'
 import { UplinkCapabilityLab } from '@/components/billing/UplinkCapabilityLab'
 import {
@@ -800,7 +801,8 @@ function UplinkPage() {
         setCurrentSub(sub)
         setSubLookup('loaded')
       })
-      .catch(() => {
+      .catch((err: unknown) => {
+        reportCaught('billing', 'subscription', err)
         if (!cancelled) setSubLookup('error')
       })
     return () => {
@@ -817,6 +819,7 @@ function UplinkPage() {
       const { url } = await billingApi.createPortalSession(getToken)
       window.location.href = url
     } catch (err) {
+      reportCaught('billing', 'portal', err)
       setPlanChangeError(
         err instanceof Error ? err.message : 'Failed to open billing portal',
       )
@@ -922,7 +925,8 @@ function UplinkPage() {
                   setPlanChangeError(null)
                   try {
                     await billingApi.cancelSubscription(getToken)
-                  } catch {
+                  } catch (err) {
+                    reportCaught('billing', 'cancel', err)
                     setPlanChangeError('Failed to cancel trial')
                     setTrialCanceling(false)
                     return
