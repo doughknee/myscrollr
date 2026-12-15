@@ -6,6 +6,7 @@ import { RouterProvider } from "@tanstack/react-router";
 import { MotionConfig } from "motion/react";
 import "./api/fetchOverride";
 import { initSentry, SentryFallback } from "./sentry";
+import { onStoreLoadFailure } from "./lib/crashReports";
 import { loadPrefs } from "./preferences";
 import { initStore } from "./lib/store";
 import { updateController } from "./lib/updateController";
@@ -19,7 +20,7 @@ import "sonner/dist/styles.css";
 
 const queryClient = createQueryClient();
 
-initStore().catch((err) => console.error("[Scrollr] Store init failed:", err)).then(async () => {
+initStore().catch(onStoreLoadFailure).then(async () => {
   // Respect the persisted opt-out before startup work or the first render.
   const handlers = initSentry("app", loadPrefs().privacy.sendCrashReports);
   // Capture first-install defaults before autostart consumes its marker.

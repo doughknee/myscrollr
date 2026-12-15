@@ -69,11 +69,11 @@ function collectSourceFiles(dir: string): string[] {
 
 /**
  * Extract every command literal from `invoke("cmd")` or `invoke<Type>("cmd")`
- * calls in files importing `@tauri-apps/api/core`. Handles multiline generic
+ * calls importing Tauri directly or via lib/invoke. Handles multiline generic
  * type arguments cleanly without fragile regex backtracking.
  */
 function extractInvokedCommands(source: string): string[] {
-  if (!source.includes("@tauri-apps/api/core")) return [];
+  if (!source.includes("@tauri-apps/api/core") && !/from\s+["'][^"']*\/invoke["']/.test(source)) return [];
   const cmds: string[] = [];
   const pattern = /\binvoke\b/g;
   let match: RegExpExecArray | null;

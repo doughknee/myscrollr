@@ -6,6 +6,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { MotionConfig } from "motion/react";
 import "./api/fetchOverride";
 import { initSentry, SentryFallback } from "./sentry";
+import { onStoreLoadFailure } from "./lib/crashReports";
 import { loadPrefs } from "./preferences";
 import { initStore } from "./lib/store";
 import { fontsReady } from "./lib/fonts";
@@ -21,7 +22,7 @@ startDevBus(getCurrentWindow().label, { qc: queryClient });
 
 // SCROLLR-254 + PERF-23: load store and bundled fonts in parallel, then mount once.
 Promise.all([
-  initStore().catch((err) => console.error("[Scrollr] Store init failed:", err)),
+  initStore().catch(onStoreLoadFailure),
   fontsReady(),
 ]).then(() => {
   // Respect the persisted opt-out before startup work or the first render.
