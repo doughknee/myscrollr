@@ -3,7 +3,8 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 const overview = vi.fn();
-vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn() }));
+const navigate = vi.hoisted(() => vi.fn());
+vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigate }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock("../../SlotMeter", () => ({ slotHeadline: () => "", slotSubline: () => "", useSlotUsage: () => ({ used: 0 }) }));
 vi.mock("../../../auth", async (importActual) => ({
@@ -17,16 +18,22 @@ vi.mock("../../../api/queries", async (importActual) => ({
 
 import ProfilePlanPage from "./ProfilePlanPage";
 
-const page = () => {
+const page = (
+  tier: import("../../../auth").SubscriptionTier = "free",
+  subscriptionInfo: import("../../../api/client").SubscriptionInfo | null = null,
+) => {
   const client = new QueryClient();
   return render(
     <QueryClientProvider client={client}>
-      <ProfilePlanPage authenticated tier="free" subscriptionInfo={null} onLogin={() => {}} onLogout={() => {}} />
+      <ProfilePlanPage authenticated tier={tier} subscriptionInfo={subscriptionInfo} onLogin={() => {}} onLogout={() => {}} />
     </QueryClientProvider>,
   );
 };
 
-beforeEach(() => overview.mockReset());
+beforeEach(() => {
+  overview.mockReset();
+  navigate.mockReset();
+});
 
 // UD-10: a failed profile load used to leave empty editable fields with example placeholders.
 describe("ProfilePlanPage when the profile does not load", () => {
@@ -41,5 +48,32 @@ describe("ProfilePlanPage when the profile does not load", () => {
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect((await screen.findAllByText("ada@example.com")).length).toBe(2);
     expect(screen.queryByText("Couldn’t load your profile")).toBeNull();
+  });
+});
+
+// Direction 1A: every in-app buy button lands on the Uplink page, not a blind checkout.
+describe("ProfilePlanPage upgrade buttons", () => {
+  it("Free: Upgrade to Scrollr Uplink opens the plan page", () => {
+    overview.mockReturnValue(new Promise(() => {}));
+    page();
+    fireEvent.click(screen.getByRole("button", { name: "See Uplink" }));
+    expect(navigate).toHaveBeenCalledWith({ to: "/uplink" });
+  });
+
+  it("cardless trial: Keep Scrollr Uplink opens the plan page", () => {
+    overview.mockReturnValue(new Promise(() => {}));
+    page("uplink_ultimate", {
+      plan: "free", status: "trialing", lifetime: false, had_prior_sub: false, cardless_trial: true,
+    });
+    expect(screen.getByText("Keep Scrollr Uplink")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Upgrade" }));
+    expect(navigate).toHaveBeenCalledWith({ to: "/uplink" });
+  });
+
+  it("canceled: See plans opens the plan page", () => {
+    overview.mockReturnValue(new Promise(() => {}));
+    page("free", { plan: "annual", status: "canceled", lifetime: false, had_prior_sub: true });
+    fireEvent.click(screen.getByRole("button", { name: "See plans" }));
+    expect(navigate).toHaveBeenCalledWith({ to: "/uplink" });
   });
 });

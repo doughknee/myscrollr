@@ -15,12 +15,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { openExternal } from "../../../lib/openExternal";
-import { openCheckout } from "../../../lib/upgrade";
+import { openBillingPortal, trialDaysRemaining } from "../../../lib/upgrade";
 import { toast } from "sonner";
 import { TIER_LABELS, getUserIdentity } from "../../../auth";
 import {
-  authFetch,
   requestPasswordReset,
   updateProfile,
 } from "../../../api/client";
@@ -44,7 +42,7 @@ const R = SETTINGS_ROWS.profile;
 
 // ── Status helpers (unchanged semantics) ────────────────────────
 
-const STATUS_CONFIG: Record<
+export const STATUS_CONFIG: Record<
   string,
   { label: string; color: string; bg: string }
 > = {
@@ -56,7 +54,7 @@ const STATUS_CONFIG: Record<
   past_due: { label: "Past Due", color: "text-error", bg: "bg-error/10" },
 };
 
-function formatAmount(amount: number, currency: string): string {
+export function formatAmount(amount: number, currency: string): string {
   return new Intl.NumberFormat("en-US", {
     style: "currency",
     currency: currency.toUpperCase(),
@@ -64,7 +62,7 @@ function formatAmount(amount: number, currency: string): string {
   }).format(amount / 100);
 }
 
-function formatDate(dateStr: string): string {
+export function formatDate(dateStr: string): string {
   return new Date(dateStr).toLocaleDateString("en-US", {
     month: "short",
     day: "numeric",
@@ -72,9 +70,6 @@ function formatDate(dateStr: string): string {
   });
 }
 
-function trialDaysRemaining(trialEnd: number): number {
-  return Math.max(0, Math.ceil((trialEnd * 1000 - Date.now()) / 86_400_000));
-}
 
 interface ProfilePlanPageProps {
   authenticated: boolean;
@@ -156,11 +151,7 @@ export default function ProfilePlanPage({
     try {
       setOpeningPortal(true);
       setPortalError(null);
-      const { url } = await authFetch<{ url: string }>(
-        "/users/me/subscription/portal",
-        { method: "POST" },
-      );
-      await openExternal(url);
+      await openBillingPortal();
     } catch (err) {
       setPortalError(
         err instanceof Error ? err.message : "Failed to open billing portal",
@@ -222,9 +213,10 @@ export default function ProfilePlanPage({
     ((status === "active" || status === "trialing" || status === "canceling") &&
       !isLifetime);
 
+  // Buying happens on the Uplink page, where both billing intervals are.
   const handleBillingAction =
     status === "canceled" || cardlessTrial
-      ? () => void openCheckout("annual")
+      ? () => void navigate({ to: "/uplink" })
       : handleOpenPortal;
 
   // ── Signed out ────────────────────────────────────────────────
@@ -405,7 +397,7 @@ export default function ProfilePlanPage({
                     : status === "canceled"
                       ? "Plans"
                       : cardlessTrial
-                        ? "Keep Unlimited"
+                        ? "Keep Scrollr Uplink"
                         : "Manage"
                 }
                 description={
@@ -414,7 +406,7 @@ export default function ProfilePlanPage({
                     : status === "canceled"
                       ? "Browse plans and resubscribe."
                       : cardlessTrial
-                        ? "No card on file. Upgrade to keep Unlimited after your trial."
+                        ? "No card on file. Upgrade to keep Scrollr Uplink after your trial."
                         : "Open the Stripe billing portal."
                 }
                 action={billingActionLabel}
@@ -446,11 +438,11 @@ export default function ProfilePlanPage({
             tier !== "super_user" &&
             !isLifetime && (
               <ActionRow
-                label={tier === "free" ? "Upgrade to Unlimited" : "Upgrade plan"}
+                label={tier === "free" ? "Upgrade to Scrollr Uplink" : "Upgrade plan"}
                 description="More pages on your bar — run more widgets at once."
-                action="Upgrade"
+                action="See Uplink"
                 tone="accent"
-                onClick={() => void openCheckout("annual")}
+                onClick={() => void navigate({ to: "/uplink" })}
               />
             )}
         </RowList>

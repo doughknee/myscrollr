@@ -40,9 +40,9 @@ const VIEWPORTS = [
 ]
 
 // Routes to check. Mirrors `check-prerender.mjs` but excludes pages
-// whose bodies are intentionally client-rendered (uplink, lifetime).
+// whose bodies are intentionally client-rendered (lifetime, status).
 // Running the check against an empty <main> would silently pass and
-// hide real bugs.
+// hide real bugs. /uplink prerenders its real page, so it is checked.
 const ROUTES = [
   { path: '/account', file: '_shell.html', authShell: true, siteNav: true },
   // The staff console replaces the site header with its own bar (SCROLLR-218),
@@ -57,6 +57,7 @@ const ROUTES = [
   { path: '/download/mac', file: 'download/mac/index.html' },
   { path: '/download/windows', file: 'download/windows/index.html' },
   { path: '/download/linux', file: 'download/linux/index.html' },
+  { path: '/uplink', file: 'uplink/index.html' },
   { path: '/business', file: 'business/index.html' },
   { path: '/architecture', file: 'architecture/index.html' },
   { path: '/support', file: 'support/index.html' },

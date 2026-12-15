@@ -196,6 +196,33 @@ describe("Free-tier screens and Fill", () => {
     vi.doUnmock("@tauri-apps/api/window");
   });
 
+  it("the gate toasts offer See Uplink, which opens the plan page and never starts the trial", async () => {
+    const toast = vi.fn();
+    vi.doMock("sonner", () => ({ toast }));
+    const onSeePlans = vi.fn();
+    const { screen, fireEvent, onUpgrade } = await renderRows({
+      chosen: [DESK[0].name, DESK[1].name],
+      onSeePlans,
+    });
+    fireEvent.click(screen.getAllByRole("switch")[2]);
+    const mode1 = screen.getByRole("radiogroup", { name: "Display 1 mode" });
+    fireEvent.click([...mode1.querySelectorAll("[role=radio]")].find((r) => r.textContent === "Fill this display")!);
+    expect(toast.mock.calls.map(([msg]) => msg)).toEqual([
+      "More screens are part of Scrollr Uplink. Turn one off to use this screen instead.",
+      "Fill this display is part of Scrollr Uplink.",
+    ]);
+    for (const [, opts] of toast.mock.calls) {
+      expect(opts.action.label).toBe("See Uplink");
+      opts.action.onClick();
+    }
+    expect(onSeePlans).toHaveBeenCalledTimes(2);
+    expect(onUpgrade).not.toHaveBeenCalled();
+    vi.doUnmock("sonner");
+    vi.doUnmock("@tauri-apps/api/core");
+    vi.doUnmock("@tauri-apps/api/event");
+    vi.doUnmock("@tauri-apps/api/window");
+  });
+
   it("on Free with one screen, a second one moves the bar and Fill asks to upgrade", async () => {
     const { screen, fireEvent, onChange, onDisplayChange, onUpgrade } = await renderRows({
       chosen: [DESK[0].name],

@@ -91,7 +91,7 @@ export function productOffers(tiers: Array<Tier>) {
     '@type': 'Product',
     name: 'Scrollr Uplink',
     description:
-      'Premium subscription for the Scrollr desktop app: unlimited widgets at once, priority support, and early access to new widgets.',
+      'Premium subscription for the Scrollr desktop app: unlimited widget pages, Fill This Display, the bar on every monitor, 50-symbol watchlists, priority support, and early builds.',
     brand: { '@type': 'Brand', name: 'Scrollr' },
     offers: tiers.flatMap((t) => [
       {

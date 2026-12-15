@@ -36,22 +36,38 @@ describe("openCheckout", () => {
     expect(upgradeWatchActive()).toBe(true);
   });
 
-  it("falls back to the website when the endpoint fails", async () => {
+  it("falls back to the website with the chosen plan when the endpoint fails", async () => {
     m.authFetch.mockRejectedValue(new Error("503"));
-    await expect(openCheckout()).resolves.toBe("website");
-    expect(m.openExternal).toHaveBeenCalledWith(UPGRADE_URL);
+    await expect(openCheckout("monthly")).resolves.toBe("website");
+    expect(m.openExternal).toHaveBeenCalledWith(`${UPGRADE_URL}?plan=monthly`);
   });
 
   it("never opens a non-https URL from the response", async () => {
     m.authFetch.mockResolvedValue({ url: "javascript:alert(1)" });
     await expect(openCheckout()).resolves.toBe("website");
-    expect(m.openExternal).toHaveBeenCalledWith(UPGRADE_URL);
+    expect(m.openExternal).toHaveBeenCalledWith(`${UPGRADE_URL}?plan=annual`);
   });
 
   it("signed out goes straight to the website", async () => {
     await expect(openCheckout("annual", false)).resolves.toBe("website");
     expect(m.authFetch).not.toHaveBeenCalled();
-    expect(m.openExternal).toHaveBeenCalledWith(UPGRADE_URL);
+    expect(m.openExternal).toHaveBeenCalledWith(`${UPGRADE_URL}?plan=annual`);
+  });
+
+  it("reuses an existing checkout session for the same plan instead of creating duplicates", async () => {
+    m.authFetch.mockResolvedValue({ url: "https://checkout.stripe.com/c/pay/cs_reuse" });
+    await expect(openCheckout("annual")).resolves.toBe("checkout");
+    await expect(openCheckout("annual")).resolves.toBe("checkout");
+    expect(m.authFetch).toHaveBeenCalledTimes(1);
+    expect(m.openExternal).toHaveBeenCalledTimes(2);
+    expect(m.openExternal).toHaveBeenLastCalledWith("https://checkout.stripe.com/c/pay/cs_reuse");
+  });
+
+  it("reports failed when the OS browser cannot be launched", async () => {
+    m.authFetch.mockResolvedValue({ url: "https://checkout.stripe.com/c/pay/cs_fail" });
+    m.openExternal.mockRejectedValueOnce(new Error("no browser"));
+    await expect(openCheckout("annual")).resolves.toBe("failed");
+    expect(upgradeWatchActive()).toBe(false);
   });
 
   it("the focus watch lasts half an hour", async () => {
