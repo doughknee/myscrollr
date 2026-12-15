@@ -235,4 +235,11 @@ describe("desktop request and IPC reporting", () => {
     ]);
     expect(JSON.stringify(captured.mock.calls)).not.toContain("secret");
   });
+
+  it("throttles repeated failures with the same fingerprint within 30 seconds", async () => {
+    vi.mocked(nativeInvoke).mockRejectedValue("transient failure");
+    await expect(invoke("start_sse")).rejects.toBe("transient failure");
+    await expect(invoke("start_sse")).rejects.toBe("transient failure");
+    expect(captured).toHaveBeenCalledTimes(1);
+  });
 });

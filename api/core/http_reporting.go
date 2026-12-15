@@ -47,7 +47,7 @@ func reportHTTPFailures(c *fiber.Ctx) (err error) {
 		unhandled := err != nil && !errors.As(err, &fe)
 		if fe != nil {
 			status = fe.Code
-		} else if unhandled && status < 400 {
+		} else if unhandled {
 			status = fiber.StatusInternalServerError
 		}
 		if err != nil {

@@ -9,8 +9,12 @@ export interface FailureReport {
 }
 
 let sink: ((report: FailureReport) => void) | undefined;
+const REPEAT_MS = 30_000;
+const lastSent = new Map<string, number>();
+
 export function registerFailureSink(handler: typeof sink): void {
   sink = handler;
+  lastSent.clear();
 }
 
 // A rejected request may surface again in React or as an unhandled rejection.
@@ -33,7 +37,18 @@ function capture(error: unknown, report: FailureReport): void {
   try {
     const skip = shouldSkipFailure(error);
     markHandled(error);
-    if (!skip) sink(report);
+    if (skip) return;
+    const key = report.fingerprint.join("\0");
+    const now = Date.now();
+    const prev = lastSent.get(key);
+    if (prev !== undefined && now - prev < REPEAT_MS) return;
+    lastSent.set(key, now);
+    if (lastSent.size > 100) {
+      for (const [k, ts] of lastSent) {
+        if (now - ts >= REPEAT_MS) lastSent.delete(k);
+      }
+    }
+    sink(report);
   } catch {
     // Diagnostics must never replace the original failure.
   }
@@ -45,7 +60,7 @@ const commands = new Set([
   "sync_tray_ticker", "show_app_window", "report_screen_state", "quit_app",
   "sync_ticker_windows", "configure_presence", "ticker_display", "set_ticker_visible",
   "pin_window", "position_ticker", "set_hide_on_fullscreen", "get_system_info",
-  "list_monitors", "identify_monitors", "collect_diagnostics", "fetch_uptime_kuma",
+  "list_monitors", "identify_monitors", "collect_diagnostics",
   "check_update_channel", "prepare_stable_recovery", "initializing", "selecting",
   "checking", "downloading", "installing", "restarting", "close", "save_session",
 ]);
