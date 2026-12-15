@@ -2,6 +2,71 @@
   "schema": 1,
   "releases": [
     {
+      "tag": "desktop-v1.9.1",
+      "withdrawn": false,
+      "evidence": {
+        "schema": 1,
+        "version": "1.9.1",
+        "source": "48c42a6ef69cd3282c3a53a1519429aff6460818",
+        "runId": "49432086166",
+        "assets": {
+          "Scrollr_1.9.1_x64_en-US.msi": "e0a736f2ff87d2b54a8784774e10c110afbbf616561bd40fd7725f47bab2693f",
+          "Scrollr_1.9.1_x64-setup.exe": "fe061c4b76d5810cecf5609b2c2260c796259dd14744d1d2c31151e84e233cfe",
+          "scrollr-desktop.exe": "99a71353a2a909c2742d131c55eb9fe59eb8c3c16d0643e62b38e26b73b914ee",
+          "Scrollr_1.9.1_aarch64.dmg": "e9681c01056d442b52a7de838b5fd74d48d22dccbf5fc4af880efcc279abf76b",
+          "Scrollr_aarch64.app.tar.gz": "ad4a01add29b0f2105df4b629dd9eeb9f487e132045b2a61f4ce23be07753c83",
+          "Scrollr_1.9.1_amd64.AppImage": "ca73b4cb879ed04771584a2a053ff304d5ea74d506b9fb9647aa8e85541815d4",
+          "Scrollr_1.9.1_amd64.deb": "88615c9158df0039aa5b9da9677146c69fbba1ee86df68a46a82867598c5c2d1",
+          "Scrollr-1.9.1-1.x86_64.rpm": "83ba1d63688c8f34c4192b7ff86bfb68223a218a479eaf9c2e37f32c5fab3dfb",
+          "latest.json": "9af640283fff2789cf4b36fe93530a965150999faff16a58a0fcfa4050d2e27f"
+        }
+      },
+      "manifestText": "{\n  \"version\": \"1.9.1\",\n  \"notes\": \"See the [full changelog](https://github.com/doughknee/myscrollr/commits/desktop-v1.9.1) for details.\",\n  \"pub_date\": \"2026-12-15T01:22:07.704Z\",\n  \"platforms\": {\n    \"linux-x86_64\": {\n      \"signature\": \"dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTMndGQmF6anhLNnUzOVliVGlTS2JZWnh1Ym9XNmhhbi91WjFDdnZpb1JkTnZiQUthMzNOdkRkbTAxRVc1dnZvdFBNaEY5WDljZ0ZLWFY4VG40Z0ZXb3hrWEJaWUtSN2dJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Mjk3ODg4CWZpbGU6U2Nyb2xscl8xLjkuMV9hbWQ2NC5BcHBJbWFnZQpiTEcwUG5qbStwczNzVmdVbUdUQWxwOTEvN3I2RU13SE5KRFJwSnozcTlQMlRSK25UNFY5ekplRGhSbUdTNGl6WkFJcjFTd2FOTXhlSE8xeWEzdXhDQT09Cg==\",\n      \"url\": \"https://github.com/doughknee/myscrollr/releases/download/desktop-v1.9.1/Scrollr_1.9.1_amd64.AppImage\"\n    },\n    \"linux-x86_64-appimage\": {\n      \"signature\": \"dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTMndGQmF6anhLNnUzOVliVGlTS2JZWnh1Ym9XNmhhbi91WjFDdnZpb1JkTnZiQUthMzNOdkRkbTAxRVc1dnZvdFBNaEY5WDljZ0ZLWFY4VG40Z0ZXb3hrWEJaWUtSN2dJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Mjk3ODg4CWZpbGU6U2Nyb2xscl8xLjkuMV9hbWQ2NC5BcHBJbWFnZQpiTEcwUG5qbStwczNzVmdVbUdUQWxwOTEvN3I2RU13SE5KRFJwSnozcTlQMlRSK25UNFY5ekplRGhSbUdTNGl6WkFJcjFTd2FOTXhlSE8xeWEzdXhDQT09Cg==\",\n      \"url\": \"https://github.com/doughknee/myscrollr/releases/download/desktop-v1.9.1/Scrollr_1.9.1_amd64.AppImage\"\n    },\n    \"linux-x86_64-deb\": {\n      \"signature\": \"dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTMndGQmF6anhLNmtwWW02LzJIZ3lYV1ZvRjRNYTI5SnNlbTdxdWMyWWplUWlhVnV5L1E4Q1Zya0hVdE9WUkdHalU2Y3J0WTg0UVJNQjdtdFpFanpVUVo2NDNJRm9MWkFBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Mjk1ODQxCWZpbGU6U2Nyb2xscl8xLjkuMV9hbWQ2NC5kZWIKTU1zb0ZxTzVCYUpLUU5GUUNHSDhiSmg5a0pvbVkveUFxSTZqMjUzdkQ2WDhkb2NWU3FRcUJQZ1pFUHZKcUxYb2JpQ1NEcCtaU3U0Z21CTWcyY1cvQXc9PQo=\",\n      \"url\": \"https://github.com/doughknee/myscrollr/releases/download/desktop-v1.9.1/Scrollr_1.9.1_amd64.deb\"\n    },\n    \"linux-x86_64-rpm\": {\n      \"signature\": \"dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTMndGQmF6anhLNnJ5cnk5dVI5TnpGWHpWUTV5K1dRbU1HOU1KMEZMcFg3MlhWTDZnNi9kR3dWeUlES040QWEwQzZUa1UxSlpJNU9DY0g4YzRrZy9WdG10cklQVDZ4UmdZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Mjk1ODQxCWZpbGU6U2Nyb2xsci0xLjkuMS0xLng4Nl82NC5ycG0KNGE3US9KMEZnU3VQS1plWWVtNlJMS3lacC9CQ1V2eVpMNStweFlQRnF2YkNkY3V6a1BKRFVYUW5nYWRDTTFGZ2RMM0dMaHV3RHFpSjZFdy9MeVBvQ3c9PQo=\",\n      \"url\": \"https://github.com/doughknee/myscrollr/releases/download/desktop-v1.9.1/Scrollr-1.9.1-1.x86_64.rpm\"\n    },\n    \"darwin-aarch64\": {\n      \"signature\": \"dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTMndGQmF6anhLNmw5L0d2a3FtWXRCaUJJZmw3eTJNVzE3TEtZZmx2KzdRbEZ2Z0haNDlBWW1qa2Jnd1Y1bHNoNFhodE9MUHlGdEl4NkxDOG93ZkgvdkYwL0tLZEI3L2dFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Mjk3NzIyCWZpbGU6U2Nyb2xsci5hcHAudGFyLmd6CjgzWU9sb3F0ZEtDZ3VDcTUycDAzR1o3NUdLSnJSa2JrUFdCemRZM0o0Ry9VU3ZCb3VvYUlVQ3FlcjVsYXZpUWtsRTBxb0t1RjdwcCtCTHZyMUxmd0JnPT0K\",\n      \"url\": \"https://github.com/doughknee/myscrollr/releases/download/desktop-v1.9.1/Scrollr_aarch64.app.tar.gz\"\n    },\n    \"darwin-aarch64-app\": {\n      \"signature\": \"dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTMndGQmF6anhLNmw5L0d2a3FtWXRCaUJJZmw3eTJNVzE3TEtZZmx2KzdRbEZ2Z0haNDlBWW1qa2Jnd1Y1bHNoNFhodE9MUHlGdEl4NkxDOG93ZkgvdkYwL0tLZEI3L2dFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Mjk3NzIyCWZpbGU6U2Nyb2xsci5hcHAudGFyLmd6CjgzWU9sb3F0ZEtDZ3VDcTUycDAzR1o3NUdLSnJSa2JrUFdCemRZM0o0Ry9VU3ZCb3VvYUlVQ3FlcjVsYXZpUWtsRTBxb0t1RjdwcCtCTHZyMUxmd0JnPT0K\",\n      \"url\": \"https://github.com/doughknee/myscrollr/releases/download/desktop-v1.9.1/Scrollr_aarch64.app.tar.gz\"\n    },\n    \"windows-x86_64\": {\n      \"signature\": \"dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTMndGQmF6anhLNnM2czE1bFNyak1jWmgvTU44MTlSMTVFNlBqcnRUUnAxS0JRVFNoK1hqRkppQ3VNdDd5c045Q0lCcTMyVlBUMDJCMjF1d2hYMmlZcjIxaE9pdFphR1FBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Mjk2MTMyCWZpbGU6U2Nyb2xscl8xLjkuMV94NjRfZW4tVVMubXNpCkRPRE1XSm9va2tMT1NxVlZ1UE5TUWdGV2x2c1ZBdTJ5enhERHFuMVpjUWZoVzhGZGo2ZUN2VEZDSnV5R2xHSzZxb01rTzBHUXhZNEpHc2NDR1VQK0NRPT0K\",\n      \"url\": \"https://github.com/doughknee/myscrollr/releases/download/desktop-v1.9.1/Scrollr_1.9.1_x64_en-US.msi\"\n    },\n    \"windows-x86_64-msi\": {\n      \"signature\": \"dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTMndGQmF6anhLNnM2czE1bFNyak1jWmgvTU44MTlSMTVFNlBqcnRUUnAxS0JRVFNoK1hqRkppQ3VNdDd5c045Q0lCcTMyVlBUMDJCMjF1d2hYMmlZcjIxaE9pdFphR1FBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Mjk2MTMyCWZpbGU6U2Nyb2xscl8xLjkuMV94NjRfZW4tVVMubXNpCkRPRE1XSm9va2tMT1NxVlZ1UE5TUWdGV2x2c1ZBdTJ5enhERHFuMVpjUWZoVzhGZGo2ZUN2VEZDSnV5R2xHSzZxb01rTzBHUXhZNEpHc2NDR1VQK0NRPT0K\",\n      \"url\": \"https://github.com/doughknee/myscrollr/releases/download/desktop-v1.9.1/Scrollr_1.9.1_x64_en-US.msi\"\n    },\n    \"windows-x86_64-nsis\": {\n      \"signature\": \"dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTMndGQmF6anhLNnJGMEJRczhwQlQwNGREVlh1cU84NURGQi96SmpmcDg1VzFaMzBieTZvcHBlenBFSDBtWGxDQnFUK3ZIVDFxMHI2SFh1YnhyVXpUZDVqT2JYUUxjRHdRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Mjk2MTMyCWZpbGU6U2Nyb2xscl8xLjkuMV94NjQtc2V0dXAuZXhlCnVLdjdhSG9RdUswcURvV09FS29KZ3VUcDNXdHdMVTZmUkhOem9MdGtpSXU0K1JDSXRzd3BnYVc5SU9oT1BMbjJlekh5YkxZM3BwRjBXa0hLN2VvRUJnPT0K\",\n      \"url\": \"https://github.com/doughknee/myscrollr/releases/download/desktop-v1.9.1/Scrollr_1.9.1_x64-setup.exe\"\n    }\n  }\n}\n",
+      "manifest": {
+        "version": "1.9.1",
+        "notes": "See the [full changelog](https://github.com/doughknee/myscrollr/commits/desktop-v1.9.1) for details.",
+        "pub_date": "2026-12-15T01:22:07.704Z",
+        "platforms": {
+          "linux-x86_64": {
+            "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTMndGQmF6anhLNnUzOVliVGlTS2JZWnh1Ym9XNmhhbi91WjFDdnZpb1JkTnZiQUthMzNOdkRkbTAxRVc1dnZvdFBNaEY5WDljZ0ZLWFY4VG40Z0ZXb3hrWEJaWUtSN2dJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Mjk3ODg4CWZpbGU6U2Nyb2xscl8xLjkuMV9hbWQ2NC5BcHBJbWFnZQpiTEcwUG5qbStwczNzVmdVbUdUQWxwOTEvN3I2RU13SE5KRFJwSnozcTlQMlRSK25UNFY5ekplRGhSbUdTNGl6WkFJcjFTd2FOTXhlSE8xeWEzdXhDQT09Cg==",
+            "url": "https://github.com/doughknee/myscrollr/releases/download/desktop-v1.9.1/Scrollr_1.9.1_amd64.AppImage"
+          },
+          "linux-x86_64-appimage": {
+            "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTMndGQmF6anhLNnUzOVliVGlTS2JZWnh1Ym9XNmhhbi91WjFDdnZpb1JkTnZiQUthMzNOdkRkbTAxRVc1dnZvdFBNaEY5WDljZ0ZLWFY4VG40Z0ZXb3hrWEJaWUtSN2dJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Mjk3ODg4CWZpbGU6U2Nyb2xscl8xLjkuMV9hbWQ2NC5BcHBJbWFnZQpiTEcwUG5qbStwczNzVmdVbUdUQWxwOTEvN3I2RU13SE5KRFJwSnozcTlQMlRSK25UNFY5ekplRGhSbUdTNGl6WkFJcjFTd2FOTXhlSE8xeWEzdXhDQT09Cg==",
+            "url": "https://github.com/doughknee/myscrollr/releases/download/desktop-v1.9.1/Scrollr_1.9.1_amd64.AppImage"
+          },
+          "linux-x86_64-deb": {
+            "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTMndGQmF6anhLNmtwWW02LzJIZ3lYV1ZvRjRNYTI5SnNlbTdxdWMyWWplUWlhVnV5L1E4Q1Zya0hVdE9WUkdHalU2Y3J0WTg0UVJNQjdtdFpFanpVUVo2NDNJRm9MWkFBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Mjk1ODQxCWZpbGU6U2Nyb2xscl8xLjkuMV9hbWQ2NC5kZWIKTU1zb0ZxTzVCYUpLUU5GUUNHSDhiSmg5a0pvbVkveUFxSTZqMjUzdkQ2WDhkb2NWU3FRcUJQZ1pFUHZKcUxYb2JpQ1NEcCtaU3U0Z21CTWcyY1cvQXc9PQo=",
+            "url": "https://github.com/doughknee/myscrollr/releases/download/desktop-v1.9.1/Scrollr_1.9.1_amd64.deb"
+          },
+          "linux-x86_64-rpm": {
+            "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTMndGQmF6anhLNnJ5cnk5dVI5TnpGWHpWUTV5K1dRbU1HOU1KMEZMcFg3MlhWTDZnNi9kR3dWeUlES040QWEwQzZUa1UxSlpJNU9DY0g4YzRrZy9WdG10cklQVDZ4UmdZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Mjk1ODQxCWZpbGU6U2Nyb2xsci0xLjkuMS0xLng4Nl82NC5ycG0KNGE3US9KMEZnU3VQS1plWWVtNlJMS3lacC9CQ1V2eVpMNStweFlQRnF2YkNkY3V6a1BKRFVYUW5nYWRDTTFGZ2RMM0dMaHV3RHFpSjZFdy9MeVBvQ3c9PQo=",
+            "url": "https://github.com/doughknee/myscrollr/releases/download/desktop-v1.9.1/Scrollr-1.9.1-1.x86_64.rpm"
+          },
+          "darwin-aarch64": {
+            "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTMndGQmF6anhLNmw5L0d2a3FtWXRCaUJJZmw3eTJNVzE3TEtZZmx2KzdRbEZ2Z0haNDlBWW1qa2Jnd1Y1bHNoNFhodE9MUHlGdEl4NkxDOG93ZkgvdkYwL0tLZEI3L2dFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Mjk3NzIyCWZpbGU6U2Nyb2xsci5hcHAudGFyLmd6CjgzWU9sb3F0ZEtDZ3VDcTUycDAzR1o3NUdLSnJSa2JrUFdCemRZM0o0Ry9VU3ZCb3VvYUlVQ3FlcjVsYXZpUWtsRTBxb0t1RjdwcCtCTHZyMUxmd0JnPT0K",
+            "url": "https://github.com/doughknee/myscrollr/releases/download/desktop-v1.9.1/Scrollr_aarch64.app.tar.gz"
+          },
+          "darwin-aarch64-app": {
+            "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTMndGQmF6anhLNmw5L0d2a3FtWXRCaUJJZmw3eTJNVzE3TEtZZmx2KzdRbEZ2Z0haNDlBWW1qa2Jnd1Y1bHNoNFhodE9MUHlGdEl4NkxDOG93ZkgvdkYwL0tLZEI3L2dFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Mjk3NzIyCWZpbGU6U2Nyb2xsci5hcHAudGFyLmd6CjgzWU9sb3F0ZEtDZ3VDcTUycDAzR1o3NUdLSnJSa2JrUFdCemRZM0o0Ry9VU3ZCb3VvYUlVQ3FlcjVsYXZpUWtsRTBxb0t1RjdwcCtCTHZyMUxmd0JnPT0K",
+            "url": "https://github.com/doughknee/myscrollr/releases/download/desktop-v1.9.1/Scrollr_aarch64.app.tar.gz"
+          },
+          "windows-x86_64": {
+            "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTMndGQmF6anhLNnM2czE1bFNyak1jWmgvTU44MTlSMTVFNlBqcnRUUnAxS0JRVFNoK1hqRkppQ3VNdDd5c045Q0lCcTMyVlBUMDJCMjF1d2hYMmlZcjIxaE9pdFphR1FBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Mjk2MTMyCWZpbGU6U2Nyb2xscl8xLjkuMV94NjRfZW4tVVMubXNpCkRPRE1XSm9va2tMT1NxVlZ1UE5TUWdGV2x2c1ZBdTJ5enhERHFuMVpjUWZoVzhGZGo2ZUN2VEZDSnV5R2xHSzZxb01rTzBHUXhZNEpHc2NDR1VQK0NRPT0K",
+            "url": "https://github.com/doughknee/myscrollr/releases/download/desktop-v1.9.1/Scrollr_1.9.1_x64_en-US.msi"
+          },
+          "windows-x86_64-msi": {
+            "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTMndGQmF6anhLNnM2czE1bFNyak1jWmgvTU44MTlSMTVFNlBqcnRUUnAxS0JRVFNoK1hqRkppQ3VNdDd5c045Q0lCcTMyVlBUMDJCMjF1d2hYMmlZcjIxaE9pdFphR1FBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Mjk2MTMyCWZpbGU6U2Nyb2xscl8xLjkuMV94NjRfZW4tVVMubXNpCkRPRE1XSm9va2tMT1NxVlZ1UE5TUWdGV2x2c1ZBdTJ5enhERHFuMVpjUWZoVzhGZGo2ZUN2VEZDSnV5R2xHSzZxb01rTzBHUXhZNEpHc2NDR1VQK0NRPT0K",
+            "url": "https://github.com/doughknee/myscrollr/releases/download/desktop-v1.9.1/Scrollr_1.9.1_x64_en-US.msi"
+          },
+          "windows-x86_64-nsis": {
+            "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTMndGQmF6anhLNnJGMEJRczhwQlQwNGREVlh1cU84NURGQi96SmpmcDg1VzFaMzBieTZvcHBlenBFSDBtWGxDQnFUK3ZIVDFxMHI2SFh1YnhyVXpUZDVqT2JYUUxjRHdRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Mjk2MTMyCWZpbGU6U2Nyb2xscl8xLjkuMV94NjQtc2V0dXAuZXhlCnVLdjdhSG9RdUswcURvV09FS29KZ3VUcDNXdHdMVTZmUkhOem9MdGtpSXU0K1JDSXRzd3BnYVc5SU9oT1BMbjJlekh5YkxZM3BwRjBXa0hLN2VvRUJnPT0K",
+            "url": "https://github.com/doughknee/myscrollr/releases/download/desktop-v1.9.1/Scrollr_1.9.1_x64-setup.exe"
+          }
+        }
+      }
+    },
+    {
       "tag": "desktop-v1.9.0",
       "withdrawn": false,
       "evidence": {
