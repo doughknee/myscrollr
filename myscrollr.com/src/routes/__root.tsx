@@ -200,6 +200,9 @@ const DEMO_BAR_EXCLUDED = [
   // worse than noise: it is fixed to the bottom of the viewport, exactly
   // where the Support case actions live (REL-266).
   '/admin',
+  // The studio previews and records its own bar; a second one would sit in
+  // every capture.
+  '/studio',
 ]
 
 function showsDemoBar(pathname: string): boolean {
