@@ -66,6 +66,8 @@ export interface StudioWeatherCity {
   lat: number
   lon: number
   country: string
+  // Optional headline shown in place of the high/low range.
+  alert?: string
 }
 export interface StudioLookConfig {
   themeFamily: StudioThemeFamily

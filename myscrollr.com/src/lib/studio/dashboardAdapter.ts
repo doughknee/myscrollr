@@ -252,6 +252,7 @@ export function buildStudioSyncMessage(state: StudioState, now = Date.now()) {
         windDirection: 180,
         weatherCode: city.weatherCode,
         isDay: city.isDay,
+        ...(city.alert?.trim() ? { alert: city.alert.trim() } : {}),
       },
     })),
     clockTimezones: [...state.clockTimezones],

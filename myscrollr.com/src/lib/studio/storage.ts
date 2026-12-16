@@ -23,6 +23,8 @@ function project(template: unknown, value: unknown, partial = false): unknown {
       const url = safeLogoUrl(value.customLogoUrl)
       if (url) out.customLogoUrl = url
     }
+    if ('weatherCode' in template && typeof value.alert === 'string')
+      out.alert = value.alert
     return out
   }
   if (typeof template === 'string' && typeof value === 'string') return value
