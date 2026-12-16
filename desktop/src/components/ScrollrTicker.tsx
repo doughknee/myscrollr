@@ -378,7 +378,11 @@ export default function ScrollrTicker({
         dashboard,
         widgetDisplay,
         cycles,
-        rotationMemo: rotationMemoRef.current,
+        // Studio edits are immediate, including a score change while the
+        // chip is visible. Keep the normal freeze-until-offscreen for feeds.
+        rotationMemo: document.documentElement.dataset.source === "studio"
+          ? undefined
+          : rotationMemoRef.current,
         pinnedSubjects,
         onChipClick,
       };

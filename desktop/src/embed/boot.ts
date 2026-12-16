@@ -13,6 +13,7 @@
  *                                   colour scheme
  *   ?mode=pages|continuous          default pages
  *   ?keypad=0|1                     the hover keypad (default 1)
+ *   ?custom=1&channel=<name>        Studio controller, no public feed
  *   ?fixture=<name>                 src/dev/__fixtures__/dashboard.<name>.json,
  *                                   rebased to now, instead of the feed
  *
@@ -22,9 +23,11 @@
  * `default` fixture rebased to now. Clicks open the item in a new tab;
  * nothing is persisted, nothing is sent anywhere but the feed request.
  *
- * <html data-source="live|fixture:<name>" data-ready> once the bar has
+ * <html data-source="live|fixture:<name>|studio" data-ready> once the bar has
  * drawn with data; the parent page also gets {scrollrBar: "ready", widgets}.
  */
+import { loadPrefs } from "../preferences";
+import { applyStudioSync, fromController, mergeStudioSettings, validChannel } from "./studioBridge";
 import {
   STARTER,
   feedUrl,
@@ -49,6 +52,8 @@ const LABEL = "ticker";
 const STORE_RID = 1;
 
 const params = new URLSearchParams(location.search);
+const isCustom = params.get("custom") === "1";
+const studioChannelName = params.get("channel");
 const forced = params.get("fixture");
 const asked = params.has("widgets")
   ? params
@@ -134,9 +139,9 @@ async function fromFixture(name: string): Promise<EmbedDashboard> {
   return asked ? { ...fx, widgets: widgetRows(asked) } : fx;
 }
 
-let source = forced ? `fixture:${forced}` : "live";
-let current: Promise<EmbedDashboard> = forced
-  ? fromFixture(forced)
+let source = isCustom ? "studio" : forced ? `fixture:${forced}` : "live";
+let current: Promise<EmbedDashboard> = isCustom || forced
+  ? fromFixture(isCustom ? "default" : forced!)
   : live().then((d) => {
       if (d) return d;
       source = "fixture:default";
@@ -166,6 +171,12 @@ const store = new Map<string, unknown>([
     },
   ],
 ]);
+// App's live store listener consumes complete preferences without loadPrefs().
+// Before initStore the cache is empty, so loadPrefs returns desktop defaults.
+if (isCustom) {
+  document.documentElement.dataset.source = source;
+  store.set("scrollr:settings", mergeStudioSettings(loadPrefs(), store.get("scrollr:settings") as Row));
+}
 // The GitHub page's sample repos and the config that tracks them (the public feed has no GitHub data, SCROLLR-312).
 const seeded = utils.includes("github")
   ? fixture("github.board").then((j) => {
@@ -189,13 +200,20 @@ function deliver(event: string, payload: unknown) {
   });
 }
 
+async function readDashboard(): Promise<EmbedDashboard> {
+  // A controller can replace the pending fixture while its chunk downloads.
+  const requested = current;
+  const result = await requested;
+  return requested === current ? result : current;
+}
+
 async function reply(url: string): Promise<[number, unknown]> {
   switch (matchEmbedRoute(url, location.origin)) {
     case "dashboard":
-      return [200, await current];
+      return [200, await readDashboard()];
     case "finance_public":
       // The whole market (SCROLLR-292): what a short watchlist fills from.
-      return [200, (await current).data.finance ?? []];
+      return [200, (await readDashboard()).data.finance ?? []];
     case "catalog":
       return [200, { widgets: [] }];
     case "health":
@@ -216,6 +234,16 @@ async function invoke(cmd: string, args: Args = {}): Promise<unknown> {
     case "plugin:event|listen": {
       const id = nextId++;
       listeners.set(id, { event: args.event, handler: args.handler });
+      // Studio can send its first edit between initStore's entries() and
+      // React subscribing (notably while fonts load). Replay only to the
+      // new listener. The store ignores values already in its read cache.
+      if (isCustom && args.event === "store://change") {
+        for (const key of ["scrollr:settings", "scrollr:widget:weather:cities", "scrollr:widget:clock:timezones"]) {
+          if (!store.has(key)) continue;
+          const payload = { resourceId: STORE_RID, key, value: store.get(key), exists: true };
+          callbacks.get(args.handler)?.({ event: args.event, id, payload });
+        }
+      }
       return id;
     }
     case "plugin:event|unlisten":
@@ -333,7 +361,31 @@ window.addEventListener("contextmenu", (e) => e.stopImmediatePropagation(), true
 
 // ── Refresh + ready ────────────────────────────────────────────────
 
-if (!forced) {
+if (isCustom) {
+  const sync = (message: unknown) => applyStudioSync(message, {
+    store,
+    resourceId: STORE_RID,
+    deliver,
+    dataset: document.documentElement.dataset,
+    setDashboard(dashboard) {
+      current = Promise.resolve(dashboard);
+    },
+  });
+  window.addEventListener("message", (event) => {
+    if (fromController(event, window)) sync(event.data);
+  });
+  if (window.parent && window.parent !== window) {
+    window.parent.postMessage({ scrollrBar: "studio-ready" }, location.origin);
+  }
+  if (validChannel(studioChannelName) && typeof BroadcastChannel !== "undefined") {
+    const channel = new BroadcastChannel("scrollr-studio:" + studioChannelName);
+    channel.onmessage = (event) => sync(event.data);
+    channel.postMessage({ type: "scrollr-studio:ready" });
+    window.addEventListener("pagehide", (event) => {
+      if (!event.persisted) channel.close();
+    });
+  }
+} else if (!forced) {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let inFlight = false;
   let delayMs = REFRESH_MS;
