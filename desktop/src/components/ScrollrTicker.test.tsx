@@ -46,6 +46,30 @@ const widgetData: WidgetTickerData = {
 };
 
 describe("ScrollrTicker", () => {
+  it.each(["studio", "live"])("handles visible score edits for %s", (source) => {
+    document.documentElement.dataset.source = source;
+    const ticker = (score: number) => {
+      const dashboard = {
+        widgets: [{ widget_type: "sports_nfl", config: { leagues: ["NFL"] } }],
+        data: { sports: [{
+          id: "same-game", league: "NFL", state: "in", start_time: new Date().toISOString(),
+          home_team_name: "Bay City Vipers", home_team_score: score, home_team_logo: "",
+          away_team_name: "Metro Titans", away_team_score: 27, away_team_logo: "",
+        }] },
+      } as unknown as DashboardResponse;
+      return <ScrollrTicker dashboard={dashboard} activeTabs={["sports_nfl"]} widgetData={widgetData} />;
+    };
+    try {
+      const { rerender } = render(ticker(28));
+      expect(screen.getByText("28")).toBeInTheDocument();
+      rerender(ticker(31));
+      expect(screen.getByText(source === "studio" ? "31" : "28")).toBeInTheDocument();
+      expect(document.getElementsByClassName("bg-live/20").length).toBe(source === "studio" ? 1 : 0);
+    } finally {
+      delete document.documentElement.dataset.source;
+    }
+  });
+
   it("renders timer widget chips from widgetData.timer", () => {
     render(
       <ScrollrTicker
