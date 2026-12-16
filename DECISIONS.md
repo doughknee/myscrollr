@@ -8,7 +8,7 @@
 - "Fit" stage width is a studio UI flag, not part of the preset. It is saved per browser and sent to the pop-out beside the state, so a shared preset always carries a real pixel width.
 - A weather city can carry an optional short `alert`. The bar already shows it in place of the high/low range, so the studio only passes it through. Old presets without it still load.
 - A shared link opens as a preview. It replaces the producer's saved studio only after their first edit, and the link is cleared from the address bar at that point.
-- Loading a preset keeps the stage framing (backdrop, width, scale). A producer who has set up a capture should not lose it by trying another story.
+- Picking a built-in preset keeps the stage framing (backdrop, width, scale). A producer who has set up a capture should not lose it by trying another story. An imported preset file or a shared link is a whole saved studio, so it restores the framing too; Undo brings the old one back.
 - One "3s delay" switch in the cue bar covers every score cue, instead of one per game.
 - The toolbar shows preset pills only from 1536 px up and a menu below that. Five pills plus five actions overflow at 1440.
 - The cue bar has Pages/Continuous instead of Pause/Resume. The embed has no pause message, and a fake one would not freeze the real bar.

@@ -67,12 +67,13 @@ export function StageViewport({
   children?: ReactNode
 }) {
   const box = useRef<HTMLDivElement>(null)
-  const [room, setRoom] = useState(0)
+  const [room, setRoom] = useState({ width: 0, height: 0 })
 
   useLayoutEffect(() => {
     const element = box.current
     if (!element) return
-    const measure = () => setRoom(element.clientWidth)
+    const measure = () =>
+      setRoom({ width: element.clientWidth, height: element.clientHeight })
     measure()
     if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(measure)
@@ -80,12 +81,17 @@ export function StageViewport({
     return () => observer.disconnect()
   }, [clean])
 
-  const available = Math.max(0, room - (clean ? 0 : 32))
+  const available = Math.max(0, room.width - (clean ? 0 : 32))
   const barWidth = fit
     ? Math.max(320, Math.floor(available / stage.scale))
     : stage.width
   const natural = barWidth * stage.scale
-  const shown = available > 0 ? Math.min(1, available / natural) : 1
+  // Shrink for a short window too, so a capture is never cropped.
+  const shown = Math.min(
+    1,
+    available > 0 ? available / natural : 1,
+    room.height > 0 ? room.height / (BAR_HEIGHT * stage.scale) : 1,
+  )
   const zoom = stage.scale * shown
 
   return (

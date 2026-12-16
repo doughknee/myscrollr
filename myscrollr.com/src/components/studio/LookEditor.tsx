@@ -25,7 +25,10 @@ export function LookEditor({
 
   async function importPreset(file: File | undefined) {
     if (!file) return
-    const next = parsePresetJson(await file.text().catch(() => ''))
+    // Room for a logo on every team; anything bigger is not a preset.
+    const text =
+      file.size > 16 * 1024 * 1024 ? '' : await file.text().catch(() => '')
+    const next = parsePresetJson(text)
     if (!next) {
       notify("That file isn't a Studio preset")
       return
