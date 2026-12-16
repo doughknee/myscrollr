@@ -9,7 +9,7 @@
  */
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 
 const TICKER_COMMANDS = [
   "ticker_display",
@@ -107,6 +107,61 @@ function extractInvokedCommands(source: string): string[] {
 }
 
 describe("embed host", () => {
+  it("boots Studio with the fixture and never schedules a feed request", async () => {
+    vi.useFakeTimers();
+    const parent = { postMessage: vi.fn() };
+    const origin = "https://studio.test";
+    const fetch = vi.fn();
+    const channel = { postMessage: vi.fn(), onmessage: vi.fn() };
+    const host = { parent, fetch, addEventListener: vi.fn(), location: { search: "?custom=1&channel=test", origin } };
+    vi.stubGlobal("window", host);
+    vi.stubGlobal("fetch", fetch);
+    // jsdom borrows Node's TextEncoder, whose byte arrays belong to another realm.
+    vi.stubGlobal("Uint8Array", new TextEncoder().encode("").constructor);
+    vi.stubGlobal("location", host.location);
+    vi.stubGlobal("document", { documentElement: { dataset: {} }, getElementById: () => ({ childElementCount: 1 }) });
+    vi.stubGlobal("BroadcastChannel", class {
+      constructor(name: string) {
+        expect(name).toBe("scrollr-studio:test");
+        return channel;
+      }
+    });
+    vi.doMock("./main", () => ({}));
+    try {
+      await import("./boot");
+      await vi.dynamicImportSettled();
+      expect(parent.postMessage).toHaveBeenCalledWith({ scrollrBar: "studio-ready" }, origin);
+      expect(channel.postMessage).toHaveBeenCalledWith({ type: "scrollr-studio:ready" });
+      const { invoke, transformCallback } = (window as unknown as {
+        __TAURI_INTERNALS__: {
+          invoke: typeof import("@tauri-apps/api/core").invoke;
+          transformCallback: (cb: (event: unknown) => void) => number;
+        };
+      }).__TAURI_INTERNALS__;
+      const read = async () => {
+        const rid = await invoke("plugin:http|fetch", { clientConfig: { url: "/dashboard" } });
+        await invoke("plugin:http|fetch_send", { rid });
+        const bytes = await invoke<Uint8Array>("plugin:http|fetch_read_body", { rid });
+        return JSON.parse(new TextDecoder().decode(bytes.slice(0, -1)));
+      };
+      expect((await read()).widgets.length).toBeGreaterThan(0);
+      const dashboard = { widgets: [], data: {}, preferences: {} };
+      channel.onmessage({ data: { type: "scrollr-studio:sync", dashboard, clockTimezones: ["Asia/Tokyo"] } });
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(await read()).toEqual(dashboard);
+      const lateListener = vi.fn();
+      await invoke("plugin:event|listen", { event: "store://change", handler: transformCallback(lateListener) });
+      expect(lateListener).toHaveBeenCalledWith(expect.objectContaining({
+        payload: { resourceId: 1, key: "scrollr:widget:clock:timezones", value: ["Asia/Tokyo"], exists: true },
+      }));
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      vi.doUnmock("./main");
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
   const boot = readFileSync("src/embed/boot.ts", "utf8");
 
   it.each(TICKER_COMMANDS)("answers %s explicitly", (cmd) => {

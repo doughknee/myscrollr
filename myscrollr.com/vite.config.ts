@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { extname, resolve, sep } from 'node:path'
 import { URL, fileURLToPath } from 'node:url'
 
 import tailwindcss from '@tailwindcss/vite'
@@ -7,6 +8,7 @@ import { sentryVitePlugin } from '@sentry/vite-plugin'
 import { defineConfig } from 'vite'
 import viteReact from '@vitejs/plugin-react'
 import { visualizer } from 'rollup-plugin-visualizer'
+import type { Plugin } from 'vite'
 
 // Historical note: a `copyShellToIndex` plugin used to backfill
 // `dist/client/index.html` from `_shell.html` when the SPA shell's
@@ -24,6 +26,52 @@ const pkg = JSON.parse(
   ),
 )
 
+const BAR_MIME_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.woff2': 'font/woff2',
+}
+
+/**
+ * Dev-only static server for `/bar/` (matching nginx's `COPY --from=bar`
+ * in Dockerfile) so local development and `/studio` render the real embed
+ * ticker built by `desktop` (`npx vite build --mode embed`).
+ */
+function devEmbedBar(): Plugin {
+  const barDir = resolve(
+    fileURLToPath(new URL('../desktop/dist-embed', import.meta.url)),
+  )
+  return {
+    name: 'scrollr-dev-embed-bar',
+    apply: 'serve',
+    configureServer(server) {
+      server.middlewares.use('/bar', (req, res, next) => {
+        if (!existsSync(barDir)) return next()
+        const rawPath = (req.url || '/').split('?')[0]
+        const rel = rawPath === '/' || rawPath === '' ? 'embed.html' : rawPath.replace(/^\/+/, '')
+        let candidate = resolve(barDir, rel)
+        if (candidate !== barDir && !candidate.startsWith(`${barDir}${sep}`)) {
+          res.statusCode = 403
+          res.end('Forbidden')
+          return
+        }
+        if (!existsSync(candidate) || statSync(candidate).isDirectory()) {
+          candidate = resolve(barDir, 'embed.html')
+        }
+        if (!existsSync(candidate)) return next()
+        const ext = extname(candidate).toLowerCase()
+        res.setHeader('Content-Type', BAR_MIME_TYPES[ext] ?? 'application/octet-stream')
+        res.setHeader('Cache-Control', 'no-cache')
+        res.end(readFileSync(candidate))
+      })
+    },
+  }
+}
+
 // https://vitejs.dev/config/
 export default defineConfig({
   build: {
@@ -33,6 +81,7 @@ export default defineConfig({
     sourcemap: 'hidden',
   },
   plugins: [
+    devEmbedBar(),
     tanstackStart({
       router: {},
       // Per-OS deep links aren't reachable via in-page <Link> yet —
@@ -70,10 +119,11 @@ export default defineConfig({
           // Auth/dynamic routes — stay client-rendered (SPA fallback)
           // /admin is the staff console: authed, noindex, and its chunk
           // must never be pulled into a prerendered marketing page.
-          const excluded = ['/account', '/callback', '/invite', '/admin']
+          const excluded = ['/account', '/callback', '/invite', '/admin', '/studio']
           if (excluded.includes(path)) return false
           if (path.startsWith('/u/')) return false // dynamic profile pages
           if (path.startsWith('/admin')) return false // staff console
+          if (path.startsWith('/studio')) return false // unlisted commercial studio
           // Note: /status IS prerendered (just the <head> meta for SEO;
           // the live health body hydrates on the client). Removed from the
           // exclusion list when we made it indexable.

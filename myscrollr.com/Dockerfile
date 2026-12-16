@@ -248,8 +248,8 @@ server {\n\
 \n\
     # Only known client-rendered routes receive the SPA shell.\n\
     # Uses private-headers.conf (frame-ancestors none) so /admin/*, /account,\n\
-    # /callback, and /invite cannot be framed cross-origin.\n\
-    location ~ ^/(?:account|callback|invite)/?$|^/admin(?:/.*)?$|^/u/[^/]+/?$ {\n\
+    # /callback, /invite, and /studio cannot be framed cross-origin.\n\
+    location ~ ^/(?:account|callback|invite|studio)/?$|^/admin(?:/.*)?$|^/u/[^/]+/?$ {\n\
         include /etc/nginx/private-headers.conf;\n\
         add_header X-Robots-Tag "noindex, nofollow" always;\n\
         add_header Cache-Control "no-cache";\n\
@@ -299,7 +299,7 @@ printf 'add_header Strict-Transport-Security "max-age=31536000; includeSubDomain
 add_header X-Content-Type-Options "nosniff" always;\n\
 add_header Referrer-Policy "strict-origin-when-cross-origin" always;\n\
 add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;\n\
-add_header Content-Security-Policy "default-src '"'"'self'"'"'; frame-ancestors '"'"'none'"'"'; script-src '"'"'self'"'"' '"'"'unsafe-inline'"'"' https://js.stripe.com; style-src '"'"'self'"'"' '"'"'unsafe-inline'"'"'; img-src '"'"'self'"'"' data: https:; font-src '"'"'self'"'"'; connect-src '"'"'self'"'"' https://api.myscrollr.com https://auth.myscrollr.com https://api.stripe.com https://api.github.com; frame-src '"'"'self'"'"' https://js.stripe.com https://hooks.stripe.com; base-uri '"'"'self'"'"'; form-action '"'"'self'"'"';" always;\n\
+add_header Content-Security-Policy "default-src '"'"'self'"'"'; frame-ancestors '"'"'none'"'"'; script-src '"'"'self'"'"' '"'"'unsafe-inline'"'"' https://js.stripe.com; style-src '"'"'self'"'"' '"'"'unsafe-inline'"'"'; img-src '"'"'self'"'"' data: https:; media-src '"'"'self'"'"' blob:; font-src '"'"'self'"'"'; connect-src '"'"'self'"'"' https://api.myscrollr.com https://auth.myscrollr.com https://api.stripe.com https://api.github.com; frame-src '"'"'self'"'"' https://js.stripe.com https://hooks.stripe.com; base-uri '"'"'self'"'"'; form-action '"'"'self'"'"';" always;\n\
 ' > /etc/nginx/private-headers.conf && \
 printf 'add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;\n\
 add_header X-Content-Type-Options "nosniff" always;\n\

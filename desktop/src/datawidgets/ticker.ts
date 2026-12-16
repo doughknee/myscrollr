@@ -220,7 +220,14 @@ interface RotationMemoEntry {
 }
 
 /** Per-ticker cache that lets `rotateSlots` freeze a slot's item across renders. */
-export type RotationMemo = Map<string, RotationMemoEntry>;
+export interface RotationMemo extends Map<string, RotationMemoEntry> {
+  /**
+   * When true (Studio preview), keep slot membership frozen across renders
+   * while refreshing each visible slot's payload in place from `pool` so
+   * score edits and flashes apply immediately without reshuffling slots.
+   */
+  refreshInPlace?: boolean;
+}
 
 /**
  * Cycle a pool through a fixed number of slots, one step per lap.
@@ -288,7 +295,16 @@ export function rotateSlots<T, R>(
     const turn = cycles[slotKey] ?? 0;
     const cached = memo.get(slotKey);
     if (cached && cached.turn === turn) {
-      out.push({ key: slotKey, item: cached.item as T, rotateSlot: slotKey, reserve: cached.reserve as R });
+      let item = cached.item as T;
+      if (memo.refreshInPlace) {
+        const cachedId = id(item);
+        const fresh = pool.find((candidate) => id(candidate) === cachedId);
+        if (fresh !== undefined) {
+          item = fresh;
+          cached.item = fresh;
+        }
+      }
+      out.push({ key: slotKey, item, rotateSlot: slotKey, reserve: cached.reserve as R });
       continue;
     }
     const cls = pool.filter((_, idx) => idx % k === i);

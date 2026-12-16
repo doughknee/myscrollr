@@ -46,6 +46,77 @@ const widgetData: WidgetTickerData = {
 };
 
 describe("ScrollrTicker", () => {
+  it.each(["studio", "live"])("handles visible score edits for %s", (source) => {
+    document.documentElement.dataset.source = source;
+    const ticker = (score: number) => {
+      const dashboard = {
+        widgets: [{ widget_type: "sports_nfl", config: { leagues: ["NFL"] } }],
+        data: { sports: [{
+          id: "same-game", league: "NFL", state: "in", start_time: new Date().toISOString(),
+          home_team_name: "Bay City Vipers", home_team_score: score, home_team_logo: "",
+          away_team_name: "Metro Titans", away_team_score: 27, away_team_logo: "",
+        }] },
+      } as unknown as DashboardResponse;
+      return <ScrollrTicker dashboard={dashboard} activeTabs={["sports_nfl"]} widgetData={widgetData} />;
+    };
+    try {
+      const { rerender } = render(ticker(28));
+      expect(screen.getByText("28")).toBeInTheDocument();
+      rerender(ticker(31));
+      expect(screen.getByText(source === "studio" ? "31" : "28")).toBeInTheDocument();
+      expect(document.getElementsByClassName("bg-live/20").length).toBe(source === "studio" ? 1 : 0);
+    } finally {
+      delete document.documentElement.dataset.source;
+    }
+  });
+
+  it("keeps slot membership frozen while refreshing visible scores in studio mode when N > slots", () => {
+    document.documentElement.dataset.source = "studio";
+    const makeGame = (n: number, homeScore: number) => ({
+      id: `g-${n}`,
+      league: "NFL",
+      state: "in",
+      start_time: new Date().toISOString(),
+      home_team_name: `Home ${n}`,
+      home_team_score: homeScore,
+      home_team_logo: "",
+      away_team_name: `Away ${n}`,
+      away_team_score: 10,
+      away_team_logo: "",
+    });
+    const renderGames = (games: ReturnType<typeof makeGame>[]) => {
+      const dashboard = {
+        widgets: [{ widget_type: "sports_nfl", config: { leagues: ["NFL"] } }],
+        data: { sports: games },
+      } as unknown as DashboardResponse;
+      return <ScrollrTicker dashboard={dashboard} activeTabs={["sports_nfl"]} widgetData={widgetData} />;
+    };
+    try {
+      const initial = [1, 2, 3, 4, 5, 6].map((n) => makeGame(n, 20 + n));
+      const { rerender } = render(renderGames(initial));
+      // First 4 slots show games 1..4 (games 5 & 6 wait in rotation).
+      expect(screen.getByTitle("Home 1")).toBeInTheDocument();
+      expect(screen.queryByTitle("Home 5")).not.toBeInTheDocument();
+
+      // Reorder pool & bump Home 1's score: Home 1 stays in its slot (no mid-view swap) and updates score + flashes.
+      const reordered = [
+        makeGame(6, 26),
+        makeGame(5, 25),
+        makeGame(1, 28),
+        makeGame(2, 22),
+        makeGame(3, 23),
+        makeGame(4, 24),
+      ];
+      rerender(renderGames(reordered));
+      expect(screen.getByTitle("Home 1")).toBeInTheDocument();
+      expect(screen.getByText("28")).toBeInTheDocument();
+      expect(screen.queryByTitle("Home 5")).not.toBeInTheDocument();
+      expect(document.getElementsByClassName("bg-live/20").length).toBe(1);
+    } finally {
+      delete document.documentElement.dataset.source;
+    }
+  });
+
   it("renders timer widget chips from widgetData.timer", () => {
     render(
       <ScrollrTicker

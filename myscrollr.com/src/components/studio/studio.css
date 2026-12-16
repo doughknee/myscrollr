@@ -1,0 +1,315 @@
+/*
+ * Commercial Studio: a fixed dark control room.
+ *
+ * The studio re-points the site's Tailwind colour tokens at Scrollr's own dark
+ * palette, so every `bg-base-*` / `text-base-content` utility inside it reads
+ * the same whatever theme or family the visitor left the marketing site in.
+ */
+
+.scanlines:has(.studio-root) {
+  background-image: none;
+}
+
+/* Lock /studio strictly to two typefaces (Plus Jakarta Sans + IBM Plex Mono)
+   so Archivo from the marketing site never leaks onto headings or skip links. */
+:root:has(.studio-root) {
+  --font-display: 'Plus Jakarta Sans', system-ui, sans-serif;
+}
+
+.studio-root {
+  --color-base-75: #101018;
+  --color-base-100: #141420;
+  --color-base-150: #171726;
+  --color-base-200: #1c1c2a;
+  --color-base-250: #21212e;
+  --color-base-300: #282838;
+  --color-base-350: #303040;
+  --color-base-400: #383848;
+  --color-base-content: #e2e2ec;
+  --color-primary: #34d399;
+  --color-primary-content: #090b10;
+  --color-primary-ink: #e2e2ec;
+  --color-secondary: #ff4757;
+  --color-info: #00d4ff;
+  --font-display: 'Plus Jakarta Sans', system-ui, sans-serif;
+  --st-muted: #b7b7c6;
+  --st-faint: #9292a4;
+
+  min-height: 100dvh;
+  background: var(--color-base-75);
+  color: var(--color-base-content);
+  color-scheme: dark;
+  font-family: var(--font-display);
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+/* Toolbar and stage stay put while the editor scrolls, where there is room. */
+@media (min-width: 768px) and (min-height: 760px) {
+  .st-pinned {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+  }
+}
+
+@layer components {
+  .st-btn {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 36px;
+    padding: 0 12px;
+    border: 1px solid var(--color-base-300);
+    border-radius: 6px;
+    background: var(--color-base-200);
+    color: var(--color-base-content);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      background-color 120ms ease,
+      border-color 120ms ease,
+      color 120ms ease;
+  }
+  .st-btn:hover:not(:disabled) {
+    border-color: var(--color-base-400);
+    background: var(--color-base-250);
+    opacity: 1;
+  }
+  .st-btn:active:not(:disabled),
+  .st-btn[aria-pressed='true'],
+  .st-btn[aria-expanded='true'] {
+    border-color: var(--color-base-400);
+    background: var(--color-base-300);
+  }
+  .st-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  .st-btn-primary {
+    border-color: var(--color-primary);
+    background: var(--color-primary);
+    color: var(--color-primary-content);
+  }
+  .st-btn-primary:hover:not(:disabled),
+  .st-btn-primary:active:not(:disabled) {
+    border-color: #6ee7b7;
+    background: #6ee7b7;
+  }
+  .st-btn-strong {
+    border-color: var(--color-base-content);
+    background: var(--color-base-content);
+    color: #101018;
+  }
+  .st-btn-strong:hover:not(:disabled),
+  .st-btn-strong:active:not(:disabled) {
+    border-color: #ffffff;
+    background: #ffffff;
+  }
+  .st-btn-quiet {
+    border-color: transparent;
+    background: transparent;
+    color: var(--st-muted);
+  }
+  .st-btn-quiet:hover:not(:disabled) {
+    border-color: transparent;
+    background: var(--color-base-250);
+    color: var(--color-base-content);
+  }
+  .st-btn-square {
+    width: 36px;
+    padding: 0;
+  }
+  .st-btn-small {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+  }
+
+  .st-input {
+    width: 100%;
+    min-width: 0;
+    height: 36px;
+    padding: 0 10px;
+    border: 1px solid var(--color-base-300);
+    border-radius: 6px;
+    background: var(--color-base-75);
+    color: var(--color-base-content);
+    font: inherit;
+    font-size: 14px;
+    transition: border-color 120ms ease;
+  }
+  .st-input:hover:not(:disabled) {
+    border-color: var(--color-base-400);
+  }
+  .st-input::placeholder {
+    color: var(--st-faint);
+    opacity: 0.7;
+  }
+  .st-input:disabled {
+    color: var(--st-faint);
+    cursor: not-allowed;
+  }
+  .st-input[aria-invalid='true'] {
+    border-color: var(--color-secondary);
+  }
+  select.st-input {
+    padding-right: 6px;
+    cursor: pointer;
+  }
+
+  .st-label {
+    color: var(--st-muted);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.2;
+  }
+
+  .st-panel {
+    border: 1px solid var(--color-base-300);
+    border-radius: 8px;
+    background: var(--color-base-100);
+  }
+
+  /* Equal-width cells, so the group never changes size with its selection. */
+  .st-seg {
+    display: grid;
+    grid-auto-columns: minmax(0, 1fr);
+    grid-auto-flow: column;
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid var(--color-base-300);
+    border-radius: 6px;
+    background: var(--color-base-75);
+  }
+  .st-seg > button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 10px;
+    border-radius: 4px;
+    color: var(--st-muted);
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      background-color 120ms ease,
+      color 120ms ease;
+  }
+  .st-seg > button:hover:not(:disabled) {
+    background: var(--color-base-200);
+    color: var(--color-base-content);
+  }
+  .st-seg > button[aria-pressed='true'] {
+    background: var(--color-base-300);
+    color: var(--color-base-content);
+  }
+  .st-seg > button:disabled {
+    cursor: not-allowed;
+  }
+
+  .st-toggle {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+    min-height: 36px;
+    color: var(--color-base-content);
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .st-toggle:disabled {
+    cursor: not-allowed;
+  }
+  .st-switch {
+    position: relative;
+    flex: none;
+    width: 36px;
+    height: 20px;
+    border-radius: 10px;
+    background: var(--color-base-400);
+    transition: background-color 120ms ease;
+  }
+  .st-switch::after {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 16px;
+    height: 16px;
+    border-radius: 8px;
+    background: var(--st-faint);
+    content: '';
+    transition:
+      transform 120ms ease,
+      background-color 120ms ease;
+  }
+  /* On is neutral ink, not the brand accent: emerald is for actions. */
+  .st-toggle[aria-checked='true'] .st-switch {
+    background: var(--color-base-content);
+  }
+  .st-toggle[aria-checked='true'] .st-switch::after {
+    background: #101018;
+    transform: translateX(16px);
+  }
+
+  .st-tab {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    height: 44px;
+    padding: 0 14px;
+    border-bottom: 2px solid transparent;
+    color: var(--st-muted);
+    font-size: 14px;
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      color 120ms ease,
+      border-color 120ms ease;
+  }
+  .st-tabs-scroll {
+    scrollbar-width: none;
+  }
+  .st-tabs-scroll::-webkit-scrollbar {
+    display: none;
+  }
+  .st-tab:hover {
+    color: var(--color-base-content);
+  }
+  .st-tab[aria-selected='true'] {
+    border-bottom-color: var(--color-base-content);
+    color: var(--color-base-content);
+  }
+
+  .st-swatch {
+    flex: none;
+    width: 28px;
+    height: 28px;
+    border: 1px solid var(--color-base-400);
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .st-swatch:hover {
+    border-color: var(--st-faint);
+  }
+  .st-swatch[aria-pressed='true'] {
+    outline: 2px solid var(--color-base-content);
+    outline-offset: 2px;
+  }
+
+  .studio-root fieldset:disabled {
+    opacity: 0.45;
+  }
+}
