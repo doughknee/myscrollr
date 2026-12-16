@@ -372,17 +372,17 @@ export default function ScrollrTicker({
       const tickerSource = TICKER_SOURCES[effectiveSource];
       if (!tickerSource) continue;
 
+      // Studio edits refresh visible slot payloads in place while keeping
+      // slot membership frozen so rotating chips never swap mid-capture.
+      rotationMemoRef.current.refreshInPlace =
+        document.documentElement.dataset.source === "studio";
       const ctx: TickerContext = {
         tab,
         source: effectiveSource,
         dashboard,
         widgetDisplay,
         cycles,
-        // Studio edits are immediate, including a score change while the
-        // chip is visible. Keep the normal freeze-until-offscreen for feeds.
-        rotationMemo: document.documentElement.dataset.source === "studio"
-          ? undefined
-          : rotationMemoRef.current,
+        rotationMemo: rotationMemoRef.current,
         pinnedSubjects,
         onChipClick,
       };

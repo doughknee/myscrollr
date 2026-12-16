@@ -52,12 +52,21 @@ export function SectionHeader({
   children?: ReactNode
 }) {
   return (
-    <div className="mb-4 flex min-h-9 flex-wrap items-center gap-x-4 gap-y-2">
-      <h2 className="text-base font-bold tracking-tight">{title}</h2>
-      {detail && <p className="text-[13px] text-base-content/70">{detail}</p>}
-      <div className="ml-auto flex flex-wrap items-center gap-2">
-        {children}
+    <div className="mb-3 flex flex-col gap-1 sm:mb-4">
+      <div className="flex min-h-9 flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+          <h2 className="text-base font-bold tracking-tight">{title}</h2>
+          {detail && (
+            <p className="hidden text-[13px] text-base-content/70 sm:block">
+              {detail}
+            </p>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">{children}</div>
       </div>
+      {detail && (
+        <p className="text-[13px] text-base-content/70 sm:hidden">{detail}</p>
+      )}
     </div>
   )
 }

@@ -58,7 +58,9 @@ export function ExportKitPanel({
   onDownloadPack: () => void
 }) {
   const { look, stage, games, headlines, stocks } = state
-  const [busy, setBusy] = useState('')
+  const [busyFiles, setBusyFiles] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  )
   const palette = useMemo(
     () =>
       withContrast(
@@ -118,14 +120,22 @@ export function ExportKitPanel({
     scale: number,
     file: string,
   ) {
-    setBusy(file)
+    setBusyFiles((prev) => {
+      const next = new Set(prev)
+      next.add(file)
+      return next
+    })
     try {
       saveFile(await svgToPng(svg, width, height, scale), file)
       notify(`${file} saved`)
     } catch {
       notify("That PNG couldn't be made. The SVG still works")
     } finally {
-      setBusy('')
+      setBusyFiles((prev) => {
+        const next = new Set(prev)
+        next.delete(file)
+        return next
+      })
     }
   }
   async function copy(text: string, said: string) {
@@ -216,7 +226,7 @@ export function ExportKitPanel({
                       key={scale}
                       type="button"
                       className="st-btn"
-                      disabled={busy === file}
+                      disabled={busyFiles.has(file)}
                       onClick={() =>
                         png(
                           bar(transparent),
@@ -273,7 +283,7 @@ export function ExportKitPanel({
                   type="button"
                   className="st-btn"
                   aria-label={`${chip.title} PNG 2×`}
-                  disabled={busy === chip.file + '@2x.png'}
+                  disabled={busyFiles.has(chip.file + '@2x.png')}
                   onClick={() =>
                     png(
                       chip.svg,

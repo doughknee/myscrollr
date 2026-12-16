@@ -57,4 +57,28 @@ describe("Studio bridge", () => {
       expect(host.deliver).toHaveBeenCalledWith("store://change", { key, value, resourceId: 1, exists: true });
     }
   });
+
+  it("rejects malformed dashboards, invalid pins, and out-of-range ticker speeds", () => {
+    const store = new Map<string, unknown>([
+      ["scrollr:settings", { ticker: { tickerSpeed: 40 }, widgets: { pins: [] } }],
+    ]);
+    const host = { store, resourceId: 1, deliver: vi.fn(), setDashboard: vi.fn(), dataset: {} };
+    applyStudioSync(
+      {
+        type: "scrollr-studio:sync",
+        dashboard: { widgets: [{}], preferences: {}, data: { sports: [null], finance: "bad" } },
+        settings: {
+          ticker: { tickerSpeed: 1e9 },
+          widgets: { pins: [null, { widget: "sports_nfl" }] },
+        },
+      },
+      host,
+    );
+    expect(host.setDashboard).not.toHaveBeenCalled();
+    expect(store.get("scrollr:settings")).toEqual({
+      appearance: {},
+      ticker: { tickerSpeed: 40 },
+      widgets: { pins: [] },
+    });
+  });
 });

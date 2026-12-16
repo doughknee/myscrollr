@@ -297,7 +297,7 @@ function Workstation({ boot }: { boot: Boot }) {
         <div
           role="tablist"
           aria-label="Editor"
-          className="mb-5 grid grid-cols-3 border-b border-base-300 md:grid-cols-6"
+          className="st-tabs-scroll mb-4 flex overflow-x-auto border-b border-base-300 md:grid md:grid-cols-6"
         >
           {TABS.map((item) => (
             <button

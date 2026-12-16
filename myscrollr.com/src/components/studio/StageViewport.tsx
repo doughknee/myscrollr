@@ -121,10 +121,10 @@ export function StageViewport({
         />
       </div>
       {!clean && (
-        <p className="absolute right-2 bottom-1.5 rounded bg-black/60 px-1.5 py-0.5 font-mono text-xs text-white tabular-nums">
+        <p className="pointer-events-none absolute top-1.5 right-3 rounded bg-black/65 px-1.5 py-0.5 font-mono text-[11px] text-white/90 tabular-nums sm:right-4">
           {barWidth} × {BAR_HEIGHT}
           {stage.scale !== 1 && ` at ${stage.scale}×`}
-          {shown < 1 && `, shown at ${Math.round(shown * 100)}%`}
+          {shown < 1 && `, ${Math.round(shown * 100)}%`}
         </p>
       )}
       {children}

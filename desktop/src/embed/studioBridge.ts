@@ -16,6 +16,32 @@ export function fromController(event: MessageEvent, host: Window): boolean {
     (event.source === host.parent || event.source === host.opener);
 }
 
+function isWidgetPin(value: unknown): boolean {
+  if (!record(value)) return false;
+  if (typeof value.widget !== "string" || value.widget.length === 0) return false;
+  if (typeof value.subject !== "string" || value.subject.length === 0) return false;
+  if (value.side !== "left" && value.side !== "right") return false;
+  if (value.row !== undefined && (typeof value.row !== "number" || !Number.isInteger(value.row))) return false;
+  return true;
+}
+
+function isValidStudioDashboard(value: unknown): value is EmbedDashboard {
+  if (!record(value) || !record(value.data) || !Array.isArray(value.widgets) || !record(value.preferences)) {
+    return false;
+  }
+  const widgetsOk = value.widgets.every(
+    (w) => record(w) && typeof w.widget_type === "string" && w.widget_type.length > 0,
+  );
+  if (!widgetsOk) return false;
+  for (const key of ["sports", "finance", "rss"] as const) {
+    const slice = value.data[key];
+    if (slice !== undefined && (!Array.isArray(slice) || !slice.every(record))) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // Only merge the documented sections. Arrays are replacements, including [].
 export function mergeStudioSettings(previous: unknown, patch: Row) {
   const base = record(previous) ? previous : {};
@@ -31,6 +57,7 @@ export function mergeStudioSettings(previous: unknown, patch: Row) {
   };
   const bool = (v: unknown) => typeof v === "boolean";
   const strings = (v: unknown) => Array.isArray(v) && v.every((entry) => typeof entry === "string");
+  const pins = (v: unknown) => Array.isArray(v) && v.every(isWidgetPin);
   const appearance = section("appearance", {
     themeFamily: isThemeFamily, themeMode: isThemeMode, highContrast: bool,
   });
@@ -43,12 +70,12 @@ export function mergeStudioSettings(previous: unknown, patch: Row) {
   }
   const ticker = section("ticker", {
     showTicker: bool, pageControls: bool,
-    tickerSpeed: (v) => typeof v === "number" && Number.isFinite(v) && v > 0,
+    tickerSpeed: (v) => typeof v === "number" && Number.isFinite(v) && v >= 10 && v <= 200,
     scrollMode: (v) => v === "pages" || v === "continuous",
     onHover: (v) => v === "keep" || v === "slow" || v === "pause",
   });
   const widgets = section("widgets", {
-    enabledWidgets: strings, widgetsOnTicker: strings, pins: Array.isArray,
+    enabledWidgets: strings, widgetsOnTicker: strings, pins,
   });
   return { ...base, appearance, ticker, widgets };
 }
@@ -71,9 +98,8 @@ export function applyStudioSync(message: unknown, host: StudioHost) {
     deliver("store://change", { resourceId, key, value, exists: true });
   }
 
-  if (record(dashboard) && record(dashboard.data) && Array.isArray(dashboard.widgets)
-      && dashboard.widgets.every(record) && record(dashboard.preferences)) {
-    host.setDashboard(dashboard as unknown as EmbedDashboard);
+  if (isValidStudioDashboard(dashboard)) {
+    host.setDashboard(dashboard);
     deliver("dashboard:snapshot", dashboard);
   }
   if (record(settings)) {

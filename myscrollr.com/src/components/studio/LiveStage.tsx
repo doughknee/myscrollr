@@ -6,7 +6,16 @@
  * remounted, so the ticker keeps its place when the mode flips.
  */
 
-import { Moon, Sun, TrendingUp, X, Zap } from 'lucide-react'
+import { useState } from 'react'
+import {
+  ChevronDown,
+  Moon,
+  SlidersHorizontal,
+  Sun,
+  TrendingUp,
+  X,
+  Zap,
+} from 'lucide-react'
 import { BACKDROPS, StageViewport, backdropStyle } from './StageViewport'
 import { Segmented, Toggle } from './controls'
 import type { RefObject } from 'react'
@@ -80,6 +89,7 @@ export function LiveStage({
   cueDelay: boolean
   onCueDelay: (on: boolean) => void
 }) {
+  const [framingOpen, setFramingOpen] = useState(false)
   const { look, stage } = state
   const palette = getThemePalette(look.themeFamily, look.themeMode)
   const setStage = (change: Partial<StudioState['stage']>) =>
@@ -93,8 +103,33 @@ export function LiveStage({
       aria-label="Live stage"
       className="border-b border-base-300 bg-base-100"
     >
-      <div className="flex flex-wrap items-center gap-x-6 gap-y-2 px-3 py-2 sm:px-4">
-        <div className="flex items-center gap-3">
+      <div className="flex items-center justify-between px-3 py-1.5 sm:hidden">
+        <button
+          type="button"
+          className="st-btn st-btn-quiet h-8 px-2 text-xs"
+          aria-expanded={framingOpen}
+          onClick={() => setFramingOpen((open) => !open)}
+        >
+          <SlidersHorizontal size={14} aria-hidden="true" />
+          Stage framing
+          <ChevronDown
+            size={14}
+            aria-hidden="true"
+            className={`transition-transform ${framingOpen ? 'rotate-180' : ''}`}
+          />
+        </button>
+        <BackdropSwatches
+          value={stage.backdrop}
+          palette={palette}
+          onChange={setBackdrop}
+        />
+      </div>
+      <div
+        className={`${
+          framingOpen ? 'flex' : 'hidden'
+        } flex-wrap items-center gap-x-6 gap-y-2 px-3 py-2 sm:flex sm:px-4`}
+      >
+        <div className="hidden items-center gap-3 sm:flex">
           <span className="st-label">Backdrop</span>
           <BackdropSwatches
             value={stage.backdrop}
@@ -102,11 +137,11 @@ export function LiveStage({
             onChange={setBackdrop}
           />
         </div>
-        <div className="flex items-center gap-3">
+        <div className="hidden items-center gap-3 sm:flex">
           <span className="st-label">Width</span>
           <Segmented
             label="Stage width"
-            className="font-mono tabular-nums"
+            className="tabular-nums"
             value={fit ? 0 : stage.width}
             options={[
               { value: 0, label: 'Fit' },
@@ -122,7 +157,7 @@ export function LiveStage({
           <span className="st-label">Scale</span>
           <Segmented
             label="Stage scale"
-            className="font-mono tabular-nums"
+            className="tabular-nums"
             value={stage.scale}
             options={[1, 1.5, 2].map((scale) => ({
               value: scale,
@@ -133,8 +168,8 @@ export function LiveStage({
         </div>
       </div>
 
-      {/* The reserved box keeps the page still while the bar fills the window. */}
-      <div className="relative h-40">
+      {/* Tight monitor band: centers the 64px bar cleanly with minimal dead space. */}
+      <div className="relative h-24 sm:h-28">
         <StageViewport
           src={src}
           frame={frame}
@@ -156,11 +191,11 @@ export function LiveStage({
                 </button>
                 <button
                   type="button"
-                  className="st-btn st-btn-strong rounded-full"
+                  className="st-btn rounded-full"
                   disabled={!flashTeam}
                   onClick={onFlash}
                 >
-                  <Zap size={16} aria-hidden="true" />
+                  <Zap size={16} aria-hidden="true" className="text-primary" />
                   Fire Cue
                 </button>
                 <div className="px-3">
@@ -176,38 +211,40 @@ export function LiveStage({
         </StageViewport>
       </div>
 
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2 sm:px-4">
-        <button
-          type="button"
-          className="st-btn st-btn-strong"
-          disabled={!flashTeam}
-          title={
-            flashTeam
-              ? `${flashTeam} score 3`
-              : 'Set a game to Live to flash a score'
-          }
-          onClick={onFlash}
-        >
-          <Zap size={16} aria-hidden="true" />
-          Quick Score Flash
-        </button>
-        <Toggle
-          label="3s delay"
-          title="Count down 3 seconds before a score changes"
-          checked={cueDelay}
-          onChange={onCueDelay}
-        />
-        <button
-          type="button"
-          className="st-btn"
-          disabled={!state.stocks.length}
-          title="Move every price a little"
-          onClick={onTick}
-        >
-          <TrendingUp size={16} aria-hidden="true" />
-          Tick Markets
-        </button>
-        <div className="ml-auto flex flex-wrap items-center gap-x-3 gap-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3 py-2 sm:px-4">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <button
+            type="button"
+            className="st-btn"
+            disabled={!flashTeam}
+            title={
+              flashTeam
+                ? `${flashTeam} score 3`
+                : 'Set a game to Live to flash a score'
+            }
+            onClick={onFlash}
+          >
+            <Zap size={15} aria-hidden="true" className="text-primary" />
+            Quick Score Flash
+          </button>
+          <Toggle
+            label="3s delay"
+            title="Count down 3 seconds before a score changes"
+            checked={cueDelay}
+            onChange={onCueDelay}
+          />
+          <button
+            type="button"
+            className="st-btn"
+            disabled={!state.stocks.length}
+            title="Move every price a little"
+            onClick={onTick}
+          >
+            <TrendingUp size={15} aria-hidden="true" />
+            Tick Markets
+          </button>
+        </div>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           <Segmented
             label="Motion"
             value={look.scrollMode}

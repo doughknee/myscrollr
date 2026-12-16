@@ -10,6 +10,12 @@
   background-image: none;
 }
 
+/* Lock /studio strictly to two typefaces (Plus Jakarta Sans + IBM Plex Mono)
+   so Archivo from the marketing site never leaks onto headings or skip links. */
+:root:has(.studio-root) {
+  --font-display: 'Plus Jakarta Sans', system-ui, sans-serif;
+}
+
 .studio-root {
   --color-base-75: #101018;
   --color-base-100: #141420;
@@ -258,9 +264,11 @@
 
   .st-tab {
     display: flex;
+    flex: none;
     align-items: center;
     justify-content: center;
     height: 44px;
+    padding: 0 14px;
     border-bottom: 2px solid transparent;
     color: var(--st-muted);
     font-size: 14px;
@@ -270,6 +278,12 @@
     transition:
       color 120ms ease,
       border-color 120ms ease;
+  }
+  .st-tabs-scroll {
+    scrollbar-width: none;
+  }
+  .st-tabs-scroll::-webkit-scrollbar {
+    display: none;
   }
   .st-tab:hover {
     color: var(--color-base-content);
