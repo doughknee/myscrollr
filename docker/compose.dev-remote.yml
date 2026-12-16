@@ -7,7 +7,7 @@
 # Docker at all:  make setup DEV_API=remote
 #
 # What it is:
-#   - the SAME production runtime images deploy.yml pushes to DOCR (pulled,
+#   - the SAME production runtime images deploy.yml pushes to GHCR (pulled,
 #     never built — the box is small and already runs Sequin + Logto);
 #   - its own Postgres 16 and Redis, on their own volumes, sharing nothing with
 #     production;
@@ -23,7 +23,7 @@
 #   POSTGRES_PASSWORD   (required)
 #   ENCRYPTION_KEY      (required; must be the same for core and the ingesters)
 # Non-secret settings (all optional, defaults below) are overridable the same way:
-#   DOCR_REGISTRY, CORE_API_TAG, FINANCE_TAG, SPORTS_TAG, RSS_TAG
+#   GHCR_REGISTRY (or legacy DOCR_REGISTRY), CORE_API_TAG, FINANCE_TAG, SPORTS_TAG, RSS_TAG
 #       image tags; default `latest`, or pin a deploy.yml tag such as
 #       sha-<short>-<run>-1
 #   LOGTO_URL, LOGTO_JWKS_URL, LOGTO_EXTENSION_APP_ID (the DESKTOP app),
@@ -36,9 +36,10 @@
 # the FQDN to `core-api` (port 8080) in its own UI/API.
 #
 # Operating it (Coolify app `scrollr-dev-api`, project "Scrollr Infra"):
-#   - Prerequisite: the Coolify host must be logged in to DOCR read-only
-#     (`docker login registry.digitalocean.com`, run once in the server terminal
-#     with a read-only DOCR token). Without it every pull is a 401.
+#   - Prerequisite: if the GHCR packages are private, log the Coolify host in
+#     to GHCR read-only (`docker login ghcr.io`, run once in the server terminal
+#     with a `read:packages` token). Once the packages are public, pulls succeed
+#     anonymously.
 #   - Refresh: redeploy the app in Coolify. `pull_policy: always` re-pulls
 #     `latest`; volumes (and so the seeded, moved data) survive.
 #   - Full reset: delete the app's volumes, then redeploy (it re-seeds).
@@ -90,7 +91,7 @@ services:
       retries: 12
 
   core-api:
-    image: ${DOCR_REGISTRY:-registry.digitalocean.com/scrollr}/core-api:${CORE_API_TAG:-latest}
+    image: ${GHCR_REGISTRY:-${DOCR_REGISTRY:-ghcr.io/doughknee/scrollr}}/core-api:${CORE_API_TAG:-latest}
     pull_policy: always
     restart: unless-stopped
     environment:
@@ -135,7 +136,7 @@ services:
 
   finance-service:
     <<: *rust-ingester
-    image: ${DOCR_REGISTRY:-registry.digitalocean.com/scrollr}/finance-service:${FINANCE_TAG:-latest}
+    image: ${GHCR_REGISTRY:-${DOCR_REGISTRY:-ghcr.io/doughknee/scrollr}}/finance-service:${FINANCE_TAG:-latest}
     environment:
       <<: *rust-env
       PORT: "3001"
@@ -143,7 +144,7 @@ services:
 
   sports-service:
     <<: *rust-ingester
-    image: ${DOCR_REGISTRY:-registry.digitalocean.com/scrollr}/sports-service:${SPORTS_TAG:-latest}
+    image: ${GHCR_REGISTRY:-${DOCR_REGISTRY:-ghcr.io/doughknee/scrollr}}/sports-service:${SPORTS_TAG:-latest}
     environment:
       <<: *rust-env
       PORT: "3002"
@@ -151,7 +152,7 @@ services:
 
   rss-service:
     <<: *rust-ingester
-    image: ${DOCR_REGISTRY:-registry.digitalocean.com/scrollr}/rss-service:${RSS_TAG:-latest}
+    image: ${GHCR_REGISTRY:-${DOCR_REGISTRY:-ghcr.io/doughknee/scrollr}}/rss-service:${RSS_TAG:-latest}
     environment:
       <<: *rust-env
       PORT: "3004"

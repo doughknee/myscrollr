@@ -579,6 +579,27 @@ func RouteToRecordOwner(record map[string]interface{}, field string, payload []b
 	}
 }
 
+// EntitlementChangedPayload is the SSE message that tells a user's apps
+// their paid access changed (a purchase, a cancellation, a trial starting or
+// ending). It has the CDC envelope shape so every client's SSE parser takes
+// it; the desktop reacts to table "entitlement" by refreshing its token, and
+// a client that does not know the table ignores it. It names no account:
+// the topic already addresses one user.
+var EntitlementChangedPayload = []byte(`{"data":[{"action":"update","record":{},"changes":{},"metadata":{"table_name":"entitlement"}}]}`)
+
+// PublishEntitlementChanged pushes EntitlementChangedPayload to every SSE
+// stream the user holds, on whichever replica holds it, so an upgrade shows
+// up in the app within seconds instead of at the next poll. Best effort: a
+// failed publish only means the app finds out at its next poll.
+func PublishEntitlementChanged(userID string) {
+	if userID == "" || platform.Rdb == nil {
+		return
+	}
+	if err := platform.PublishRaw(platform.TopicPrefixCore+userID, EntitlementChangedPayload); err != nil {
+		log.Printf("[EventHub] entitlement publish failed for %s: %v", platform.HashUserSub(userID), err)
+	}
+}
+
 // TopicForRSSFeed returns the topic channel for an RSS feed URL.
 // Uses FNV-1a hash because RSS URLs can contain characters that break
 // Redis channel patterns (:, *, ?).

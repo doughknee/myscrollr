@@ -10,7 +10,7 @@
  *
  * Reuses the extension's Logto app (public PKCE client).
  */
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./lib/invoke";
 import { listen } from "@tauri-apps/api/event";
 import {
   getStore,
@@ -21,6 +21,7 @@ import {
 } from "./lib/store";
 import { ownsSharedConnection } from "./lib/windowRole";
 import { openExternal } from "./lib/openExternal";
+import { reportFailure, reportHttpFailure } from "./lib/failureReports";
 import { fetchWithTimeout } from "./api/fetchWithTimeout";
 
 // ── Constants ────────────────────────────────────────────────────
@@ -427,7 +428,7 @@ export const TIER_LABELS: Record<SubscriptionTier, string> = {
   super_user: "Super User",
 };
 
-function extractTierFromJwt(accessToken: string): SubscriptionTier {
+export function extractTierFromJwt(accessToken: string): SubscriptionTier {
   const payload = decodeJwtPayload(accessToken);
   if (!payload) return "free";
 
@@ -871,6 +872,7 @@ async function doRefreshViaRust(
   refused?: string,
 ): Promise<string | null> {
   const gen = signOutGen;
+  let receivedSession = false;
   try {
     const result = await invoke<TauriAuthRefreshResult>("auth_refresh_tokens", {
       apiBase: API_RESOURCE,
@@ -880,6 +882,7 @@ async function doRefreshViaRust(
     if (gen !== signOutGen) return null;
 
     if (result.status === "ok") {
+      receivedSession = true;
       tauriSession = result.session;
       refreshFailureCount = 0;
       await setStorePersisted(STORAGE_KEY, buildAuthMetadata(result.session));
@@ -897,9 +900,19 @@ async function doRefreshViaRust(
       return null;
     }
 
-    // Transient error (429, 5xx, network): preserve session for retry.
+    // Rust resolves transient failures (including 429) instead of rejecting.
+    // Read only its fixed status prefix; the rest can contain the OAuth body.
+    const status = /^(?:Token refresh failed: )?(\d{3})\b/.exec(result.message);
+    if (status || result.message.startsWith("network error:") || result.message.startsWith("invalid refresh JSON:")) {
+      reportHttpFailure(result, "/extension/token/refresh", "POST",
+        status ? Number(status[1]) : result.message.startsWith("network error:") ? 0 : 200);
+    } else {
+      reportFailure(result, "auth-refresh", "auth_refresh_tokens");
+    }
     return null;
   } catch (err) {
+    // A rejected auth_refresh_tokens was already reported by invoke.
+    if (receivedSession) reportFailure(err, "auth-refresh", "save_session");
     console.warn("[Scrollr] Native token refresh failed:", err);
     return null;
   }
@@ -934,8 +947,10 @@ async function doRefresh(refreshToken: string): Promise<string | null> {
   }
 
   const gen = signOutGen;
+  let receivedTokens = false;
   try {
     const tokenRes = await refreshTokenRequest(refreshToken);
+    receivedTokens = true;
     // Signed out while the answer was on its way: writing it back would
     // sign the user in again (D2-6).
     if (gen !== signOutGen) return null;
@@ -964,6 +979,8 @@ async function doRefresh(refreshToken: string): Promise<string | null> {
     await saveAuth(authState);
     return authState.accessToken;
   } catch (err) {
+    // The request itself is covered by fetchWithTimeout.
+    if (receivedTokens) reportFailure(err, "auth-refresh", "save_session");
     // Only clear auth if Logto said the refresh token is dead: a 400/401
     // naming `invalid_grant` (expired, revoked, already used; matched
     // anywhere in the body, so `"error"` or Logto's `"code":"oidc.…"` both

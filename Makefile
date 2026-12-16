@@ -138,7 +138,7 @@ shell: ##iterate: Open a shell in a service, svc=core-api
 # (each section of the file names its own). Host Go when there is one,
 # otherwise the same image the backend runs on; GITHUB_TOKEN is optional.
 kb: ##iterate: Regenerate the support knowledge base (api/internal/support/kb)
-	@if command -v go >/dev/null 2>&1; then cd api && go run ./cmd/kbgen; 	else MSYS_NO_PATHCONV=1 docker run --rm -v "$(CURDIR):/src" -v scrollr-gomodcache:/go/pkg/mod -w /src/api -e GITHUB_TOKEN golang:1.25-alpine go run ./cmd/kbgen; fi
+	@if command -v go >/dev/null 2>&1; then cd api && go run ./cmd/kbgen; 	else MSYS_NO_PATHCONV=1 docker run --rm -v "$(CURDIR):/src" -v scrollr-gomodcache:/go/pkg/mod -w /src/api -e GITHUB_TOKEN golang:1.26.12-alpine go run ./cmd/kbgen; fi
 
 # ── Reset ────────────────────────────────────────────────────────────
 reset: ##reset: Stop and wipe the database, Redis and build caches

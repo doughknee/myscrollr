@@ -82,16 +82,10 @@ func (s *Server) Setup() {
 
 // setupMiddleware attaches security headers, CORS, and rate limiting.
 func (s *Server) setupMiddleware() {
-	// Sentry middleware MUST be first so panics from anything below it are
-	// captured. WaitForDelivery=false keeps requests off the Sentry HTTP
-	// path. Repanic=true lets Fiber's built-in recover see panics too, so
-	// the error response still reaches the client.
+	// Install the request hub first, then sanitize it before any handlers run.
 	if os.Getenv("SENTRY_DSN") != "" {
-		s.App.Use(sentryfiber.New(sentryfiber.Options{
-			Repanic:         true,
-			WaitForDelivery: false,
-			Timeout:         2 * time.Second,
-		}))
+		s.App.Use(sentryfiber.New(sentryfiber.Options{Repanic: true}))
+		s.App.Use(reportHTTPFailures)
 	}
 
 	// Request counters (REL-271). Placed above everything below it so it sees
@@ -360,6 +354,10 @@ func (s *Server) setupRoutes() {
 	s.App.Put("/users/me/subscription/plan", platform.LogtoAuth, billing.HandleChangePlan)
 	s.App.Post("/users/me/subscription/cancel", platform.LogtoAuth, billing.HandleCancelSubscription)
 	s.App.Post("/users/me/subscription/portal", platform.LogtoAuth, billing.HandleCreatePortalSession)
+	// v1.9.0 conversion: one-click checkout from the desktop, and the
+	// cardless 14-day Unlimited trial.
+	s.App.Post("/users/me/subscription/desktop-checkout", platform.LogtoAuth, billing.RefuseWhileDeletionPending, billing.HandleDesktopCheckout)
+	s.App.Post("/users/me/trial/start", platform.LogtoAuth, billing.RefuseWhileDeletionPending, billing.HandleStartTrial)
 
 	// Account self-service: profile (name/email) + password reset email
 	s.App.Put("/users/me/profile", platform.LogtoAuth, accounts.HandleUpdateProfile)

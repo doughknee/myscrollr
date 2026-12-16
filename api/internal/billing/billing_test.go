@@ -1,8 +1,12 @@
 package billing
 
 import (
+	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
+
+	"github.com/gofiber/fiber/v2"
 )
 
 func TestPlanFromPriceID(t *testing.T) {
@@ -13,8 +17,11 @@ func TestPlanFromPriceID(t *testing.T) {
 	os.Setenv("STRIPE_PRICE_PRO_ANNUAL", "price_pro_annual")
 	os.Setenv("STRIPE_PRICE_ULTIMATE_MONTHLY", "price_ultimate_monthly")
 	os.Setenv("STRIPE_PRICE_ULTIMATE_ANNUAL", "price_ultimate_annual")
+	os.Setenv("STRIPE_PRICE_LEGACY_MONTHLY", "price_legacy_monthly")
+	os.Setenv("STRIPE_PRICE_LEGACY_ANNUAL", "price_legacy_annual")
 	defer func() {
 		for _, k := range []string{
+			"STRIPE_PRICE_LEGACY_MONTHLY", "STRIPE_PRICE_LEGACY_ANNUAL",
 			"STRIPE_PRICE_MONTHLY", "STRIPE_PRICE_ANNUAL", "STRIPE_PRICE_LIFETIME",
 			"STRIPE_PRICE_PRO_MONTHLY", "STRIPE_PRICE_PRO_ANNUAL",
 			"STRIPE_PRICE_ULTIMATE_MONTHLY", "STRIPE_PRICE_ULTIMATE_ANNUAL",
@@ -35,6 +42,9 @@ func TestPlanFromPriceID(t *testing.T) {
 		{"pro annual", "price_pro_annual", "pro_annual"},
 		{"ultimate monthly", "price_ultimate_monthly", "ultimate_monthly"},
 		{"ultimate annual", "price_ultimate_annual", "ultimate_annual"},
+		// Retired Uplink prices keep resolving to their plan for renewals.
+		{"legacy monthly", "price_legacy_monthly", "monthly"},
+		{"legacy annual", "price_legacy_annual", "annual"},
 		{"unknown price id", "unknown_price_id", "unknown"},
 		{"empty price id", "", "unknown"},
 	}
@@ -46,6 +56,37 @@ func TestPlanFromPriceID(t *testing.T) {
 				t.Errorf("planFromPriceID(%q) = %q, want %q", tc.priceID, got, tc.want)
 			}
 		})
+	}
+
+	// Only the two current Uplink prices can be bought. Everything else
+	// planFromPriceID recognises is for renewals of what people already hold.
+	purchasable := map[string]string{"price_monthly_123": "monthly", "price_annual_456": "annual"}
+	for _, tc := range tests {
+		plan, ok := purchasablePlan(tc.priceID)
+		want, wantOK := purchasable[tc.priceID]
+		if ok != wantOK || plan != want {
+			t.Errorf("purchasablePlan(%q) = (%q, %v), want (%q, %v)", tc.priceID, plan, ok, want, wantOK)
+		}
+	}
+}
+
+// With no price configured at all, an empty price ID must not match the
+// empty environment value and become purchasable.
+func TestPurchasablePlanWithNothingConfigured(t *testing.T) {
+	t.Setenv("STRIPE_PRICE_MONTHLY", "")
+	t.Setenv("STRIPE_PRICE_ANNUAL", "")
+	if plan, ok := purchasablePlan(""); ok {
+		t.Errorf(`purchasablePlan("") = (%q, true) with no prices configured, want refused`, plan)
+	}
+}
+
+func TestLifetimeSubscriptionResponse(t *testing.T) {
+	got := lifetimeSubscriptionResponse()
+	if got.Plan != "lifetime" || got.Status != "active" || !got.Lifetime {
+		t.Errorf("response = %+v, want plan lifetime, status active, lifetime true", got)
+	}
+	if got.Amount != 0 || got.Currency != "" || got.Interval != "" || got.CurrentPeriodEnd != nil || got.PendingDowngradePlan != "" {
+		t.Errorf("response = %+v, want no recurring billing details", got)
 	}
 }
 
@@ -175,10 +216,14 @@ func TestHasSubscriptionConflict(t *testing.T) {
 		{"active pro blocks", "pro_monthly", "active", false, "ultimate_monthly", true},
 		{"trialing blocks", "monthly", "trialing", false, "monthly", true},
 
+		// Past due is still a live Stripe subscription retrying its invoice:
+		// a second checkout would bill the account twice.
+		{"past_due blocks", "monthly", "past_due", false, "monthly", true},
+		{"past_due legacy plan blocks", "ultimate_annual", "past_due", false, "annual", true},
+
 		// Ended subscriptions don't block re-subscribing.
 		{"canceled does not block", "monthly", "canceled", false, "monthly", false},
-		{"canceling does not block", "pro_monthly", "canceling", false, "pro_monthly", false},
-		{"past_due does not block", "monthly", "past_due", false, "monthly", false},
+		{"canceling blocks", "pro_monthly", "canceling", false, "monthly", true},
 		{"none status does not block", "monthly", "none", false, "monthly", false},
 
 		// Lifetime IS permanent Ultimate (2026-07-02 repricing): there is
@@ -207,44 +252,32 @@ func TestHasSubscriptionConflict(t *testing.T) {
 	}
 }
 
-func TestHasLifetimeCheckoutConflict(t *testing.T) {
-	tests := []struct {
-		name           string
-		existingPlan   string
-		existingStatus string
-		isLifetime     bool
-		want           bool
-	}{
-		// Existing lifetime members can't buy lifetime again.
-		{"lifetime member blocks", "lifetime", "none", true, true},
-		{"lifetime member with stacked sub blocks", "ultimate_monthly", "active", true, true},
-
-		// Free users can always buy lifetime.
-		{"free plan", "free", "none", false, false},
-		{"free plan active status", "free", "active", false, false},
-		{"free plan trialing status", "free", "trialing", false, false},
-
-		// Active or trialing paid subscriptions block lifetime purchase —
-		// a trial converts to a paid subscription that would stack on lifetime.
-		{"active monthly blocks", "monthly", "active", false, true},
-		{"active annual blocks", "annual", "active", false, true},
-		{"trialing monthly blocks", "monthly", "trialing", false, true},
-		{"trialing pro blocks", "pro_monthly", "trialing", false, true},
-
-		// Ended subscriptions don't block buying lifetime.
-		{"canceled does not block", "monthly", "canceled", false, false},
-		{"canceling does not block", "annual", "canceling", false, false},
-		{"past_due does not block", "monthly", "past_due", false, false},
-		{"none status does not block", "monthly", "none", false, false},
+func TestSubscriptionConflictMessage(t *testing.T) {
+	if got := subscriptionConflictMessage("past_due"); !strings.Contains(got, "Update your payment method") {
+		t.Errorf("past_due message = %q, want it to send the customer to update their payment method", got)
 	}
+	if got := subscriptionConflictMessage("canceling"); !strings.Contains(got, "Resume it") {
+		t.Errorf("canceling message = %q, want it to send the customer to resume their subscription", got)
+	}
+	if got := subscriptionConflictMessage("active"); got != "You already have an active subscription" {
+		t.Errorf("active message = %q", got)
+	}
+}
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			got := hasLifetimeCheckoutConflict(tc.existingPlan, tc.existingStatus, tc.isLifetime)
-			if got != tc.want {
-				t.Errorf("hasLifetimeCheckoutConflict(%q, %q, %v) = %v, want %v",
-					tc.existingPlan, tc.existingStatus, tc.isLifetime, got, tc.want)
-			}
-		})
+// Lifetime is no longer sold: both purchase endpoints must refuse with 410
+// before touching Stripe or the database.
+func TestLifetimePurchaseEndpointsAreGone(t *testing.T) {
+	app := fiber.New()
+	app.Post("/checkout/lifetime", HandleCreateLifetimeCheckout)
+	app.Post("/checkout/payment-intent", HandleCreatePaymentIntent)
+
+	for _, path := range []string{"/checkout/lifetime", "/checkout/payment-intent"} {
+		resp, err := app.Test(httptest.NewRequest("POST", path, nil))
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		if resp.StatusCode != fiber.StatusGone {
+			t.Errorf("%s status = %d, want 410", path, resp.StatusCode)
+		}
 	}
 }

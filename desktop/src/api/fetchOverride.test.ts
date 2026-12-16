@@ -11,6 +11,7 @@
  * trample what callers already send, and it never leaks onto non-API fetches.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { registerFailureSink } from "../lib/failureReports";
 
 const tauriFetchMock = vi.fn();
 vi.mock("@tauri-apps/plugin-http", () => ({
@@ -33,7 +34,7 @@ function sentHeaders(): Headers {
 
 describe("fetchOverride user agent", () => {
   beforeEach(() => {
-    tauriFetchMock.mockReset();
+    tauriFetchMock.mockReset().mockResolvedValue(new Response());
     nativeFetch.mockReset();
   });
 
@@ -56,6 +57,23 @@ describe("fetchOverride user agent", () => {
     expect(headers.get("Authorization")).toBe("Bearer tok");
     expect(headers.get("Content-Type")).toBe("application/json");
     expect(headers.get("User-Agent")).toContain("Scrollr/1.6.1");
+  });
+
+  it("reports only API failures and preserves the response for the caller", async () => {
+    const report = vi.fn();
+    registerFailureSink(report);
+    try {
+      const response = new Response("secret", { status: 502 });
+      tauriFetchMock.mockResolvedValueOnce(response);
+      await expect(window.fetch(new Request(`${API_BASE}/dashboard?secret`))).resolves.toBe(response);
+      nativeFetch.mockResolvedValueOnce(response);
+      await window.fetch("https://example.com/dashboard");
+      expect(report).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        fingerprint: ["http-client", "GET", "/dashboard", "502"],
+      }));
+    } finally {
+      registerFailureSink(undefined);
+    }
   });
 
   it("does not overwrite a User-Agent the caller set", async () => {

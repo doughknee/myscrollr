@@ -14,7 +14,8 @@
  * that number on each screen so the user can match switch to glass.
  */
 import { Fragment, useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../../lib/invoke";
+import { toast } from "sonner";
 import { useTauriListener } from "../../hooks/useTauriListener";
 import {
   ActionRow,
@@ -142,6 +143,30 @@ export function IdentifyButton() {
 }
 
 /**
+ * v1.9.0: on Free, the bar on a second screen and "Fill this display" are
+ * Scrollr Uplink features. Nothing saved is ever taken away: a Free account that
+ * already has two screens, or a filled display, keeps them (and may turn
+ * them off); only turning a new one on is gated. With one screen on,
+ * picking another MOVES the bar there instead of adding it, so a Free bar
+ * can still live on any screen. With several already on (saved before),
+ * another one is blocked: moving would drop screens they kept.
+ */
+export function freeMonitorChoice(
+  on: Set<string>,
+  name: string,
+  checked: boolean,
+  locked: boolean,
+): "toggle" | "move" | "block" {
+  if (!locked || !checked || on.has(name)) return "toggle";
+  return on.size <= 1 ? "move" : "block";
+}
+
+/** Switching this display to Fill needs Scrollr Uplink (a filled one stays). */
+export function fillLocked(locked: boolean, pref: DisplayPreference): boolean {
+  return locked && pref.mode === "docked";
+}
+
+/**
  * The map plus one switch per screen. `chosen` is `window.tickerMonitors`
  * (names; empty means primary, so a fresh install shows the primary
  * switched on with nothing saved). The main window turns the pref into
@@ -152,12 +177,24 @@ export function MonitorsRows({
   onChange,
   displays = {},
   onDisplayChange,
+  freeTier = false,
+  onUpgrade,
+  upgradeLabel = "Upgrade",
+  onSeePlans,
 }: {
   chosen: string[];
   onChange: (names: string[]) => void;
   displays?: Record<string, DisplayPreference>;
   onDisplayChange?: (name: string, pref: DisplayPreference) => void;
+  /** Free tier: gate new screens and new Fill displays (see freeMonitorChoice). */
+  freeTier?: boolean;
+  onUpgrade?: () => void;
+  upgradeLabel?: string;
+  /** Open the Uplink plan page: the gate toasts' action. A setting click
+   *  never spends the one trial on its own, so the toast shows the plans. */
+  onSeePlans?: () => void;
 }) {
+  const seePlans = onSeePlans ? { label: "See Uplink", onClick: onSeePlans } : undefined;
   const monitors = useMonitors();
   const failures = usePlacementFailures();
   const [retrying, setRetrying] = useState(false);
@@ -198,12 +235,27 @@ export function MonitorsRows({
 
   // Save in detection order so the first ticker window's screen is
   // stable no matter which switch was flipped last.
-  const toggle = (name: string, checked: boolean) =>
+  const toggle = (name: string, checked: boolean) => {
+    const choice = freeMonitorChoice(on, name, checked, freeTier);
+    if (choice === "move") {
+      onChange([name]);
+      toast("Moved the bar to this screen. Show it on every screen with Scrollr Uplink.", {
+        action: seePlans,
+      });
+      return;
+    }
+    if (choice === "block") {
+      toast("More screens are part of Scrollr Uplink. Turn one off to use this screen instead.", {
+        action: seePlans,
+      });
+      return;
+    }
     onChange(
       monitors
         .filter((m) => (m.name === name ? checked : on.has(m.name)))
         .map((m) => m.name),
     );
+  };
 
   return (
     <Row id="tickerMonitors">
@@ -232,18 +284,30 @@ export function MonitorsRows({
                   <>
                     <SegmentedRow
                       label={`Display ${i + 1} mode`}
-                      description="Fill this display for a dedicated screen."
+                      description={
+                        fillLocked(freeTier, pref)
+                          ? "Fill this display for a dedicated screen. Part of Scrollr Uplink."
+                          : "Fill this display for a dedicated screen."
+                      }
                       value={pref.mode === "docked" ? "docked" : "fill"}
                       options={[
                         { value: "docked", label: "Docked" },
                         { value: "fill", label: "Fill this display" },
                       ]}
-                      onChange={(v) =>
+                      onChange={(v) => {
+                        if (v === "fill" && fillLocked(freeTier, pref)) {
+                          // A setting click must not spend the one trial:
+                          // say why, and offer the choice explicitly.
+                          toast("Fill this display is part of Scrollr Uplink.", {
+                            action: seePlans,
+                          });
+                          return;
+                        }
                         onDisplayChange(m.name, {
                           ...pref,
                           mode: v === "docked" ? "docked" : "grid",
-                        })
-                      }
+                        });
+                      }}
                     />
                     {pref.mode !== "docked" && (
                       <>
@@ -287,6 +351,15 @@ export function MonitorsRows({
               </Fragment>
             );
           })}
+          {freeTier && onUpgrade && (
+            <ActionRow
+              label="More screens with Scrollr Uplink"
+              description="Put the bar on every screen, or fill a display."
+              action={upgradeLabel}
+              tone="accent"
+              onClick={onUpgrade}
+            />
+          )}
         </RowList>
       </div>
     </Row>

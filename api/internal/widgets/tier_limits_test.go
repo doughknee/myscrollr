@@ -25,12 +25,10 @@ func TestDefaultTierLimits_Exact(t *testing.T) {
 		maxTickerRows          int
 		maxTickerCustomization bool
 	}{
-		// Per-feature depth caps retired 2026-07-02 — nil (unlimited) on every
-		// tier. Only max_widgets (slot lever) + ticker rows still vary.
-		{"free", intPtr(3), nil, nil, nil, nil, 1, false},
-		{"uplink", intPtr(6), nil, nil, nil, nil, 2, false},
-		{"uplink_pro", intPtr(12), nil, nil, nil, nil, 3, false},
-		{"uplink_ultimate", nil, nil, nil, nil, nil, 3, true},
+		{"free", intPtr(3), intPtr(10), nil, nil, nil, 1, false},
+		{"uplink", nil, intPtr(50), nil, nil, nil, 3, true},
+		{"uplink_pro", nil, intPtr(50), nil, nil, nil, 3, true},
+		{"uplink_ultimate", nil, intPtr(50), nil, nil, nil, 3, true},
 		{"super_user", nil, nil, nil, nil, nil, 3, true},
 	}
 
@@ -77,17 +75,19 @@ func TestTierLimitsJSONShape(t *testing.T) {
 	if !ok {
 		t.Fatal("uplink_ultimate missing from JSON")
 	}
-	if ult["symbols"] != nil {
-		t.Errorf("uplink_ultimate.symbols = %v (want null)", ult["symbols"])
+	if ult["symbols"] != float64(50) {
+		t.Errorf("uplink_ultimate.symbols = %v (want 50)", ult["symbols"])
 	}
-	// Depth caps are retired → null on every tier.
+	if got, ok := parsed["tiers"]["super_user"]["symbols"]; !ok || got != nil {
+		t.Errorf("super_user.symbols = %v (want explicit null)", got)
+	}
 	if ult["custom_feeds"] != nil {
 		t.Errorf("uplink_ultimate.custom_feeds = %v (want null)", ult["custom_feeds"])
 	}
 
 	free := parsed["tiers"]["free"]
-	if free["symbols"] != nil {
-		t.Errorf("free.symbols = %v (want null)", free["symbols"])
+	if free["symbols"] != float64(10) {
+		t.Errorf("free.symbols = %v (want 10)", free["symbols"])
 	}
 
 	// max_widgets must round-trip: a finite slot cap on free, null
@@ -125,10 +125,10 @@ func derefOr(p *int, fallback string) any {
 // handler renders into 403 bodies.
 func TestTierLimitError_UserFacingMessage(t *testing.T) {
 	e := &TierLimitError{
-		Tier: "free", WidgetType: "finance", Field: "symbols", Limit: 5, Got: 12,
+		Tier: "free", WidgetType: "finance_stocks", Field: "symbols", Limit: 10, Got: 12,
 	}
 	got := e.UserFacingMessage()
-	want := "Your Free plan allows 5 symbols; you tried to save 12."
+	want := "Your Free plan allows 10 symbols per watchlist. You tried to save 12. Upgrade to Uplink for up to 50."
 	if got != want {
 		t.Errorf("UserFacingMessage:\n got:  %q\n want: %q", got, want)
 	}

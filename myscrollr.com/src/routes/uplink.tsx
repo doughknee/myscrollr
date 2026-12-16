@@ -1,23 +1,32 @@
 import { ClientOnly, Link, createFileRoute } from '@tanstack/react-router'
 import { AnimatePresence, motion } from 'motion/react'
 import { AnimateNumber } from 'motion-plus/react'
-import { Suspense, lazy, useEffect, useMemo, useState } from 'react'
-import { AlertTriangle, CheckCircle2, Loader2, ShieldAlert } from 'lucide-react'
+import { Suspense, lazy, useEffect, useState } from 'react'
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  Loader2,
+  ShieldAlert,
+} from 'lucide-react'
 
+import type { ReactNode } from 'react'
 import type { SubscriptionStatus, TierLimitsResponse } from '@/api/client'
+import type { SubLookup, UplinkCta } from '@/lib/uplinkCta'
 import { seo } from '@/lib/seo'
 import { faqPage, organization, productOffers } from '@/lib/structured-data'
-import { EASE } from '@/lib/animations'
+import { EASE, riseIn } from '@/lib/animations'
 import { FALLBACK_LIMITS } from '@/lib/fallbackTierLimits'
+import { uplinkCta } from '@/lib/uplinkCta'
 import { useScrollrAuth } from '@/hooks/useScrollrAuth'
 import { useGetToken } from '@/hooks/useGetToken'
 import { billingApi, tierLimitsApi } from '@/api/client'
+import { reportCaught } from '@/lib/errorReport'
 import { Modal } from '@/components/Modal'
+import { UplinkCapabilityLab } from '@/components/billing/UplinkCapabilityLab'
 import {
   DeparturesRow,
-  PageHeader,
   SectionRow,
-  StepsGrid,
   TerminalContainer,
 } from '@/components/terminal'
 
@@ -29,26 +38,29 @@ const UPLINK_PRICE_IDS = {
   annual: import.meta.env.VITE_STRIPE_PRICE_ANNUAL || '',
 } as const
 
-const PRO_PRICE_IDS = {
-  monthly: import.meta.env.VITE_STRIPE_PRICE_PRO_MONTHLY || '',
-  annual: import.meta.env.VITE_STRIPE_PRICE_PRO_ANNUAL || '',
-} as const
-
-const ULTIMATE_PRICE_IDS = {
-  monthly: import.meta.env.VITE_STRIPE_PRICE_ULTIMATE_MONTHLY || '',
-  annual: import.meta.env.VITE_STRIPE_PRICE_ULTIMATE_ANNUAL || '',
-} as const
-
 type PlanKey = 'monthly' | 'annual'
-type TierKey = 'uplink' | 'pro' | 'ultimate'
 
-// Motion+ AnimateNumber rolls the per-tier monthly price when the
-// billing toggle flips (odometer-style digits instead of the old
-// useSpring text interpolation — motion-plus is in the bundle now for
-// the count-ups on / and /widgets). Fixed 2dp format keeps cent values
-// (9.99, 6.67) exact through the roll. This page is ClientOnly, so no
-// SSR wrapper is needed. The vertical-align nudge matches CountUp's:
-// the digit strips' internal line-height sags the inline-flex baseline.
+// ── Pricing ────────────────────────────────────────────────────
+
+const UPLINK_PRICING: Record<PlanKey, { price: number; perMonth: number }> = {
+  monthly: { price: 6.99, perMonth: 6.99 },
+  annual: { price: 59, perMonth: 4.92 },
+}
+
+const MONTHLY_LABEL = `$${UPLINK_PRICING.monthly.price}/MO`
+const ANNUAL_LABEL = `$${UPLINK_PRICING.annual.price}/YR`
+const ANNUAL_DISCOUNT = '-30%'
+// What a year of monthly billing costs over the annual plan.
+const ANNUAL_SAVINGS = (
+  UPLINK_PRICING.monthly.price * 12 -
+  UPLINK_PRICING.annual.price
+).toFixed(2)
+
+// Motion+ AnimateNumber rolls the monthly price when the billing switch
+// flips. Fixed 2dp format keeps cent values (6.99, 4.92) exact through the
+// roll. Client-only: the prerender passes the price as plain text instead.
+// The vertical-align nudge matches CountUp's: the digit strips' internal
+// line-height sags the inline-flex baseline.
 function AnimatedPrice({ value }: { value: number }) {
   return (
     <AnimateNumber
@@ -65,119 +77,652 @@ function AnimatedPrice({ value }: { value: number }) {
   )
 }
 
+// ── Free vs Uplink ledger ──────────────────────────────────────
+
+interface ComparisonRow {
+  label: string
+  /** null = not on this plan. */
+  free: string | null
+  uplink: string
+  /** Uplink gives more than Free on this row. */
+  uplinkUp?: boolean
+}
+
+// Older /tier-limits responses can still have null watchlist limits.
+function symbolLimit(limits: TierLimitsResponse, tier: 'free' | 'uplink') {
+  return limits.tiers[tier].symbols ?? FALLBACK_LIMITS.tiers[tier].symbols ?? 0
+}
+
+function freePageLimit(limits: TierLimitsResponse) {
+  return limits.tiers.free.max_widgets ?? 3
+}
+
+function buildComparison(limits: TierLimitsResponse): Array<ComparisonRow> {
+  return [
+    {
+      label: 'Widget pages on your bar',
+      free: `${freePageLimit(limits)} pages`,
+      uplink: 'Unlimited',
+      uplinkUp: true,
+    },
+    {
+      label: 'Symbols per watchlist',
+      free: String(symbolLimit(limits, 'free')),
+      uplink: String(symbolLimit(limits, 'uplink')),
+      uplinkUp: true,
+    },
+    {
+      label: 'Monitors',
+      free: 'Any 1 screen',
+      uplink: 'Every screen',
+      uplinkUp: true,
+    },
+    {
+      label: 'Fill This Display',
+      free: null,
+      uplink: 'Included',
+      uplinkUp: true,
+    },
+    {
+      label: 'Clock, Weather, themes & pinning',
+      free: 'Included',
+      uplink: 'Included',
+    },
+    {
+      label: 'Live updates',
+      free: 'Instant',
+      uplink: 'Instant',
+    },
+    {
+      label: 'Priority support & early access',
+      free: null,
+      uplink: 'Included',
+      uplinkUp: true,
+    },
+  ]
+}
+
+// ── Questions (also the faqPage JSON-LD) ───────────────────────
+
+function buildUplinkFAQ(
+  limits: TierLimitsResponse,
+): Array<{ question: string; answer: string }> {
+  return [
+    {
+      question: 'What are widgets and pages, and how many do I get?',
+      answer: `Each widget, such as NFL scores or a Stocks watchlist, takes one page on your bar. Free includes ${freePageLimit(limits)} pages. Uplink gives you unlimited pages. Clock and Weather sit on the edge and use no pages.`,
+    },
+    {
+      question: 'Can I run Scrollr on more than one monitor?',
+      answer:
+        'Free docks the bar on any one screen. Uplink puts it on every screen you choose, showing the same pages in sync. Uplink also includes Fill This Display, which turns a spare monitor into a full-screen board of live tiles.',
+    },
+    {
+      question: 'How many symbols fit in a watchlist?',
+      answer: `Each Stocks or Crypto watchlist holds up to ${symbolLimit(limits, 'free')} symbols on Free and ${symbolLimit(limits, 'uplink')} on Uplink. News feeds and sports scores have no cap on either plan. If your saved watchlist is already longer, you can keep it or shorten it.`,
+    },
+    {
+      question: 'How fast are live updates?',
+      answer:
+        'Every plan uses the same live streaming connection, so changes appear automatically when Scrollr receives them. Upstream timing, corrections, outages, and your connection can affect arrival time. Both plans get the same speed.',
+    },
+    {
+      question: 'What happens right after I upgrade, and if I cancel?',
+      answer:
+        'Scrollr Desktop unlocks on its own a few seconds after checkout, with no license key and no restart. You can cancel any time from the billing portal. If your checkout includes the 7-day free trial, your card is billed when it ends unless you cancel first. After you cancel, nothing is deleted: pages over the Free limit are paused until you come back, and Free stays free.',
+    },
+  ]
+}
+
 // Static JSON-LD source data for the /uplink route. Kept module-scope
 // so it serializes cleanly inside head() during prerender. Pricing
-// mirrors the in-file PRICING constant; widget counts mirror
-// FALLBACK_LIMITS.max_widgets — keep all three in sync.
-//
-// FAQ answers match what the visible FAQ shows on first paint
-// (buildUplinkFAQ reads FALLBACK_LIMITS before the API responds), so
-// Google's FAQPage rich-result policy holds: schema answer text matches
-// what crawlers see in the static HTML.
+// mirrors UPLINK_PRICING. The FAQ uses the same limits as first paint.
 const STATIC_TIERS = [
   {
     name: 'Uplink',
     description:
-      'Six widgets at once, priority support, and early access to new widgets.',
-    priceMonthly: 9.99,
-    priceAnnual: 79.99,
-  },
-  {
-    name: 'Pro',
-    description:
-      'Twelve widgets at once, priority support, and early access to new widgets.',
-    priceMonthly: 24.99,
-    priceAnnual: 199.99,
-  },
-  {
-    name: 'Ultimate',
-    description:
-      'Unlimited widgets at once, priority support, and early access to new widgets.',
-    priceMonthly: 49.99,
-    priceAnnual: 399.99,
+      'Unlimited widget pages, Fill This Display, the bar on every monitor, 50-symbol watchlists, priority support, and early builds.',
+    priceMonthly: UPLINK_PRICING.monthly.price,
+    priceAnnual: UPLINK_PRICING.annual.price,
   },
 ]
 
-const STATIC_FAQ = [
+const STATIC_FAQ = buildUplinkFAQ(FALLBACK_LIMITS)
+
+// ── Hooks ──────────────────────────────────────────────────────
+
+function useTierLimits(): TierLimitsResponse {
+  const [limits, setLimits] = useState<TierLimitsResponse>(FALLBACK_LIMITS)
+  useEffect(() => {
+    let cancelled = false
+    tierLimitsApi
+      .get()
+      .then((data) => {
+        if (!cancelled) setLimits(data)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [])
+  return limits
+}
+
+// ── The page, as markup ────────────────────────────────────────
+//
+// One view for both renders. The prerender shows it in the signed-out
+// state with inert handlers, and UplinkPage shows it again with live auth
+// and billing state, so the HTML crawlers read is the page people see and
+// nothing jumps when the client takes over.
+
+const LABEL =
+  'm-0 font-mono text-xs font-normal uppercase tracking-[0.1em] text-base-content/70'
+
+const BULLETS = (
+  freeSymbols: number,
+  uplinkSymbols: number,
+): Array<[string, string]> => [
+  ['Unlimited widget pages', ' for sports, stocks, crypto and news together'],
+  ['Fill This Display', ' turns any monitor into a full-screen live grid'],
+  ['Every monitor', ' shows the same bar, in sync'],
+  [
+    `${uplinkSymbols} symbols per watchlist`,
+    `, up from ${freeSymbols} on Free`,
+  ],
+  ['Priority support & early builds', ', straight from the developer'],
+]
+
+const PROOF_CARDS = [
   {
-    question: 'What are widgets, and how many do I get?',
-    answer:
-      'Widgets are the building blocks of your ticker: MLB scores, a stocks watchlist, crypto prices, your news feed, and more. Each widget is a page on your bar, and your plan sets how many pages your bar has room for: 3 on Free, 6 on Uplink, 12 on Pro, and unlimited on Ultimate. Clock and Weather sit on the edge of the bar and are free. Each widget holds as much as you want inside it — track a hundred stocks in one Stocks widget and it is still one page.',
+    title: 'Instant unlock in Scrollr Desktop',
+    body: 'No license key, no restart. When checkout finishes, the desktop app gets a live update and unlocks within seconds.',
+    business: false,
   },
   {
-    question: 'How fast are live updates?',
-    answer:
-      'Every plan uses the same live streaming connection, so changes appear automatically when Scrollr receives them. Upstream timing, corrections, outages, and your connection can affect arrival time; there is no faster tier to buy.',
+    title: 'Your Free setup is never held hostage',
+    body: 'Cancel and nothing is deleted. Pages over the Free limit pause until you turn Uplink back on, and Free stays free forever.',
+    business: false,
   },
   {
-    question: 'Are there limits inside a widget?',
-    answer:
-      'No. Every plan holds unlimited items inside each widget: track 5 or 500 symbols in your Stocks widget, follow every source in your news feeds. Your plan only sets how many widgets run at once.',
-  },
-  {
-    question: 'What does early access include?',
-    answer:
-      'When a new widget or feature needs a test run before wide release, paid tiers see it first. It is situational rather than constant (some releases ship to everyone at once), but when an early build exists, you get it, and your feedback shapes what ships.',
-  },
-  {
-    question: 'Is the app different on paid plans?',
-    answer:
-      'No. Every tier is the same app with the same widgets and the same features. Paying changes how many widgets run at once, not what the app can do.',
+    title: 'Running office TVs or team wallboards?',
+    body: 'Scrollr for Business is set up for shared screens in offices, bars and venues.',
+    business: true,
   },
 ]
 
-function UplinkPrerender() {
+interface UplinkViewProps {
+  limits: TierLimitsResponse
+  billingPeriod: PlanKey
+  onBillingPeriod: (plan: PlanKey) => void
+  /** The per-month price digits, without the dollar sign. */
+  price: ReactNode
+  cta: UplinkCta
+  /** Overrides the CTA's own label while something is in flight. */
+  ctaLabel?: string
+  ctaBusy?: boolean
+  onCta?: () => void
+  pastDue?: boolean
+  /** Set only for an account on a Stripe trial it can cancel. */
+  onCancelTrial?: () => void
+  trialCanceling?: boolean
+  /** Static prerender renders visible immediately (no opacity:0 initial state). */
+  staticRender?: boolean
+}
+
+function UplinkView({
+  limits,
+  billingPeriod,
+  onBillingPeriod,
+  price,
+  cta,
+  ctaLabel,
+  ctaBusy = false,
+  onCta,
+  pastDue = false,
+  onCancelTrial,
+  trialCanceling = false,
+  staticRender = false,
+}: UplinkViewProps) {
+  const [openFaq, setOpenFaq] = useState<number | null>(null)
+  const heroMotion = (step: number) =>
+    staticRender ? { initial: false as const } : riseIn(step)
+
+  const freePages = freePageLimit(limits)
+  const freeSymbols = symbolLimit(limits, 'free')
+  const uplinkSymbols = symbolLimit(limits, 'uplink')
+  const comparisonRows = buildComparison(limits)
+  const faq = buildUplinkFAQ(limits)
+  const periodLabel = billingPeriod === 'annual' ? ANNUAL_LABEL : MONTHLY_LABEL
+
+  const ctaNote =
+    cta.kind === 'lifetime'
+      ? ''
+      : cta.kind === 'manage'
+        ? cta.note
+        : cta.trial
+          ? `7 DAYS FREE, THEN ${periodLabel} · CANCEL IN ONE CLICK`
+          : `${periodLabel} · CANCEL ANYTIME`
+
   return (
-    <div>
-      <PageHeader
-        eyebrowLeft="UPLINK ／ PRICING"
-        eyebrowRight="LIVE UPDATES INCLUDED ON EVERY PLAN"
-        line1="Plans for more"
-        line2="widgets at once"
-        sub="Plans for more widgets at once, plus priority support and early access. The free app keeps three widgets running, and Clock and Weather are free on every plan; paid plans raise that limit without changing update speed."
-        actions={
-          <Link
-            to="/download"
-            className="inline-flex rounded-[4px] bg-primary px-7 py-4 font-bold text-primary-content"
-          >
-            Download Scrollr →
-          </Link>
-        }
-      />
+    <>
+      {/* ================================================================
+          HERO — the lab on the left, the buy box on the right
+          ================================================================ */}
       <section className="border-b border-hairline">
-        <TerminalContainer className="py-12">
-          <h2 className="type-display mb-8 text-3xl">Monthly or annual</h2>
-          <div className="grid gap-px bg-hairline md:grid-cols-3">
-            {STATIC_TIERS.map((tier) => (
-              <article key={tier.name} className="bg-base-75 p-6">
-                <h3 className="font-display text-2xl font-bold">{tier.name}</h3>
-                <p className="mt-3 text-base-content/60">{tier.description}</p>
-                <p className="mt-6 font-mono text-sm text-primary">
-                  ${tier.priceMonthly.toFixed(2)}/month · $
-                  {tier.priceAnnual.toFixed(2)}/year
+        <TerminalContainer className="grid items-start gap-8 py-8 sm:py-12 lg:grid-cols-[minmax(0,1.35fr)_minmax(340px,410px)]">
+          <div className="min-w-0">
+            <motion.p
+              {...heroMotion(0)}
+              className="m-0 mb-3 font-mono text-xs uppercase tracking-[0.12em] text-primary-ink"
+            >
+              Scrollr Uplink · One paid plan
+            </motion.p>
+            <motion.h1
+              {...heroMotion(1)}
+              className="type-display m-0 text-[32px] max-sm:[font-stretch:100%] sm:text-[48px] xl:text-[56px]"
+            >
+              Your whole desk, <br className="max-sm:hidden" />
+              running live.
+            </motion.h1>
+            <motion.p
+              {...heroMotion(2)}
+              className="mb-6 mt-4 max-w-[580px] text-base leading-relaxed text-base-content/75 [text-wrap:pretty]"
+            >
+              Free gives you {freePages} widgets on one screen, forever. Uplink
+              unlocks unlimited pages, {uplinkSymbols}-symbol watchlists, every
+              monitor, and Fill This Display.
+            </motion.p>
+            <motion.div {...heroMotion(3)}>
+              <UplinkCapabilityLab
+                freePages={freePages}
+                freeSymbols={freeSymbols}
+                uplinkSymbols={uplinkSymbols}
+              />
+            </motion.div>
+          </div>
+
+          {/* ── Buy box ─────────────────────────────────────── */}
+          <motion.aside
+            {...heroMotion(2)}
+            aria-labelledby="uplink-buy-box-title"
+            className="min-w-0 rounded-[8px] border border-primary-ink/35 bg-panel p-6 shadow-soft-md"
+          >
+            <div className="mb-4 flex items-start justify-between gap-3">
+              <div>
+                <h2
+                  id="uplink-buy-box-title"
+                  className="m-0 font-display text-xl font-black uppercase leading-tight"
+                >
+                  Scrollr Uplink
+                </h2>
+                <p className="m-0 mt-1 text-sm leading-snug text-base-content/70">
+                  Everything unlocked, one simple plan.
                 </p>
+              </div>
+              <span className="rounded-[4px] border border-primary-ink/35 bg-primary/10 px-2 py-1 font-mono text-xs font-semibold tracking-[0.06em] text-primary-ink">
+                UNLIMITED
+              </span>
+            </div>
+
+            <div
+              role="group"
+              aria-label="Billing period"
+              className="mb-5 grid grid-cols-2 gap-1 rounded-[6px] border border-hairline bg-base-75 p-1"
+            >
+              {(['annual', 'monthly'] as Array<PlanKey>).map((plan) => {
+                const active = billingPeriod === plan
+                return (
+                  <button
+                    key={plan}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => onBillingPeriod(plan)}
+                    className={`relative flex min-h-10 cursor-pointer items-center justify-center gap-2 rounded-[4px] text-xs font-bold transition-colors duration-150 ${
+                      active
+                        ? 'text-primary-ink'
+                        : 'text-base-content/70 hover:text-base-content'
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        aria-hidden="true"
+                        layoutId="uplink-billing-period"
+                        className="absolute inset-0 rounded-[4px] border border-primary-ink/35 bg-primary/10"
+                        transition={{
+                          type: 'spring',
+                          stiffness: 500,
+                          damping: 35,
+                        }}
+                      />
+                    )}
+                    <span className="relative">
+                      {plan === 'annual' ? 'Annual' : 'Monthly'}
+                    </span>
+                    {plan === 'annual' && (
+                      <span className="relative rounded-[3px] bg-primary px-1 font-mono text-xs font-bold text-primary-content">
+                        {ANNUAL_DISCOUNT}
+                      </span>
+                    )}
+                  </button>
+                )
+              })}
+            </div>
+
+            <div className="flex items-baseline gap-2">
+              <span className="font-mono text-[44px] font-semibold leading-none tracking-[-0.03em] tabular-nums">
+                ${price}
+              </span>
+              <span className="font-mono text-xs text-base-content/70">
+                /MO
+              </span>
+            </div>
+            {/* Both notes share one grid cell, so the taller one always
+                holds the height and the switch moves nothing. */}
+            <div className="mt-2 grid">
+              {(['annual', 'monthly'] as Array<PlanKey>).map((plan) => {
+                const active = billingPeriod === plan
+                return (
+                  <p
+                    key={plan}
+                    aria-hidden={!active}
+                    className={`col-start-1 row-start-1 m-0 font-mono text-xs leading-4 text-base-content/70 transition-opacity duration-200 ${
+                      active ? '' : 'opacity-0'
+                    }`}
+                  >
+                    {plan === 'annual'
+                      ? `BILLED ${ANNUAL_LABEL} · SAVE $${ANNUAL_SAVINGS} VS MONTHLY`
+                      : `BILLED MONTHLY · ${MONTHLY_LABEL}`}
+                  </p>
+                )
+              })}
+            </div>
+
+            <ul className="m-0 mt-5 grid list-none gap-3 p-0 text-sm leading-snug text-base-content/80">
+              {BULLETS(freeSymbols, uplinkSymbols).map(([lead, rest]) => (
+                <li key={lead} className="flex items-start gap-2">
+                  <Check
+                    size={16}
+                    strokeWidth={3}
+                    aria-hidden="true"
+                    className="mt-0.5 shrink-0 text-primary-ink"
+                  />
+                  <span>
+                    <strong className="text-base-content">{lead}</strong>
+                    {rest}
+                  </span>
+                </li>
+              ))}
+            </ul>
+
+            <button
+              type="button"
+              disabled={ctaBusy}
+              onClick={onCta}
+              className={`mt-6 block min-h-12 w-full rounded-[4px] bg-primary px-5 text-sm font-bold text-primary-content transition-[filter] hover:brightness-110 ${
+                ctaBusy ? 'cursor-default opacity-50' : 'cursor-pointer'
+              }`}
+            >
+              {ctaLabel ?? cta.label}
+            </button>
+            {/* Two lines are reserved where the note can wrap, so a change
+                of plan or account state never moves the footer. */}
+            <p
+              className={`m-0 mt-2 min-h-8 text-center font-mono text-xs leading-4 lg:min-h-4 ${
+                pastDue
+                  ? 'text-red-700 dark:text-red-400'
+                  : 'text-base-content/70'
+              }`}
+            >
+              {ctaNote}
+            </p>
+
+            {/* The same row either way: someone on a trial already has the
+                app, so their way out replaces the free-download pitch. */}
+            <div className="mt-4 border-t border-hairline-minor pt-3">
+              <div className="flex min-h-9 items-center justify-between gap-3 text-xs leading-4 text-base-content/70">
+                {onCancelTrial ? (
+                  <>
+                    <span>No charge if you cancel.</span>
+                    <button
+                      type="button"
+                      onClick={onCancelTrial}
+                      disabled={trialCanceling}
+                      className="min-h-9 shrink-0 cursor-pointer font-bold text-base-content underline decoration-hairline underline-offset-4 transition-colors hover:text-red-700 disabled:cursor-default disabled:opacity-50 dark:hover:text-red-400"
+                    >
+                      {trialCanceling ? 'Canceling…' : 'Cancel free trial'}
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <span>Just want {freePages} widgets on 1 screen?</span>
+                    <Link
+                      to="/download"
+                      className="flex min-h-9 shrink-0 items-center font-bold text-base-content transition-colors hover:text-primary-ink"
+                    >
+                      Download Free →
+                    </Link>
+                  </>
+                )}
+              </div>
+            </div>
+          </motion.aside>
+        </TerminalContainer>
+      </section>
+
+      {/* ================================================================
+          PROOF — the ledger, and what upgrading actually does
+          ================================================================ */}
+      <section className="border-b border-hairline">
+        <TerminalContainer className="grid gap-8 py-10 lg:grid-cols-2">
+          <div className="flex min-w-0 flex-col gap-3">
+            <h2 className={LABEL}>Free vs Uplink · No hidden paywalls</h2>
+            <div className="flex-1 overflow-hidden rounded-[8px] border border-hairline bg-panel">
+              <table className="h-full w-full table-fixed border-collapse text-left">
+                <colgroup>
+                  <col className="w-[44%]" />
+                  <col className="w-[26%]" />
+                  <col className="w-[30%]" />
+                </colgroup>
+                <thead>
+                  <tr className="border-b border-hairline-minor bg-base-75 font-mono text-xs uppercase tracking-[0.1em] text-base-content/70">
+                    <th scope="col" className="px-2 py-3 font-normal sm:px-4">
+                      Capability
+                    </th>
+                    <th
+                      scope="col"
+                      className="px-1 py-3 text-center font-normal sm:px-4"
+                    >
+                      Free
+                    </th>
+                    <th
+                      scope="col"
+                      className="px-1 py-3 text-center font-normal text-primary-ink sm:px-4"
+                    >
+                      Uplink
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {comparisonRows.map((row) => (
+                    <tr
+                      key={row.label}
+                      className="border-b border-hairline-minor last:border-b-0"
+                    >
+                      <th
+                        scope="row"
+                        className="px-2 py-3 text-sm font-semibold leading-snug sm:px-4"
+                      >
+                        {row.label}
+                      </th>
+                      <td className="px-1 py-3 text-center font-mono text-xs text-base-content/70 sm:px-4">
+                        {row.free ?? (
+                          <>
+                            <span aria-hidden="true">—</span>
+                            <span className="sr-only">Not included</span>
+                          </>
+                        )}
+                      </td>
+                      <td
+                        className={`px-1 py-3 text-center font-mono text-xs sm:px-4 ${
+                          row.uplinkUp
+                            ? 'font-semibold text-primary-ink'
+                            : 'text-base-content/70'
+                        }`}
+                      >
+                        {row.uplinkUp && <span aria-hidden="true">✓ </span>}
+                        {row.uplink}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-3">
+            <h2 className={LABEL}>What happens when you upgrade</h2>
+            {PROOF_CARDS.map((card) => (
+              <article
+                key={card.title}
+                className="flex flex-1 flex-col justify-center rounded-[8px] border border-hairline bg-panel p-4"
+              >
+                <h3 className="m-0 text-sm font-bold leading-snug">
+                  {card.title}
+                </h3>
+                <p className="m-0 mt-1 text-sm leading-relaxed text-base-content/70">
+                  {card.body}
+                </p>
+                {card.business && (
+                  <Link
+                    to="/business"
+                    className="mt-1 flex min-h-6 items-center self-start text-sm font-bold text-primary-ink underline decoration-primary-ink/35 underline-offset-4 transition-colors hover:decoration-primary-ink"
+                  >
+                    See Scrollr for Business →
+                  </Link>
+                )}
               </article>
             ))}
           </div>
-          <p className="mt-8 text-sm text-base-content/55">
-            Want permanent Ultimate access?{' '}
-            <Link to="/uplink/lifetime" className="text-primary underline">
-              See the founding-member lifetime option.
-            </Link>
-          </p>
         </TerminalContainer>
       </section>
+
+      {/* ================================================================
+          QUESTIONS — accordion ledger (the same list feeds faqPage JSON-LD)
+          ================================================================ */}
+      <section>
+        <TerminalContainer>
+          <SectionRow tag="QUESTIONS" stat={`${faq.length} ANSWERS`} />
+          <div className="pb-6">
+            {faq.map((f, i) => {
+              const open = openFaq === i
+              return (
+                <div
+                  key={f.question}
+                  className="border-b border-hairline-minor last:border-b-0"
+                >
+                  <button
+                    type="button"
+                    aria-expanded={open}
+                    onClick={() => setOpenFaq(open ? null : i)}
+                    className="flex w-full cursor-pointer items-baseline justify-between gap-5 py-5 text-left"
+                  >
+                    <span className="flex items-baseline gap-4">
+                      <span className="font-mono text-xs text-base-content/70">
+                        Q{String(i + 1).padStart(2, '0')}
+                      </span>
+                      <span className="text-base font-semibold leading-snug">
+                        {f.question}
+                      </span>
+                    </span>
+                    <AnimatePresence mode="wait" initial={false}>
+                      <motion.span
+                        key={open ? 'minus' : 'plus'}
+                        initial={{ opacity: 0, scale: 0.5 }}
+                        animate={{ opacity: 1, scale: 1 }}
+                        exit={{ opacity: 0, scale: 0.5 }}
+                        transition={{ duration: 0.1 }}
+                        className="inline-block w-[1ch] text-center font-mono text-sm text-primary-ink"
+                        aria-hidden="true"
+                      >
+                        {open ? '−' : '+'}
+                      </motion.span>
+                    </AnimatePresence>
+                  </button>
+                  <AnimatePresence initial={false}>
+                    {open && (
+                      <motion.div
+                        key="answer"
+                        initial={{ height: 0, opacity: 0 }}
+                        animate={{ height: 'auto', opacity: 1 }}
+                        exit={{ height: 0, opacity: 0 }}
+                        transition={{ duration: 0.3, ease: EASE }}
+                        className="overflow-hidden"
+                      >
+                        <p className="m-0 max-w-[760px] pb-6 text-sm leading-relaxed text-base-content/75 sm:pl-12">
+                          {f.answer}
+                        </p>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </div>
+              )
+            })}
+          </div>
+        </TerminalContainer>
+      </section>
+
+      {/* ================================================================
+          FREE-TIER ESCAPE ROW
+          ================================================================ */}
+      <section className="border-b border-hairline">
+        <TerminalContainer>
+          <DeparturesRow
+            index="00"
+            label="Not ready? The free tier isn't a trial."
+            meta={`${freePages} pages on your bar, forever. No card, no clock.`}
+            action="DOWNLOAD FREE ↓"
+            to="/download"
+          />
+        </TerminalContainer>
+      </section>
+    </>
+  )
+}
+
+// What a signed-out visitor is offered; also what the prerender shows.
+const SIGNED_OUT_CTA = uplinkCta({
+  isAuthenticated: false,
+  sub: null,
+  lookup: 'idle',
+})
+
+function UplinkPrerender() {
+  return (
+    <div className="min-h-dvh">
+      <UplinkView
+        limits={FALLBACK_LIMITS}
+        billingPeriod="annual"
+        onBillingPeriod={() => {}}
+        price={UPLINK_PRICING.annual.perMonth.toFixed(2)}
+        cta={SIGNED_OUT_CTA}
+        staticRender
+      />
     </div>
   )
 }
 
 export const Route = createFileRoute('/uplink')({
-  validateSearch: () => ({}),
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { plan?: PlanKey; session_id?: string } => {
+    const p = search.plan
+    return p === 'monthly' || p === 'annual' ? { plan: p } : {}
+  },
   head: () =>
     seo({
       title: 'Scrollr Uplink: Pricing & Plans',
       description:
-        'Scrollr Uplink adds more widgets at once, priority support, and early access, on top of live streaming for everyone. Plans from $9.99/month with annual savings.',
+        'Scrollr Uplink unlocks unlimited widget pages, Fill This Display, every monitor, and 50-symbol watchlists for $6.99/month or $59/year. Free keeps three widgets running forever.',
       path: '/uplink',
       image: 'https://myscrollr.com/og/uplink.png',
       type: 'product',
@@ -190,357 +735,109 @@ export const Route = createFileRoute('/uplink')({
   ),
 })
 
-// ── Comparison Data ─────────────────────────────────────────────
-
-interface ComparisonRow {
-  label: string
-  free: string
-  uplink: string
-  pro: string
-  ultimate: string
-  /** Which columns are visually "upgraded" vs free */
-  uplinkUp?: boolean
-  proUp?: boolean
-  ultimateUp?: boolean
-}
-
-/**
- * Build the comparison table rows using the live tier-limits from the API.
- * Rows that describe limit-based features get their numbers from `limits`;
- * rows for non-limit features (alerts, priority support, etc.) are static.
- */
-function buildComparison(limits: TierLimitsResponse): Array<ComparisonRow> {
-  const free = limits.tiers.free
-  const uplink = limits.tiers.uplink
-  const pro = limits.tiers.uplink_pro
-  const ult = limits.tiers.uplink_ultimate
-
-  const widgets = (n: number | null): string =>
-    n === null ? 'Unlimited' : `${n} pages`
-
-  return [
-    {
-      label: 'Pages on your bar',
-      free: widgets(free.max_widgets),
-      uplink: widgets(uplink.max_widgets),
-      pro: widgets(pro.max_widgets),
-      ultimate: widgets(ult.max_widgets),
-      uplinkUp: true,
-      proUp: true,
-      ultimateUp: true,
-    },
-    {
-      label: 'Live updates',
-      free: 'Instant',
-      uplink: 'Instant',
-      pro: 'Instant',
-      ultimate: 'Instant',
-    },
-    {
-      label: 'Early Access',
-      free: 'No',
-      uplink: 'Yes',
-      pro: 'Yes',
-      ultimate: 'Yes',
-      uplinkUp: true,
-      proUp: true,
-      ultimateUp: true,
-    },
-    {
-      label: 'Priority Support',
-      free: 'No',
-      uplink: 'Yes',
-      pro: 'Yes',
-      ultimate: 'Yes',
-      uplinkUp: true,
-      proUp: true,
-      ultimateUp: true,
-    },
-  ]
-}
-
-// ── Pricing Plans ──────────────────────────────────────────────
-
-interface PricingPlan {
-  price: number
-  period: string
-  perMonth: number
-  savings?: string
-}
-
-const PRICING: Record<TierKey, Record<PlanKey, PricingPlan>> = {
-  uplink: {
-    monthly: { price: 9.99, period: '/mo', perMonth: 9.99 },
-    // Annual = exactly 8x monthly on every tier — sell it as time, not
-    // a dollar delta ("4 months free" beats "Save ~$40/yr").
-    annual: {
-      price: 79.99,
-      period: '/yr',
-      perMonth: 6.67,
-      savings: '4 months free',
-    },
-  },
-  pro: {
-    monthly: { price: 24.99, period: '/mo', perMonth: 24.99 },
-    annual: {
-      price: 199.99,
-      period: '/yr',
-      perMonth: 16.67,
-      savings: '4 months free',
-    },
-  },
-  ultimate: {
-    monthly: { price: 49.99, period: '/mo', perMonth: 49.99 },
-    annual: {
-      price: 399.99,
-      period: '/yr',
-      perMonth: 33.33,
-      savings: '4 months free',
-    },
-  },
-}
-
-/** Display price of the lifetime plan. The /uplink/lifetime route owns
- *  the actual checkout (CheckoutModal is passed the amount there). */
-const LIFETIME_PRICE = 999
-
-type BillingView = PlanKey | 'lifetime'
-
-// ── Tier Helpers ───────────────────────────────────────────────
-
-const TIER_RANK: Record<TierKey, number> = { uplink: 1, pro: 2, ultimate: 3 }
-
-function tierFromPlan(plan: string): TierKey | null {
-  if (plan === 'monthly' || plan === 'annual') return 'uplink'
-  if (plan === 'pro_monthly' || plan === 'pro_annual') return 'pro'
-  if (plan === 'ultimate_monthly' || plan === 'ultimate_annual')
-    return 'ultimate'
-  return null
-}
-
-// ── Tier Limits (fetched from /tier-limits, fallback for first paint) ──
-//
-// FALLBACK_LIMITS lives in @/lib/fallbackTierLimits, where a Vitest sync
-// test pins it to api/internal/widgets/tier_limits.json (the shared snapshot of the
-// backend's DefaultTierLimits).
-
-/** Hook: fetch tier limits once on mount, fall back to embedded constant. */
-function useTierLimits(): TierLimitsResponse {
-  const [limits, setLimits] = useState<TierLimitsResponse>(FALLBACK_LIMITS)
-  useEffect(() => {
-    let cancelled = false
-    tierLimitsApi
-      .get()
-      .then((data) => {
-        if (!cancelled) setLimits(data)
-      })
-      .catch(() => {
-        // Fallback already in place; silently keep serving cached values.
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [])
-  return limits
-}
-
-function getPriceId(tier: TierKey, plan: PlanKey): string {
-  if (tier === 'ultimate') return ULTIMATE_PRICE_IDS[plan]
-  if (tier === 'pro') return PRO_PRICE_IDS[plan]
-  return UPLINK_PRICE_IDS[plan]
-}
-
-// ── Uplink FAQ ─────────────────────────────────────────────────
-
-/**
- * Build the FAQ items. Answers that reference numeric caps interpolate
- * them from the live tier-limits; purely descriptive items stay static.
- * Question/answer text must stay in sync with STATIC_FAQ (JSON-LD).
- */
-function buildUplinkFAQ(
-  limits: TierLimitsResponse,
-): Array<{ question: string; answer: string }> {
-  const free = limits.tiers.free
-  const uplink = limits.tiers.uplink
-  const pro = limits.tiers.uplink_pro
-
-  return [
-    {
-      question: 'What are widgets, and how many do I get?',
-      answer: `Widgets are the building blocks of your ticker: MLB scores, a stocks watchlist, crypto prices, your news feed, and more. Each widget is a page on your bar, and your plan sets how many pages your bar has room for: ${free.max_widgets} on Free, ${uplink.max_widgets} on Uplink, ${pro.max_widgets} on Pro, and unlimited on Ultimate. Clock and Weather sit on the edge of the bar and are free. Each widget holds as much as you want inside it — track a hundred stocks in one Stocks widget and it is still one page.`,
-    },
-    ...STATIC_FAQ.slice(1),
-  ]
-}
-
-// ── Perks (SEC 02 — approved copy, verbatim) ───────────────────
-
-const PERKS = [
-  {
-    num: '01',
-    title: 'More at once',
-    body: 'The only number that changes. Free runs three widgets; Uplink runs six, Pro twelve, Ultimate as many as you can read.',
-  },
-  {
-    num: '02',
-    title: 'Priority support',
-    body: "Paid plans jump the queue. Real humans, usually the ones who wrote the code you're asking about.",
-  },
-  {
-    num: '03',
-    title: 'Early access',
-    body: 'When a release needs a test run, paid tiers see it first before it rolls out to everyone. You fund the roadmap; you see it first.',
-  },
-]
-
-const ASSURANCES = [
-  '✓ 7-DAY FREE TRIAL',
-  '✓ CANCEL WITH ONE CLICK',
-  '✓ NO HIDDEN FEES',
-  '✓ INSTANT ACTIVATION',
-  '✓ FREE TIER ALWAYS INCLUDED',
-]
-
-// ── Comparison cell ────────────────────────────────────────────
-
-function CompareCell({ value, up }: { value: string; up?: boolean }) {
-  if (value === 'No') {
-    return (
-      <span
-        className="font-mono text-xs text-base-content/30"
-        aria-label="Not included"
-      >
-        —
-      </span>
-    )
-  }
-  if (up) {
-    return <span className="font-mono text-xs text-primary">✓ {value}</span>
-  }
-  return <span className="font-mono text-xs text-base-content/55">{value}</span>
-}
-
 // ── Page Component ──────────────────────────────────────────────
 
 function UplinkPage() {
+  const { plan: initialPlan } = Route.useSearch()
   const { isAuthenticated, signIn } = useScrollrAuth()
   const getToken = useGetToken()
 
-  // Live tier limits from the backend (fallback-embedded for first paint).
   const tierLimits = useTierLimits()
-
-  const comparisonRows = useMemo(
-    () => buildComparison(tierLimits),
-    [tierLimits],
-  )
-  const uplinkFAQ = useMemo(() => buildUplinkFAQ(tierLimits), [tierLimits])
 
   const [checkoutPlan, setCheckoutPlan] = useState<{
     name: string
-    tier: TierKey
+    tier: 'uplink'
     priceId: string
     price: number
     interval: PlanKey
     perMonth: number
   } | null>(null)
   const [checkoutSuccess, setCheckoutSuccess] = useState(false)
-  const [billingView, setBillingView] = useState<BillingView>('annual')
+  // Annual is the default view unless ?plan=monthly brought the visitor here.
+  const [billingPeriod, setBillingPeriod] = useState<PlanKey>(
+    initialPlan ?? 'annual',
+  )
   const [currentSub, setCurrentSub] = useState<SubscriptionStatus | null>(null)
-  const [planChanging, setPlanChanging] = useState(false)
+  const [subLookup, setSubLookup] = useState<SubLookup>('idle')
+  const [openingPortal, setOpeningPortal] = useState(false)
   const [planChangeError, setPlanChangeError] = useState<string | null>(null)
   const [showTrialCancelModal, setShowTrialCancelModal] = useState(false)
   const [trialCanceling, setTrialCanceling] = useState(false)
-  const [loadingPreview, setLoadingPreview] = useState(false)
-  const [openFaq, setOpenFaq] = useState<number | null>(null)
-  const [pendingChange, setPendingChange] = useState<{
-    tier: TierKey
-    plan: PlanKey
-    priceId: string
-    amountDue: number
-    currency: string
-    prorationDate: number
-    isDowngrade: boolean
-    scheduledDate: number
-    isTrialChange: boolean
-    trialEnd: number
-  } | null>(null)
-  const isLifetime = billingView === 'lifetime'
-  const billingPeriod: PlanKey = isLifetime ? 'annual' : billingView
 
-  // Derive active tier from current subscription (active, trialing, or canceling)
-  const activeTier =
-    currentSub &&
-    (currentSub.status === 'active' ||
-      currentSub.status === 'trialing' ||
-      currentSub.status === 'canceling')
-      ? tierFromPlan(currentSub.plan)
-      : null
-  const isTrialing = currentSub?.status === 'trialing'
-  const hadPriorSub = currentSub?.had_prior_sub ?? false
+  // A Stripe trial: cancelable, billed when it ends. The cardless trial is
+  // also "trialing" but has no subscription behind it, so it gets the
+  // checkout button instead (uplinkCta).
+  const isTrialing =
+    currentSub?.status === 'trialing' && !currentSub.cardless_trial
+  // The 7-day trial is advertised only where checkout would grant it:
+  // always to signed-out visitors (and in the prerender), to a signed-in
+  // account only once its lookup confirms it never had a trial.
+  const cta = uplinkCta({
+    isAuthenticated,
+    sub: currentSub,
+    lookup: subLookup,
+  })
 
-  // Derive pending downgrade tier (if a downgrade is scheduled)
-  const pendingDowngradeTier = currentSub?.pending_downgrade_plan
-    ? tierFromPlan(currentSub.pending_downgrade_plan)
-    : null
+  // Nothing to click for a lifetime member, while the portal opens, or until
+  // a signed-in account's subscription is known (a subscriber must never be
+  // shown a checkout button for the moment the lookup is in flight).
+  const uplinkButtonBusy =
+    cta.kind === 'lifetime' || openingPortal || subLookup === 'loading'
 
-  // Fetch subscription status on mount (when authenticated)
+  // Fetch subscription status on mount (when authenticated). A failed lookup
+  // is remembered: the page must not promise a trial it could not confirm.
   useEffect(() => {
     if (!isAuthenticated) {
       setCurrentSub(null)
+      setSubLookup('idle')
       return
     }
+    let cancelled = false
+    setSubLookup('loading')
     billingApi
       .getSubscription(getToken)
-      .then(setCurrentSub)
-      .catch(() => {})
+      .then((sub) => {
+        if (cancelled) return
+        setCurrentSub(sub)
+        setSubLookup('loaded')
+      })
+      .catch((err: unknown) => {
+        reportCaught('billing', 'subscription', err)
+        if (!cancelled) setSubLookup('error')
+      })
+    return () => {
+      cancelled = true
+    }
   }, [isAuthenticated, getToken, checkoutSuccess])
 
-  const handleSelectPlan = async (plan: PlanKey, tier: TierKey = 'uplink') => {
-    if (!isAuthenticated) {
-      signIn('/uplink')
-      return
-    }
-
+  // Existing subscribers manage what they have in the Stripe billing portal
+  // (card, invoices, monthly/annual, cancel) instead of a second checkout.
+  const openBillingPortal = async () => {
     setPlanChangeError(null)
+    setOpeningPortal(true)
+    try {
+      const { url } = await billingApi.createPortalSession(getToken)
+      window.location.href = url
+    } catch (err) {
+      reportCaught('billing', 'portal', err)
+      setPlanChangeError(
+        err instanceof Error ? err.message : 'Failed to open billing portal',
+      )
+      setOpeningPortal(false)
+    }
+  }
 
-    // If user has an active subscription on a different tier, show preview first
-    if (activeTier && activeTier !== tier) {
-      setLoadingPreview(true)
-      try {
-        const priceId = getPriceId(tier, plan)
-        const preview = await billingApi.previewPlanChange(priceId, getToken)
-        setPendingChange({
-          tier,
-          plan,
-          priceId,
-          amountDue: preview.amount_due,
-          currency: preview.currency,
-          prorationDate: preview.proration_date,
-          isDowngrade: preview.is_downgrade,
-          scheduledDate: preview.scheduled_date,
-          isTrialChange: preview.is_trial_change ?? false,
-          trialEnd: preview.trial_end ?? 0,
-        })
-      } catch (err) {
-        setPlanChangeError(
-          err instanceof Error ? err.message : 'Failed to preview plan change',
-        )
-      } finally {
-        setLoadingPreview(false)
-      }
+  const handleSelectUplink = (plan: PlanKey) => {
+    if (!isAuthenticated) {
+      signIn(`/uplink?plan=${plan}`)
       return
     }
-
-    // No subscription or same tier — open checkout modal
-    const priceId = getPriceId(tier, plan)
-    const pricing = PRICING[tier]
-    const periodPricing = pricing[plan] as {
-      price: number
-      perMonth: number
-    }
+    setPlanChangeError(null)
+    const priceId = UPLINK_PRICE_IDS[plan]
+    const periodPricing = UPLINK_PRICING[plan]
     setCheckoutPlan({
-      name: TIER_NAMES[tier],
-      tier,
+      name: 'Uplink',
+      tier: 'uplink',
       priceId,
       price: periodPricing.price,
       interval: plan,
@@ -548,246 +845,32 @@ function UplinkPage() {
     })
   }
 
-  const handleConfirmChange = async () => {
-    if (!pendingChange) return
-    setPlanChanging(true)
-    setPendingChange(null)
-    try {
-      const updated = await billingApi.changePlan(
-        pendingChange.priceId,
-        pendingChange.prorationDate,
-        getToken,
-      )
-      setCurrentSub(updated)
-      setCheckoutSuccess(true)
-    } catch (err) {
-      setPlanChangeError(
-        err instanceof Error ? err.message : 'Failed to change plan',
-      )
-    } finally {
-      setPlanChanging(false)
-    }
-  }
-
-  const handleCloseCheckout = () => {
-    setCheckoutPlan(null)
-  }
-
-  /** Get the CTA label for a tier card based on current subscription state. */
-  const getCtaLabel = (tier: TierKey): string => {
-    if (loadingPreview) return 'Fetching quote...'
-    if (!activeTier) {
-      // No active subscription — check if they've used their trial
-      return hadPriorSub ? 'Subscribe' : 'Start free trial'
-    }
-    if (isTrialing && activeTier === tier) return 'Your choice'
-    if (currentSub?.status === 'canceling' && activeTier === tier)
-      return 'Current plan'
-    if (activeTier === tier) return 'Current plan'
-    if (pendingDowngradeTier === tier) return 'Downgrade scheduled'
-    if (isTrialing) return 'Switch to ' + TIER_NAMES[tier]
-    return TIER_RANK[tier] > TIER_RANK[activeTier] ? 'Upgrade' : 'Downgrade'
-  }
-
-  /** Whether a tier card should be non-interactive. Lifetime members
-   *  already own permanent Ultimate — every subscription card is moot
-   *  (and the server 409s the checkout anyway). */
-  const isTierDisabled = (tier: TierKey): boolean =>
-    currentSub?.lifetime === true ||
-    activeTier === tier ||
-    pendingDowngradeTier === tier
-
-  const TIER_NAMES: Record<TierKey, string> = {
-    uplink: 'Uplink',
-    pro: 'Uplink Pro',
-    ultimate: 'Uplink Ultimate',
-  }
-
-  // ── Plan card data (slot caps from live tier-limits — never hardcoded)
-  const planDefs = useMemo(() => {
-    const t = tierLimits.tiers
-    return [
-      {
-        key: 'free',
-        tier: null,
-        name: 'Free',
-        tagline: "Start here. It's free forever.",
-        slots: t.free.max_widgets,
-        popular: false,
-      },
-      {
-        key: 'uplink',
-        tier: 'uplink' as TierKey,
-        name: 'Uplink',
-        tagline: 'Check in every morning. Miss nothing.',
-        slots: t.uplink.max_widgets,
-        popular: false,
-      },
-      {
-        key: 'pro',
-        tier: 'pro' as TierKey,
-        name: 'Pro',
-        tagline: 'Know the moment it happens.',
-        slots: t.uplink_pro.max_widgets,
-        popular: false,
-      },
-      {
-        key: 'ultimate',
-        tier: 'ultimate' as TierKey,
-        name: 'Ultimate',
-        tagline: 'Everything. Zero limits.',
-        slots: t.uplink_ultimate.max_widgets,
-        popular: true,
-      },
-    ]
-  }, [tierLimits])
-
-  const billingTabs: Array<{ id: BillingView; label: string }> = [
-    { id: 'monthly', label: 'MONTHLY' },
-    { id: 'annual', label: 'ANNUAL · 4 MO FREE' },
-    { id: 'lifetime', label: 'LIFETIME · LIMITED' },
-  ]
-
   return (
     <div className="min-h-dvh">
       {/* ── Checkout Modal ──────────────────────────────────── */}
       {checkoutPlan && (
         <Suspense
           fallback={
-            <Modal ariaLabel="Loading checkout" onClose={handleCloseCheckout}>
+            <Modal
+              ariaLabel="Loading checkout"
+              onClose={() => setCheckoutPlan(null)}
+            >
               <Loader2 size={24} className="animate-spin text-primary" />
             </Modal>
           }
         >
           <CheckoutModal
             plan={checkoutPlan}
-            hasTrial={!hadPriorSub}
             getToken={getToken}
             onSuccess={() => {
               setCheckoutPlan(null)
               setCheckoutSuccess(true)
             }}
-            onClose={handleCloseCheckout}
+            onClose={() => setCheckoutPlan(null)}
           />
         </Suspense>
       )}
-      {/* ── Plan Change Confirmation Modal ─────────────────── */}
-      {pendingChange && (
-        <Modal
-          ariaLabelledBy="plan-change-modal-title"
-          onClose={() => setPendingChange(null)}
-          panelClassName="relative mx-4 w-full max-w-sm outline-none"
-        >
-          <motion.div
-            initial={{ opacity: 0, scale: 0.95 }}
-            animate={{ opacity: 1, scale: 1 }}
-            className="rounded-[8px] border border-hairline bg-panel p-6"
-          >
-            <h3
-              id="plan-change-modal-title"
-              className="mb-4 text-sm font-semibold text-base-content/80"
-            >
-              {pendingChange.isTrialChange
-                ? 'Switch to'
-                : pendingChange.isDowngrade
-                  ? 'Downgrade to'
-                  : 'Upgrade to'}{' '}
-              {TIER_NAMES[pendingChange.tier]}
-            </h3>
 
-            <div className="mb-6 space-y-3">
-              {pendingChange.isTrialChange ? (
-                <>
-                  <p className="text-xs text-base-content/50">
-                    No charge during your trial. Your plan will switch to{' '}
-                    <span className="font-semibold text-base-content/80">
-                      {TIER_NAMES[pendingChange.tier]}
-                    </span>{' '}
-                    and billing starts{' '}
-                    <span className="font-semibold text-base-content/80">
-                      {new Date(
-                        pendingChange.trialEnd * 1000,
-                      ).toLocaleDateString('en-US', {
-                        month: 'long',
-                        day: 'numeric',
-                        year: 'numeric',
-                      })}
-                    </span>
-                    .
-                  </p>
-                  <p className="text-[10px] text-base-content/30">
-                    You&rsquo;ll keep full{' '}
-                    {TIER_NAMES[activeTier ?? 'ultimate']} access until your
-                    trial ends.
-                  </p>
-                </>
-              ) : pendingChange.isDowngrade ? (
-                <>
-                  <p className="text-xs text-base-content/50">
-                    Your {activeTier ? TIER_NAMES[activeTier] : ''} access
-                    continues until{' '}
-                    <span className="font-semibold text-base-content/80">
-                      {new Date(
-                        pendingChange.scheduledDate * 1000,
-                      ).toLocaleDateString('en-US', {
-                        month: 'long',
-                        day: 'numeric',
-                        year: 'numeric',
-                      })}
-                    </span>
-                    .
-                  </p>
-                  <p className="text-[10px] text-base-content/30">
-                    After that, your plan switches to{' '}
-                    {TIER_NAMES[pendingChange.tier]} at your next renewal. No
-                    charge or refund — your current billing cycle is unaffected.
-                  </p>
-                </>
-              ) : pendingChange.amountDue > 0 ? (
-                <>
-                  <p className="text-xs text-base-content/50">
-                    You will be charged{' '}
-                    <span className="font-semibold text-base-content/80">
-                      ${(pendingChange.amountDue / 100).toFixed(2)}
-                    </span>{' '}
-                    today.
-                  </p>
-                  <p className="text-[10px] text-base-content/30">
-                    This is the prorated difference for the remaining days in
-                    your current billing cycle.
-                  </p>
-                </>
-              ) : (
-                <p className="text-xs text-base-content/50">
-                  No charge — your new plan starts immediately.
-                </p>
-              )}
-            </div>
-
-            <div className="flex gap-3">
-              <button
-                onClick={() => setPendingChange(null)}
-                className="flex-1 rounded-[4px] border border-hairline py-2.5 text-[10px] font-semibold text-base-content/40 transition-colors hover:border-base-content/20 hover:text-base-content/60"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleConfirmChange}
-                disabled={planChanging}
-                className="flex-1 rounded-[4px] border border-primary/30 bg-primary/10 py-2.5 text-[10px] font-semibold text-primary transition-colors hover:border-primary/50 hover:bg-primary/20 disabled:opacity-50"
-              >
-                {planChanging
-                  ? 'Processing...'
-                  : pendingChange.isTrialChange
-                    ? 'Switch Plan'
-                    : pendingChange.isDowngrade
-                      ? 'Confirm Downgrade'
-                      : 'Confirm Upgrade'}
-              </button>
-            </div>
-          </motion.div>
-        </Modal>
-      )}
       {/* ── Trial Cancel Retention Modal ──────────────────────── */}
       {showTrialCancelModal && (
         <Modal
@@ -814,14 +897,12 @@ function UplinkPage() {
 
             <div className="space-y-3 text-xs leading-relaxed text-base-content/50">
               <p>
-                If you cancel now, you&apos;ll lose access to all premium
-                features immediately &mdash; including the extra pages on your
-                bar and Uplink Ultimate access.
+                If you cancel now, you&apos;ll lose unlimited widget access
+                immediately and return to the 3-widget free tier.
               </p>
               <p className="font-semibold text-base-content/70">
                 This is the only free trial offered per account. Once canceled,
-                you&apos;ll need to purchase a paid plan to access premium
-                features again.
+                you&apos;ll need a paid plan to unlock unlimited widgets again.
               </p>
               <p>
                 Your card has not been charged and won&apos;t be if you cancel.
@@ -830,28 +911,42 @@ function UplinkPage() {
 
             <div className="flex gap-2 pt-1">
               <button
+                type="button"
                 onClick={() => setShowTrialCancelModal(false)}
-                className="flex-1 rounded-[4px] border border-primary/30 py-2.5 text-xs font-semibold
-                           text-primary transition-colors hover:bg-primary/10"
+                className="flex-1 rounded-[4px] border border-primary/30 py-2.5 text-xs font-semibold text-primary transition-colors hover:bg-primary/10"
               >
                 Keep My Trial
               </button>
               <button
+                type="button"
                 onClick={async () => {
                   setTrialCanceling(true)
                   setShowTrialCancelModal(false)
+                  setPlanChangeError(null)
                   try {
                     await billingApi.cancelSubscription(getToken)
+                  } catch (err) {
+                    reportCaught('billing', 'cancel', err)
+                    setPlanChangeError('Failed to cancel trial')
+                    setTrialCanceling(false)
+                    return
+                  }
+                  setCheckoutSuccess(false)
+                  try {
                     const sub = await billingApi.getSubscription(getToken)
                     setCurrentSub(sub)
                   } catch {
-                    setPlanChangeError('Failed to cancel trial')
+                    // Cancel succeeded even if the status refetch failed.
+                    setCurrentSub((prev) =>
+                      prev
+                        ? { ...prev, status: 'canceled', had_prior_sub: true }
+                        : prev,
+                    )
                   } finally {
                     setTrialCanceling(false)
                   }
                 }}
-                className="flex-1 rounded-[4px] border border-error/30 py-2.5 text-xs font-semibold
-                           text-error/60 transition-colors hover:bg-error/10 hover:text-error"
+                className="flex-1 rounded-[4px] border border-error/30 py-2.5 text-xs font-semibold text-error/60 transition-colors hover:bg-error/10 hover:text-error"
               >
                 Cancel Trial
               </button>
@@ -859,38 +954,36 @@ function UplinkPage() {
           </motion.div>
         </Modal>
       )}
+
       {/* ── Checkout Success Banner ─────────────────────────── */}
-      {checkoutSuccess &&
-        (() => {
-          const subTier = currentSub ? tierFromPlan(currentSub.plan) : null
-          const tierName = subTier ? TIER_NAMES[subTier] : 'Uplink'
-          return (
-            <motion.div
-              initial={{ opacity: 0, y: -20 }}
-              animate={{ opacity: 1, y: 0 }}
-              className="fixed left-1/2 top-24 z-40 flex -translate-x-1/2 items-center gap-3 rounded-[4px] border border-success/30 bg-success/10 px-6 py-4 backdrop-blur-sm"
-            >
-              <CheckCircle2 size={18} className="text-success" />
-              <div>
-                <p className="text-xs font-bold text-success">
-                  {tierName} Activated
-                </p>
-                <p className="text-[10px] text-base-content/40">
-                  {currentSub?.status === 'trialing'
-                    ? `Your 7-day free trial is active. Enjoy full Uplink Ultimate access.`
-                    : `Your subscription is active. Welcome to ${tierName}.`}
-                </p>
-              </div>
-              <button
-                onClick={() => setCheckoutSuccess(false)}
-                className="ml-4 text-xs text-base-content/30 transition-colors hover:text-base-content/60"
-              >
-                &times;
-              </button>
-            </motion.div>
-          )
-        })()}
-      {/* ── Plan Change Error Banner ──────────────────────────── */}
+      {checkoutSuccess && (
+        <motion.div
+          initial={{ opacity: 0, y: -20 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="fixed left-1/2 top-24 z-40 flex max-w-md -translate-x-1/2 items-center gap-3 rounded-[4px] border border-success/30 bg-success/10 px-6 py-4 backdrop-blur-sm"
+        >
+          <CheckCircle2 size={18} className="shrink-0 text-success" />
+          <div>
+            <p className="text-xs font-bold text-success">Uplink Activated</p>
+            <p className="text-[11px] text-base-content/60">
+              {isTrialing
+                ? 'Your 7-day free trial is active.'
+                : 'Uplink is now active on your account.'}{' '}
+              Scrollr Desktop unlocks on its own within a few seconds. If it
+              does not, restart the app.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setCheckoutSuccess(false)}
+            className="ml-2 text-xs text-base-content/40 transition-colors hover:text-base-content/70"
+          >
+            &times;
+          </button>
+        </motion.div>
+      )}
+
+      {/* ── Error Banner ─────────────────────────────────────── */}
       {planChangeError && (
         <motion.div
           initial={{ opacity: 0, y: -20 }}
@@ -899,576 +992,40 @@ function UplinkPage() {
         >
           <AlertTriangle size={18} className="text-error" />
           <div>
-            <p className="text-xs font-bold text-error">Plan Change Failed</p>
-            <p className="text-[10px] text-base-content/40">
+            <p className="text-xs font-bold text-error">Billing Error</p>
+            <p className="text-[11px] text-base-content/60">
               {planChangeError}
             </p>
           </div>
           <button
+            type="button"
             onClick={() => setPlanChangeError(null)}
-            className="ml-4 text-xs text-base-content/30 transition-colors hover:text-base-content/60"
+            className="ml-4 text-xs text-base-content/40 transition-colors hover:text-base-content/70"
           >
             ✕
           </button>
         </motion.div>
       )}
-      {/* ================================================================
-          HEADER
-          ================================================================ */}
-      <PageHeader
-        eyebrowLeft="UPLINK ／ PRICING"
-        eyebrowRight="EVERY PAID PLAN: 7-DAY FREE TRIAL · NOT CHARGED UNTIL DAY 8"
-        line1="More widgets"
-        line2="at once."
-        sub="Every plan is the same app, and every widget costs the same. You're only choosing how many run on your bar at once. No feature matrix to squint at."
-        actions={
-          <div className="flex flex-wrap gap-1.5 font-mono text-xs tracking-[0.1em]">
-            {billingTabs.map((tab) => {
-              const active = billingView === tab.id
-              const amber = tab.id === 'lifetime'
-              return (
-                <motion.button
-                  key={tab.id}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => setBillingView(tab.id)}
-                  whileTap={{ scale: 0.97 }}
-                  transition={{ type: 'spring', stiffness: 500, damping: 30 }}
-                  className={`relative cursor-pointer whitespace-nowrap rounded-[4px] border px-[18px] py-2.5 transition-colors ${
-                    active
-                      ? amber
-                        ? 'border-transparent text-[#fbbf24]'
-                        : 'border-transparent text-primary'
-                      : 'border-hairline text-base-content/50 hover:text-base-content/80'
-                  }`}
-                >
-                  {/* Active chip slides between billing views, turning
-                      amber when it lands on LIFETIME */}
-                  {active && (
-                    <motion.span
-                      aria-hidden="true"
-                      layoutId="billing-tab"
-                      className={`absolute inset-0 rounded-[4px] border ${
-                        amber
-                          ? 'border-[#fbbf24]/45 bg-[#fbbf24]/10'
-                          : 'border-primary/45 bg-primary/10'
-                      }`}
-                      transition={{
-                        type: 'spring',
-                        stiffness: 500,
-                        damping: 35,
-                      }}
-                    />
-                  )}
-                  <span className="relative">{tab.label}</span>
-                </motion.button>
-              )
-            })}
-          </div>
+
+      <UplinkView
+        limits={tierLimits}
+        billingPeriod={billingPeriod}
+        onBillingPeriod={setBillingPeriod}
+        price={<AnimatedPrice value={UPLINK_PRICING[billingPeriod].perMonth} />}
+        cta={cta}
+        ctaLabel={openingPortal ? 'Opening…' : undefined}
+        ctaBusy={uplinkButtonBusy}
+        onCta={() =>
+          cta.kind === 'manage'
+            ? void openBillingPortal()
+            : handleSelectUplink(billingPeriod)
         }
+        pastDue={currentSub?.status === 'past_due'}
+        onCancelTrial={
+          isTrialing ? () => setShowTrialCancelModal(true) : undefined
+        }
+        trialCanceling={trialCanceling}
       />
-      {/* ================================================================
-          PLANS — 4 cards / lifetime card (AnimatePresence swap)
-          ================================================================ */}
-      <section className="border-b border-hairline">
-        <TerminalContainer>
-          <AnimatePresence mode="wait" initial={false}>
-            {isLifetime ? (
-              <motion.div
-                key="lifetime-reveal"
-                initial={{ opacity: 0, scale: 0.96 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.97, y: 6 }}
-                transition={{ duration: 0.45, ease: EASE }}
-                className="py-11"
-              >
-                <div className="relative">
-                  {/* Retained aura work, re-tinted amber: ambient orb +
-                      perpetual pulse rings behind the card. */}
-                  <div
-                    className="pointer-events-none absolute inset-0"
-                    aria-hidden="true"
-                  >
-                    <motion.div
-                      className="absolute left-1/2 top-1/2 h-[420px] w-[560px] -translate-x-1/2 -translate-y-1/2"
-                      style={{
-                        background:
-                          'radial-gradient(ellipse at center, rgba(251,191,36,0.10) 0%, rgba(251,191,36,0.03) 45%, transparent 70%)',
-                        filter: 'blur(40px)',
-                      }}
-                      animate={{ scale: [1, 1.12, 1], opacity: [0.5, 1, 0.5] }}
-                      transition={{
-                        duration: 5,
-                        repeat: Infinity,
-                        ease: 'easeInOut',
-                      }}
-                    />
-                    {[0, 1, 2].map((i) => (
-                      <motion.div
-                        key={i}
-                        className="absolute left-1/2 top-1/2 h-[400px] w-[400px] -translate-x-1/2 -translate-y-1/2 rounded-full border border-[#fbbf24]/15"
-                        animate={{ scale: [0.7, 1.8], opacity: [0.5, 0] }}
-                        transition={{
-                          delay: 1 + i * 1.3,
-                          duration: 3,
-                          ease: 'easeOut',
-                          repeat: Infinity,
-                          repeatDelay: 1.5,
-                        }}
-                      />
-                    ))}
-                  </div>
-
-                  <div className="relative grid items-center gap-10 rounded-[8px] border border-[#fbbf24]/40 bg-[#fbbf24]/[0.03] px-7 py-10 sm:px-10 md:grid-cols-[1.2fr_1fr] md:gap-12">
-                    <div
-                      className="absolute -right-px -top-px bg-warning px-3 py-[5px] font-mono text-[10px] font-semibold tracking-[0.12em] text-primary-content"
-                      style={{ borderRadius: '0 8px 0 6px' }}
-                    >
-                      LIMITED · FOUNDING MEMBERS
-                    </div>
-                    <div>
-                      <div className="mb-3.5 font-mono text-[11px] tracking-[0.14em] text-[#fbbf24]">
-                        LIFETIME ULTIMATE
-                      </div>
-                      <h2
-                        className="m-0 mb-3.5 font-display font-extrabold uppercase"
-                        style={{
-                          fontSize: 'clamp(28px, 3.4vw, 44px)',
-                          fontStretch: '115%',
-                          lineHeight: 1.05,
-                        }}
-                      >
-                        One payment.
-                        <br />
-                        <span className="text-[#fbbf24]">
-                          Every widget, forever.
-                        </span>
-                      </h2>
-                      <p className="m-0 max-w-[440px] text-[15.5px] leading-[1.65] text-base-content/60 [text-wrap:pretty]">
-                        Permanent Uplink Ultimate: unlimited pages, priority
-                        support, and early access, plus a founding-member badge.
-                        Pays for itself against Ultimate Annual in 2.5 years.
-                      </p>
-                    </div>
-                    <div className="flex flex-col items-start gap-[18px]">
-                      <div className="flex items-baseline gap-2.5">
-                        <span className="font-mono text-[56px] font-semibold tracking-[-0.02em]">
-                          ${LIFETIME_PRICE}
-                        </span>
-                        <span className="font-mono text-[13px] text-base-content/45">
-                          ONCE
-                        </span>
-                      </div>
-                      <Link
-                        to="/uplink/lifetime"
-                        className="inline-block rounded-[4px] bg-warning px-[30px] py-3.5 text-[15px] font-bold text-primary-content transition-[filter] hover:brightness-110"
-                      >
-                        Purchase lifetime access
-                      </Link>
-                      <div className="font-mono text-[10.5px] text-base-content/45">
-                        NO SUBSCRIPTION · NO RENEWAL · STRIPE
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </motion.div>
-            ) : (
-              <motion.div
-                key="tier-cards"
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, scale: 0.97, y: 6 }}
-                transition={{ duration: 0.35, ease: EASE }}
-                className="grid grid-cols-1 items-stretch gap-3.5 py-11 sm:grid-cols-2 xl:grid-cols-4"
-              >
-                {planDefs.map((p, i) => {
-                  const isFree = p.tier === null
-                  const pricing = p.tier ? PRICING[p.tier][billingPeriod] : null
-                  const disabled = p.tier ? isTierDisabled(p.tier) : false
-                  const showFoot = isFree || (!activeTier && !hadPriorSub)
-                  return (
-                    <motion.div
-                      key={p.key}
-                      initial={{ opacity: 0, y: 20 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      whileHover={{
-                        y: -3,
-                        transition: {
-                          type: 'spring',
-                          stiffness: 400,
-                          damping: 28,
-                        },
-                      }}
-                      transition={{
-                        delay: 0.03 + i * 0.03,
-                        duration: 0.5,
-                        ease: EASE,
-                      }}
-                      className={`relative flex flex-col rounded-[8px] border p-7 px-[26px] transition-colors duration-150 ${
-                        p.popular
-                          ? 'border-primary/45 bg-primary/5 hover:border-primary/70'
-                          : 'border-hairline bg-panel hover:border-primary/35'
-                      }`}
-                    >
-                      {p.popular && (
-                        <div
-                          className="absolute -right-px -top-px bg-primary px-3 py-[5px] font-mono text-[10px] font-semibold tracking-[0.12em] text-primary-content"
-                          style={{ borderRadius: '0 8px 0 6px' }}
-                        >
-                          MOST POPULAR
-                        </div>
-                      )}
-                      {/* Name + tagline */}
-                      <div className="font-display text-xl font-extrabold uppercase tracking-[0.02em]">
-                        {p.name}
-                      </div>
-                      <div className="mb-6 mt-1.5 min-h-[20px] text-[13.5px] text-base-content/60">
-                        {p.tagline}
-                      </div>
-
-                      {/* Price */}
-                      <div className="flex items-baseline gap-2">
-                        <span className="font-mono text-[40px] font-semibold tracking-[-0.02em]">
-                          {isFree ? (
-                            '$0'
-                          ) : (
-                            <>
-                              $<AnimatedPrice value={pricing!.perMonth} />
-                            </>
-                          )}
-                        </span>
-                        <span className="font-mono text-[13px] text-base-content/45">
-                          /MO
-                        </span>
-                      </div>
-                      {isFree ? (
-                        <div className="mb-[26px] mt-2 flex min-h-[22px] items-center font-mono text-[11px] tracking-[0.06em] text-base-content/45">
-                          FREE FOREVER
-                        </div>
-                      ) : (
-                        // Both billing variants stay mounted, stacked in
-                        // one grid cell: the container always sizes to
-                        // the taller variant, so toggling never shifts
-                        // the card height (at 4-col widths the annual
-                        // line wraps its badge to a second row); the
-                        // active variant crossfades in. whitespace-nowrap
-                        // keeps "/YR" glued to its price — the badge
-                        // wraps as a unit, never mid-text.
-                        <div className="mb-[26px] mt-2 grid min-h-[22px]">
-                          {(['monthly', 'annual'] as Array<PlanKey>).map(
-                            (view) => {
-                              const activeView = billingPeriod === view
-                              return (
-                                <motion.div
-                                  key={view}
-                                  initial={false}
-                                  animate={{
-                                    opacity: activeView ? 1 : 0,
-                                    y: activeView ? 0 : 4,
-                                  }}
-                                  transition={{ duration: 0.2, ease: EASE }}
-                                  aria-hidden={!activeView}
-                                  className={`col-start-1 row-start-1 flex flex-wrap items-center gap-x-2 gap-y-1.5 self-center font-mono text-[11px] tracking-[0.06em] text-base-content/45 ${
-                                    activeView ? '' : 'pointer-events-none'
-                                  }`}
-                                >
-                                  {view === 'annual' ? (
-                                    <>
-                                      <span className="whitespace-nowrap">
-                                        {`BILLED $${PRICING[p.tier].annual.price.toFixed(2)}/YR`}
-                                      </span>
-                                      {/* Compact enough that even BILLED
-                                          $399.99/YR + badge fit one line
-                                          in a 4-col card */}
-                                      <span className="whitespace-nowrap rounded-[3px] border border-primary/35 px-[5px] py-[2px] text-[10px] tracking-[0.02em] text-primary">
-                                        4 MONTHS FREE
-                                      </span>
-                                    </>
-                                  ) : (
-                                    <span>BILLED MONTHLY</span>
-                                  )}
-                                </motion.div>
-                              )
-                            },
-                          )}
-                        </div>
-                      )}
-
-                      {/* Capacity viz — slot squares from live tier-limits */}
-                      <div className="mb-1.5 flex min-h-[34px] items-center">
-                        {p.slots === null ? (
-                          <motion.span
-                            initial={{ opacity: 0, scale: 0.4 }}
-                            animate={{ opacity: 1, scale: 1 }}
-                            transition={{
-                              delay: 0.25 + i * 0.03,
-                              type: 'spring',
-                              stiffness: 380,
-                              damping: 18,
-                            }}
-                            className="unlimited-text-glow font-mono text-[38px] font-semibold leading-none text-primary"
-                          >
-                            ∞
-                          </motion.span>
-                        ) : (
-                          <span className="flex flex-wrap gap-1">
-                            {/* Slot squares fill in one by one — the
-                                card's capacity literally builds up */}
-                            {Array.from({ length: p.slots }, (_, s) => (
-                              <motion.span
-                                key={s}
-                                initial={{ opacity: 0, scale: 0 }}
-                                animate={{ opacity: 1, scale: 1 }}
-                                transition={{
-                                  delay: 0.2 + i * 0.03 + s * 0.03,
-                                  type: 'spring',
-                                  stiffness: 500,
-                                  damping: 28,
-                                }}
-                                className="h-[13px] w-[13px] rounded-[2px] bg-primary/75"
-                              />
-                            ))}
-                          </span>
-                        )}
-                      </div>
-                      <div className="mb-[26px] font-mono text-[10px] uppercase tracking-[0.14em] text-base-content/45">
-                        {p.slots === null
-                          ? 'UNLIMITED PAGES ON YOUR BAR'
-                          : `${p.slots} PAGES ON YOUR BAR`}
-                      </div>
-
-                      {/* CTA */}
-                      {isFree ? (
-                        isTrialing ? (
-                          <button
-                            type="button"
-                            onClick={() => setShowTrialCancelModal(true)}
-                            disabled={trialCanceling}
-                            className="mt-auto block cursor-pointer rounded-[4px] border border-error/30 py-[13px] text-center text-[15px] font-bold text-error/60 transition-colors hover:border-error/50 hover:text-error/80 disabled:opacity-50"
-                          >
-                            {trialCanceling ? 'Canceling...' : 'Cancel trial'}
-                          </button>
-                        ) : (
-                          <Link
-                            to="/download"
-                            className="mt-auto block rounded-[4px] border border-base-content/25 py-[13px] text-center text-[15px] font-bold transition-colors hover:border-primary"
-                          >
-                            Get started free
-                          </Link>
-                        )
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={disabled}
-                          onClick={() =>
-                            handleSelectPlan(billingPeriod, p.tier)
-                          }
-                          className={`mt-auto block rounded-[4px] py-[13px] text-center text-[15px] font-bold transition-colors ${
-                            p.popular
-                              ? 'bg-primary text-primary-content hover:brightness-110'
-                              : 'border border-base-content/25 hover:border-primary'
-                          } ${disabled ? 'cursor-default opacity-50' : 'cursor-pointer'}`}
-                        >
-                          {planChanging && !disabled
-                            ? 'Changing...'
-                            : getCtaLabel(p.tier)}
-                        </button>
-                      )}
-
-                      {/* Foot line */}
-                      {showFoot && (
-                        <div className="pt-2.5 text-center font-mono text-[10.5px] text-base-content/45">
-                          {isFree
-                            ? isTrialing
-                              ? "YOU WON'T BE CHARGED"
-                              : 'NO CARD REQUIRED'
-                            : `7 DAYS FREE, THEN $${pricing!.perMonth.toFixed(2)}/MO`}
-                        </div>
-                      )}
-                    </motion.div>
-                  )
-                })}
-              </motion.div>
-            )}
-          </AnimatePresence>
-
-          {/* Assurance strip */}
-          <div className="flex flex-wrap justify-center gap-x-7 gap-y-2 border-t border-hairline-minor pb-[26px] pt-5 font-mono text-[11px] tracking-[0.1em] text-base-content/45">
-            {ASSURANCES.map((a, i) => (
-              <motion.span
-                key={a}
-                initial={{ opacity: 0, y: 8 }}
-                whileInView={{ opacity: 1, y: 0 }}
-                viewport={{ once: true }}
-                transition={{ duration: 0.35, ease: EASE, delay: i * 0.05 }}
-              >
-                {a}
-              </motion.span>
-            ))}
-          </div>
-        </TerminalContainer>
-      </section>
-
-      {/* ================================================================
-          SEC 02 ／ WHAT PAYING ACTUALLY GETS YOU
-          ================================================================ */}
-      <section className="border-b border-hairline">
-        <TerminalContainer>
-          <SectionRow tag="SEC 02 ／ WHAT PAYING ACTUALLY GETS YOU" />
-          {/* StepsGrid cascades its own cells now — no outer wrapper,
-              which was double-fading the whole grid */}
-          <StepsGrid steps={PERKS} />
-        </TerminalContainer>
-      </section>
-
-      {/* ================================================================
-          SEC 03 ／ COMPARE TIERS — ledger rows
-          ================================================================ */}
-      <section className="border-b border-hairline">
-        <TerminalContainer>
-          <SectionRow tag="SEC 03 ／ COMPARE TIERS" stat="FREE IS FOREVER" />
-          <div className="overflow-x-auto">
-            <div className="min-w-[760px]">
-              <motion.div
-                initial={{ opacity: 0 }}
-                whileInView={{ opacity: 1 }}
-                viewport={{ once: true }}
-                transition={{ duration: 0.4, ease: EASE }}
-                className="grid grid-cols-[1.6fr_1fr_1fr_1fr_1fr] border-b border-hairline-minor py-3 font-mono text-[10px] uppercase tracking-[0.14em] text-base-content/45"
-              >
-                <span>FEATURE</span>
-                <span className="text-center">FREE</span>
-                <span className="text-center">UPLINK</span>
-                <span className="text-center">PRO</span>
-                <span className="text-center text-primary">ULTIMATE</span>
-              </motion.div>
-              {comparisonRows.map((row, ri) => (
-                <motion.div
-                  key={row.label}
-                  initial={{ opacity: 0, y: 12 }}
-                  whileInView={{ opacity: 1, y: 0 }}
-                  viewport={{ once: true, margin: '-40px' }}
-                  transition={{ duration: 0.4, ease: EASE, delay: ri * 0.07 }}
-                  className="grid grid-cols-[1.6fr_1fr_1fr_1fr_1fr] items-center border-b border-hairline-minor px-1 py-4 transition-colors duration-150 hover:bg-primary/5"
-                >
-                  <span className="flex items-center gap-2.5">
-                    <span className="text-sm font-semibold text-base-content/80">
-                      {row.label}
-                    </span>
-                  </span>
-                  <span className="text-center">
-                    <CompareCell value={row.free} />
-                  </span>
-                  <span className="text-center">
-                    <CompareCell value={row.uplink} up={row.uplinkUp} />
-                  </span>
-                  <span className="text-center">
-                    <CompareCell value={row.pro} up={row.proUp} />
-                  </span>
-                  <span className="text-center">
-                    <CompareCell value={row.ultimate} up={row.ultimateUp} />
-                  </span>
-                </motion.div>
-              ))}
-              <div className="py-4 font-mono text-[10px] uppercase tracking-[0.14em] text-base-content/40">
-                PER-ACCOUNT · FREE TIER ALWAYS INCLUDED · UPGRADE ANYTIME
-              </div>
-            </div>
-          </div>
-        </TerminalContainer>
-      </section>
-
-      {/* ================================================================
-          SEC 04 ／ QUESTIONS — accordion ledger (feeds faqPage JSON-LD)
-          ================================================================ */}
-      {/* No border-b here — the departures row below brings its own
-          border-t hairline. */}
-      <section>
-        <TerminalContainer>
-          <SectionRow
-            tag="SEC 04 ／ QUESTIONS"
-            stat={`${uplinkFAQ.length} ANSWERS`}
-          />
-          <div className="pb-6">
-            {uplinkFAQ.map((f, i) => {
-              const open = openFaq === i
-              return (
-                <motion.div
-                  key={f.question}
-                  initial={{ opacity: 0, y: 10 }}
-                  whileInView={{ opacity: 1, y: 0 }}
-                  viewport={{ once: true, margin: '-40px' }}
-                  transition={{ duration: 0.4, ease: EASE, delay: i * 0.04 }}
-                  className="border-b border-hairline-minor last:border-b-0"
-                >
-                  <button
-                    type="button"
-                    aria-expanded={open}
-                    onClick={() => setOpenFaq(open ? null : i)}
-                    className="flex w-full cursor-pointer items-baseline justify-between gap-5 py-5 text-left"
-                  >
-                    <span className="flex items-baseline gap-4">
-                      <span className="font-mono text-xs text-base-content/40">
-                        Q{String(i + 1).padStart(2, '0')}
-                      </span>
-                      <span className="text-[15px] font-semibold">
-                        {f.question}
-                      </span>
-                    </span>
-                    <AnimatePresence mode="wait" initial={false}>
-                      <motion.span
-                        key={open ? 'minus' : 'plus'}
-                        initial={{ opacity: 0, scale: 0.5 }}
-                        animate={{ opacity: 1, scale: 1 }}
-                        exit={{ opacity: 0, scale: 0.5 }}
-                        transition={{ duration: 0.1 }}
-                        className="inline-block w-[1ch] text-center font-mono text-sm text-primary"
-                        aria-hidden="true"
-                      >
-                        {open ? '−' : '+'}
-                      </motion.span>
-                    </AnimatePresence>
-                  </button>
-                  {/* Answer unfolds; padding lives on the inner <p>, not
-                      the height-animated container (the border-box
-                      end-bump lesson from SEC 01 on the homepage). */}
-                  <AnimatePresence initial={false}>
-                    {open && (
-                      <motion.div
-                        key="answer"
-                        initial={{ height: 0, opacity: 0 }}
-                        animate={{ height: 'auto', opacity: 1 }}
-                        exit={{ height: 0, opacity: 0 }}
-                        transition={{ duration: 0.3, ease: EASE }}
-                        className="overflow-hidden"
-                      >
-                        <p className="m-0 max-w-[760px] pb-6 text-sm leading-relaxed text-base-content/60 sm:pl-12">
-                          {f.answer}
-                        </p>
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
-                </motion.div>
-              )
-            })}
-          </div>
-        </TerminalContainer>
-      </section>
-
-      {/* ================================================================
-          FREE-TIER ESCAPE ROW
-          ================================================================ */}
-      <section className="border-b border-hairline">
-        <TerminalContainer>
-          <DeparturesRow
-            index="00"
-            label="Not ready? The free tier isn't a trial."
-            meta="Three pages on your bar, forever. No card, no clock."
-            action="DOWNLOAD FREE ↓"
-            to="/download"
-          />
-        </TerminalContainer>
-      </section>
     </div>
   )
 }

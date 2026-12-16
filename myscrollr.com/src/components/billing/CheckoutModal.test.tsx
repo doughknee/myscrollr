@@ -11,6 +11,11 @@ const mocks = vi.hoisted(() => ({
   elementsSubmit: vi.fn(),
   createSetupIntent: vi.fn(),
   confirmSubscription: vi.fn(),
+  captureException: vi.fn(),
+}))
+
+vi.mock('@sentry/react', () => ({
+  captureException: mocks.captureException,
 }))
 
 vi.mock('@stripe/stripe-js', () => ({
@@ -65,6 +70,7 @@ afterEach(() => {
   mocks.elementsSubmit.mockReset()
   mocks.createSetupIntent.mockReset()
   mocks.confirmSubscription.mockReset()
+  mocks.captureException.mockReset()
 })
 
 describe('CheckoutModal resilience', () => {
@@ -84,7 +90,6 @@ describe('CheckoutModal resilience', () => {
       root.render(
         <CheckoutModal
           plan={plan}
-          hasTrial={false}
           getToken={() => Promise.resolve('token')}
           onSuccess={vi.fn()}
           onClose={vi.fn()}
@@ -105,6 +110,8 @@ describe('CheckoutModal resilience', () => {
       client_secret: 'seti_secret',
       amount: 999,
       currency: 'usd',
+      has_trial: true,
+      trial_days: 7,
     })
     mocks.elementsSubmit.mockResolvedValue({})
     mocks.confirmSetup.mockResolvedValue({
@@ -124,7 +131,6 @@ describe('CheckoutModal resilience', () => {
         root.render(
           <CheckoutModal
             plan={plan}
-            hasTrial={false}
             getToken={() => Promise.resolve('token')}
             onSuccess={onSuccess}
             onClose={vi.fn()}
@@ -143,6 +149,18 @@ describe('CheckoutModal resilience', () => {
       expect(mocks.confirmSubscription).toHaveBeenCalledTimes(1)
       expect(container.textContent).toContain('Transient backend error')
       expect(submit().textContent).toContain('Retry subscription activation')
+      // The failure is reported by where it happened, not by what it said.
+      expect(mocks.captureException).toHaveBeenCalledTimes(1)
+      const [reported, context] = mocks.captureException.mock.calls[0]
+      expect(context.tags).toEqual({
+        source: 'flow',
+        category: 'checkout',
+        endpoint: 'submit',
+        kind: 'Error',
+      })
+      expect(JSON.stringify([reported.message, context])).not.toMatch(
+        /Transient|seti_|price_/,
+      )
 
       // Second submit: skips confirmSetup, retries only confirmSubscription
       await act(() => {
@@ -154,11 +172,92 @@ describe('CheckoutModal resilience', () => {
         'seti_confirmed_1',
         'price_uplink_monthly',
         expect.any(Function),
+        // The form showed a trial; the API refuses rather than charge if
+        // the trial is gone by now.
+        true,
       )
       expect(onSuccess).toHaveBeenCalledTimes(1)
     } finally {
       await act(() => root.unmount())
       container.remove()
     }
+  })
+
+  // The server decides trial eligibility when it creates the SetupIntent.
+  // The summary and the button follow that answer, not anything the page
+  // guessed before the modal opened.
+  it.each([
+    {
+      name: 'a trial the server granted',
+      intent: { has_trial: true, trial_days: 7 },
+      shows: ['7-day free trial', '$0.00', 'Start free trial'],
+      hides: ['Subscribe'],
+    },
+    {
+      name: 'no trial for a returning customer',
+      intent: { has_trial: false, trial_days: 0 },
+      shows: ['Subscribe', '$6.99'],
+      hides: ['free trial', '$0.00'],
+    },
+  ])('shows $name', async ({ intent, shows, hides }) => {
+    vi.stubEnv('VITE_STRIPE_PUBLISHABLE_KEY', 'pk_test_123')
+    mocks.loadStripe.mockResolvedValue({ fakeStripe: true })
+    mocks.createSetupIntent.mockResolvedValue({
+      client_secret: 'seti_secret',
+      amount: 699,
+      currency: 'usd',
+      ...intent,
+    })
+
+    const { default: CheckoutModal } = await import('./CheckoutModal')
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    try {
+      await act(() => {
+        root.render(
+          <CheckoutModal
+            plan={plan}
+            getToken={() => Promise.resolve('token')}
+            onSuccess={vi.fn()}
+            onClose={vi.fn()}
+          />,
+        )
+      })
+      const dueToday = [...container.querySelectorAll('span')].find(
+        (el) => el.textContent === 'Due today',
+      )?.nextElementSibling?.textContent
+      expect(dueToday).toBe(intent.has_trial ? '$0.00' : '$6.99')
+      for (const text of shows) expect(container.textContent).toContain(text)
+      for (const text of hides) {
+        expect(container.textContent).not.toContain(text)
+      }
+    } finally {
+      await act(() => root.unmount())
+      container.remove()
+    }
+  })
+
+  it('promises no trial while the server has not answered yet', async () => {
+    vi.stubEnv('VITE_STRIPE_PUBLISHABLE_KEY', 'pk_test_123')
+    mocks.loadStripe.mockResolvedValue({ fakeStripe: true })
+    mocks.createSetupIntent.mockReturnValue(new Promise(() => {}))
+
+    const { default: CheckoutModal } = await import('./CheckoutModal')
+    const container = document.createElement('div')
+    const root = createRoot(container)
+    await act(() => {
+      root.render(
+        <CheckoutModal
+          plan={plan}
+          getToken={() => Promise.resolve('token')}
+          onSuccess={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      )
+    })
+    expect(container.textContent).not.toContain('free trial')
+    expect(container.textContent).not.toContain('$0.00')
+    await act(() => root.unmount())
   })
 })

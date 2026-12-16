@@ -1,6 +1,6 @@
 {
   "name": "scrollr-desktop",
-  "version": "1.8.0",
+  "version": "1.9.1",
   "private": true,
   "description": "Scrollr desktop app — pinned live ticker for sports, finance, and RSS.",
   "author": "Brandon Ruth <brandon@myscrollr.com>",
@@ -17,6 +17,7 @@
     "dev": "vite --port 5174",
     "web": "vite --port 5190 --strictPort --open /web.html",
     "build": "vite build && tsc --noEmit",
+    "build:embed": "vite build --mode embed",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:dev:mcp": "tauri dev --config src-tauri/tauri.mcp.conf.json -- --features dev-mcp-bridge",

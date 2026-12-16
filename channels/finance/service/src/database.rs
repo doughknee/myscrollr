@@ -5,18 +5,28 @@ pub use sqlx::PgPool;
 use sqlx::{FromRow, query, query_as};
 pub use chrono::Utc;
 
+fn parse_db_max_conns(raw: Option<&str>) -> u32 {
+    const DEFAULT: u32 = 20;
+    let Some(raw) = raw else {
+        return DEFAULT;
+    };
+    match raw.parse::<u32>() {
+        Ok(n) if n > 0 => n,
+        _ => {
+            eprintln!("[DB] Invalid DB_MAX_CONNS, expected a positive integer. Using {DEFAULT}.");
+            DEFAULT
+        }
+    }
+}
+
 pub async fn initialize_pool() -> Result<PgPool> {
+    let max_conns = parse_db_max_conns(env::var("DB_MAX_CONNS").ok().as_deref());
     let pool_options = PgPoolOptions::new()
-        // Pool sizing rationale: on a busy minute finance can run 500+ WS
-        // price events through `process_single_trade` which each open a
-        // connection to update `trades`. Ten connections was creating
-        // `acquire_timeout` pressure. Twenty is still well within Postgres'
-        // per-database connection budget and leaves headroom.
-        .max_connections(20)
-        // Keep one warm connection so the first query after an idle period
-        // doesn't eat the 200-500ms TLS/auth handshake latency.
+        // Share the database budget across pods. Keep one connection warm
+        // and allow bursts to queue for up to 30s on small pools.
+        .max_connections(max_conns)
         .min_connections(1)
-        .acquire_timeout(Duration::from_secs(10))
+        .acquire_timeout(Duration::from_secs(30))
         .idle_timeout(Duration::from_secs(30));
 
     let database_url = if let Ok(url) = env::var("DATABASE_URL") {
@@ -91,6 +101,46 @@ pub async fn get_tracked_symbols(pool: Arc<PgPool>) -> Vec<String> {
             Vec::new()
         }
     }
+}
+
+/// Keep the public and desktop page fills live even with no watchlists.
+/// Mirrors publicFeedFill in core and POPULAR_SYMBOLS in the desktop selector.
+pub(crate) const PUBLIC_SYMBOLS: &[&str] = &[
+    "AAPL", "MSFT", "NVDA", "AMZN", "TSLA", "GOOGL", "META", "SPY", "QQQ", "AVGO",
+    "NFLX", "AMD", "JPM", "V", "COST", "WMT", "DIS", "KO", "MA", "XOM",
+    "BTC/USD", "ETH/USD", "SOL/USD", "XRP/USD", "DOGE/USD", "ADA/USD", "BNB/USD",
+    "AVAX/USD", "LINK/USD", "DOT/USD", "LTC/USD", "SHIB/USD", "TRX/USD", "BCH/USD",
+    "XLM/USD", "SUI/USD", "NEAR/USD", "UNI/USD", "ATOM/USD", "HBAR/USD",
+];
+
+/// Only catalog symbols can reach the provider. The lateral limit is per widget,
+/// in saved order, before deduplication. Never modify the saved watchlist.
+pub async fn get_demand_symbols(conn: &mut sqlx::PgConnection) -> Result<Vec<String>> {
+    let symbols = sqlx::query_scalar::<_, String>(
+        r#"
+        SELECT symbol FROM tracked_symbols
+        WHERE is_enabled AND (symbol = ANY($1) OR symbol IN (
+            SELECT upper(btrim(item.value))
+            FROM user_widgets w
+            CROSS JOIN LATERAL (
+                SELECT value FROM jsonb_array_elements_text(
+                    CASE WHEN jsonb_typeof(w.config->'symbols') = 'array'
+                         THEN w.config->'symbols' ELSE '[]'::jsonb END
+                ) LIMIT 50
+            ) item
+            WHERE w.enabled AND w.widget_type IN ('finance_stocks', 'finance_crypto')
+        ))
+        ORDER BY symbol
+        "#,
+    )
+    .bind(PUBLIC_SYMBOLS)
+    .fetch_all(conn)
+    .await
+    .context("read watchlist demand")?;
+    if symbols.is_empty() {
+        log::warn!("No enabled public or watchlist symbols in the catalog");
+    }
+    Ok(symbols)
 }
 
 pub async fn seed_tracked_symbols(pool: Arc<PgPool>, symbols: Vec<crate::types::TrackedSymbolConfig>) -> Result<()> {
@@ -190,6 +240,63 @@ pub async fn update_trade(pool: Arc<PgPool>, symbol: String, price: f64, price_c
     Ok(())
 }
 
+/// Latest values for one product; a newer tick replaces an unflushed one.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct Tick {
+    pub price: f64,
+    pub open: Option<f64>,
+    pub low: Option<f64>,
+    pub high: Option<f64>,
+    pub volume: Option<i64>,
+}
+
+/// One round trip per batch, reading the baseline under the row lock.
+/// Coinbase supplies a rolling open, and /price reuses the stored close.
+/// Cold rows without a baseline show a flat price until a quote arrives.
+/// Bound percentage_change to numeric(10,4) so one outlier cannot fail a batch.
+const FLUSH_SQL: &str = "
+UPDATE trades t SET
+    price = u.price,
+    previous_close = COALESCE(u.open, t.previous_close),
+    price_change = CASE WHEN COALESCE(u.open, t.previous_close) > 0
+        THEN u.price - COALESCE(u.open, t.previous_close) ELSE 0 END,
+    percentage_change = CASE WHEN COALESCE(u.open, t.previous_close) > 0
+        THEN GREATEST(-999999, LEAST(999999,
+            (u.price - COALESCE(u.open, t.previous_close)) / COALESCE(u.open, t.previous_close) * 100))
+        ELSE 0 END,
+    direction = CASE WHEN COALESCE(u.open, t.previous_close) <= 0 THEN 'flat'
+        WHEN u.price >= COALESCE(u.open, t.previous_close) THEN 'up' ELSE 'down' END,
+    day_low = LEAST(COALESCE(u.low, t.day_low, u.price), u.price),
+    day_high = GREATEST(COALESCE(u.high, t.day_high, u.price), u.price),
+    day_volume = COALESCE(u.volume, t.day_volume),
+    last_updated = CURRENT_TIMESTAMP
+FROM UNNEST($1::text[], $2::float8[], $3::float8[], $4::float8[], $5::float8[], $6::bigint[])
+    AS u(symbol, price, open, low, high, volume)
+WHERE t.symbol = u.symbol
+RETURNING t.symbol";
+
+pub(crate) async fn update_prices(pool: &PgPool, ticks: &[(String, Tick)]) -> Result<Vec<String>> {
+    let mut cols = (vec![], vec![], vec![], vec![], vec![], vec![]);
+    for (symbol, t) in ticks {
+        cols.0.push(symbol.as_str());
+        cols.1.push(t.price);
+        cols.2.push(t.open);
+        cols.3.push(t.low);
+        cols.4.push(t.high);
+        cols.5.push(t.volume);
+    }
+    let done = sqlx::query_scalar(FLUSH_SQL)
+        .bind(cols.0)
+        .bind(cols.1)
+        .bind(cols.2)
+        .bind(cols.3)
+        .bind(cols.4)
+        .bind(cols.5)
+        .fetch_all(pool)
+        .await?;
+    Ok(done)
+}
+
 pub async fn get_trades(pool: Arc<PgPool>) -> Result<Vec<DatabaseTradeData>> {
     let statement = "
         SELECT
@@ -213,9 +320,11 @@ pub async fn get_trades(pool: Arc<PgPool>) -> Result<Vec<DatabaseTradeData>> {
     Ok(data)
 }
 
-/// Returns symbols where exchange is NULL (need metadata fetch).
+/// A fallback link records a successful lookup with no exchange match.
+/// Leave those rows to the daily verification pass.
 pub async fn get_symbols_without_exchange(pool: Arc<PgPool>) -> Vec<String> {
-    let statement = "SELECT symbol FROM tracked_symbols WHERE exchange IS NULL AND is_enabled = TRUE";
+    let statement = "SELECT symbol FROM tracked_symbols
+        WHERE exchange IS NULL AND NULLIF(btrim(link), '') IS NULL AND is_enabled = TRUE";
     let res: Result<Vec<(String,)>, sqlx::Error> = async {
         let mut connection = pool.acquire().await?;
         let data = query_as(statement).fetch_all(&mut *connection).await?;
@@ -231,24 +340,6 @@ pub async fn get_symbols_without_exchange(pool: Arc<PgPool>) -> Vec<String> {
     }
 }
 
-/// Returns all enabled symbols (for background verification).
-pub async fn get_all_enabled_symbols(pool: Arc<PgPool>) -> Vec<String> {
-    let statement = "SELECT symbol FROM tracked_symbols WHERE is_enabled = TRUE";
-    let res: Result<Vec<(String,)>, sqlx::Error> = async {
-        let mut connection = pool.acquire().await?;
-        let data = query_as(statement).fetch_all(&mut *connection).await?;
-        Ok(data)
-    }.await;
-
-    match res {
-        Ok(data) => data.into_iter().map(|(s,)| s).collect(),
-        Err(e) => {
-            log::error!("Failed to get all enabled symbols: {}", e);
-            Vec::new()
-        }
-    }
-}
-
 /// Updates exchange and link for a symbol.
 pub async fn update_symbol_exchange_link(
     pool: Arc<PgPool>,
@@ -256,7 +347,9 @@ pub async fn update_symbol_exchange_link(
     exchange: Option<&str>,
     link: &str,
 ) -> Result<()> {
-    let statement = "UPDATE tracked_symbols SET exchange = $1, link = $2 WHERE symbol = $3";
+    // A no-match on daily verification must not erase a known exchange.
+    let statement = "UPDATE tracked_symbols SET exchange = $1, link = $2
+        WHERE symbol = $3 AND ($1::text IS NOT NULL OR exchange IS NULL)";
     let mut connection = pool.acquire().await?;
     query(statement)
         .bind(exchange)
@@ -265,4 +358,38 @@ pub async fn update_symbol_exchange_link(
         .execute(&mut *connection)
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PUBLIC_SYMBOLS, parse_db_max_conns};
+    use crate::types::TrackedSymbolConfig;
+    use std::collections::HashSet;
+
+    #[test]
+    fn db_max_conns_defaults_and_overrides() {
+        assert_eq!(parse_db_max_conns(None), 20);
+        assert_eq!(parse_db_max_conns(Some("1")), 1);
+        assert_eq!(parse_db_max_conns(Some("3")), 3);
+    }
+
+    #[test]
+    fn invalid_db_max_conns_falls_back() {
+        for raw in ["", "0", "-1", "abc", "4294967296"] {
+            assert_eq!(parse_db_max_conns(Some(raw)), 20, "input {raw:?}");
+        }
+    }
+
+    #[test]
+    fn public_baseline_covers_twenty_stocks_and_twenty_pairs_in_the_catalog() {
+        let catalog: Vec<TrackedSymbolConfig> =
+            serde_json::from_str(include_str!("../configs/subscriptions.json")).unwrap();
+        let unique: HashSet<_> = PUBLIC_SYMBOLS.iter().copied().collect();
+        assert_eq!(PUBLIC_SYMBOLS.len(), 40);
+        assert_eq!(unique.len(), 40);
+        assert_eq!(unique.iter().filter(|s| s.ends_with("/USD")).count(), 20);
+        for symbol in unique {
+            assert!(catalog.iter().any(|row| row.symbol == symbol), "missing {symbol}");
+        }
+    }
 }

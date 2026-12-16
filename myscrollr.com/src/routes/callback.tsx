@@ -2,6 +2,7 @@ import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useHandleSignInCallback } from '@logto/react'
 import { useEffect, useRef, useState } from 'react'
 import { useScrollrAuth } from '@/hooks/useScrollrAuth'
+import { reportCaught } from '@/lib/errorReport'
 import { seo } from '@/lib/seo'
 
 // How long a callback may sit with nothing in flight before we say so.
@@ -43,6 +44,10 @@ function Callback() {
   useEffect(() => {
     if (isAuthenticated && !isLoading) goOn()
   }, [isAuthenticated, isLoading])
+
+  useEffect(() => {
+    if (error) reportCaught('auth', 'callback', error)
+  }, [error])
 
   useEffect(() => {
     const t = setTimeout(() => setStalled(true), STALL_MS)

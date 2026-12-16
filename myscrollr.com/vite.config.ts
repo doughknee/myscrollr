@@ -157,8 +157,10 @@ export default defineConfig({
         }
       : null,
     // Sentry plugin MUST be last so it sees the final bundle output.
-    // Disabled automatically when SENTRY_AUTH_TOKEN isn't set (local builds).
+    // v5.3 already logs upload failures and continues. A blanket
+    // errorHandler would also mask invalid plugin configuration.
     sentryVitePlugin({
+      url: process.env.SENTRY_URL || undefined,
       org: process.env.SENTRY_ORG,
       project: 'scrollr-web',
       authToken: process.env.SENTRY_AUTH_TOKEN,
@@ -166,7 +168,7 @@ export default defineConfig({
       sourcemaps: {
         filesToDeleteAfterUpload: ['./dist/**/*.map'],
       },
-      disable: !process.env.SENTRY_AUTH_TOKEN,
+      disable: !process.env.SENTRY_AUTH_TOKEN || !process.env.SENTRY_URL,
       telemetry: false,
     }),
   ],

@@ -9,7 +9,7 @@
  */
 
 import { useState, useEffect, useRef } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../lib/invoke";
 import { emit } from "@tauri-apps/api/event";
 import { useTauriListener } from "./useTauriListener";
 

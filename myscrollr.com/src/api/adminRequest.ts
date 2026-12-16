@@ -1,6 +1,7 @@
-import { API_BASE } from './client'
+import { API_BASE, readJson } from './client'
 import type { TokenGetter } from '@/hooks/useGetToken'
 import { refreshTokenAfter401 } from '@/hooks/useGetToken'
+import { isExpected, judged, reportHttpFailure } from '@/lib/errorReport'
 
 export const ADMIN_SESSION_EXPIRED = 'scrollr:admin-session-expired'
 
@@ -54,6 +55,12 @@ export async function boundedAdminRequest<T>(
         headers,
         credentials: 'include',
         signal: controller.signal,
+      }).catch((error: unknown) => {
+        // A timeout or a caller's cancel aborts the signal; neither is a network fault.
+        if (!controller.signal.aborted && !isExpected(error)) {
+          reportHttpFailure(options.method, path, 0, 'network')
+        }
+        throw judged(error)
       }),
       aborted,
     ])
@@ -76,17 +83,28 @@ export async function boundedAdminRequest<T>(
     if (response.status === 401 && typeof window !== 'undefined') {
       window.dispatchEvent(new Event(ADMIN_SESSION_EXPIRED))
     }
+    if (response.status >= 500) {
+      reportHttpFailure(options.method, path, response.status, 'http')
+    }
     if (!response.ok) {
       const body = (await Promise.race([
         response.json().catch(() => null),
         aborted,
       ])) as { error?: string } | null
-      throw new AdminApiError(body?.error || fallbackError, response.status)
+      throw judged(
+        new AdminApiError(body?.error || fallbackError, response.status),
+      )
     }
     if (response.status === 204) return undefined as T
-    return (await Promise.race([response.json(), aborted])) as T
+    return await Promise.race([
+      readJson<T>(response, options.method, path, controller.signal),
+      aborted,
+    ])
   } catch (error) {
-    if (didTimeOut()) throw new Error(timeoutError)
+    if (didTimeOut()) {
+      reportHttpFailure(options.method, path, 0, 'timeout')
+      throw judged(new Error(timeoutError))
+    }
     throw error
   } finally {
     clearTimeout(timer)

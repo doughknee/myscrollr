@@ -165,15 +165,19 @@ func generate(root string) ([]byte, error) {
 
 	// 3. Plans and limits, from the same table GET /tier-limits serves.
 	w("\n## Plans and limits\n\n%s", provenance("api/internal/widgets/tier_limits.go (GET /tier-limits)", hashJSON(widgets.DefaultTierLimits)))
-	w("The widget cap is the only per-plan limit. Plan names and wording are in Policies.\n\n")
-	w("| Plan id | Widgets at once |\n|---|---|\n")
+	w("Plan names and watchlist rules are in Policies.\n\n")
+	w("| Plan id | Widgets at once | Symbols per watchlist |\n|---|---|---|\n")
 	for _, id := range tierOrder(widgets.DefaultTierLimits) {
 		lim := widgets.DefaultTierLimits[id]
 		cap := "unlimited"
 		if lim.MaxWidgets != nil {
 			cap = fmt.Sprint(*lim.MaxWidgets)
 		}
-		w("| `%s` | %s |\n", id, cap)
+		symbols := "unlimited"
+		if lim.Symbols != nil {
+			symbols = fmt.Sprint(*lim.Symbols)
+		}
+		w("| `%s` | %s | %s |\n", id, cap, symbols)
 	}
 
 	// 4. The widget catalog, from the same data GET /catalog serves.
@@ -252,17 +256,8 @@ func hashJSON(v any) string {
 
 // tierOrder sorts plans lowest first, using the same priority the API
 // uses to pick a user's tier from their roles.
-// tierOrder lists plan ids weakest-first.
-//
-// It has to be deterministic or its own CI guard flakes, and the rank
-// comparator alone is not: TierFromRoles returns "super_user" the moment it
-// SEES that role, wherever in the slice, so super_user and uplink_ultimate
-// compare false in both directions — equal. sort.Slice is unstable, so the
-// pair's order then followed Go's randomised map iteration and the table
-// came out differently run to run.
-//
-// Sorting by id first gives every tie a fixed answer; the stable rank sort
-// on top of it keeps that answer while ordering by plan strength.
+// Sorting by ID first gives any equal ranks a deterministic order
+// independent of Go's randomized map iteration.
 func tierOrder(m map[string]widgets.WidgetLimits) []string {
 	ids := make([]string, 0, len(m))
 	for id := range m {

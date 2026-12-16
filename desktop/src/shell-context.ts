@@ -30,6 +30,10 @@ export interface ShellState {
   onRetryAnalytics?: () => void;
   tier: SubscriptionTier;
   subscriptionInfo: SubscriptionInfo | null;
+  /** Re-check the subscription and refresh the token if the tier changed. */
+  refreshEntitlement?: () => Promise<boolean>;
+  /** Open the Scrollr Uplink plan page (for surfaces outside the router's reach). */
+  onNavigateToUplink?: () => void;
   onLogin: () => void;
   onLogout: () => void;
   autostartEnabled: boolean;

@@ -1,4 +1,6 @@
-// desktop/src/components/support/support-content.ts
+import { TIER_LIMITS } from "../../tierLimits";
+
+const watchlistLimits = `Each Stocks or Crypto watchlist holds up to ${TIER_LIMITS.free.maxSymbols} symbols on Free and ${TIER_LIMITS.uplink.maxSymbols} on Uplink. News feeds and sports scores have no cap.`;
 
 // ── FAQ Items ─────────────────────────────────────────────────────
 
@@ -11,7 +13,7 @@ export const FAQ_ITEMS: FAQItem[] = [
   {
     question: "Is Scrollr free?",
     answer:
-      "Yes. The free tier streams real-time data to 3 widgets at once, with no ads and no cap on what goes inside each one. Paid plans add pages on your bar and ticker rows — they do not unlock data, widgets, or live streaming.",
+      `Yes. Free streams live data to 3 widgets at once, with no ads. ${watchlistLimits}`,
   },
   {
     question: "Does it affect my computer's performance?",
@@ -61,12 +63,12 @@ export const FAQ_ITEMS: FAQItem[] = [
   {
     question: "How does live data work vs. polling?",
     answer:
-      "Every plan gets the same persistent SSE connection, so updates arrive the instant data changes on the server. Polling is the fallback for when that connection drops, and it is faster on paid plans: 60s on Free, 30s on Uplink, 10s on Uplink Pro (Ultimate polls at 30s because SSE carries it). The current mode shows in the title bar next to the Pin button — a green dot means Live, a normal dot means Polling.",
+      "Every plan gets the same persistent SSE connection, so updates arrive the instant data changes on the server. Polling is the fallback for when that connection drops: every 60 seconds on Free, every 30 seconds on Uplink. The current mode shows in the title bar next to the Pin button — a green dot means Live, a normal dot means Polling.",
   },
   {
-    question: "What's the difference between Uplink tiers?",
+    question: "What's the difference between Free and Uplink?",
     answer:
-      "Plans differ by how many widgets run at once, and how many ticker rows you get. Free: 3 widgets, 1 row. Uplink: 6 widgets, 2 rows. Uplink Pro: 12 widgets, 3 rows. Uplink Ultimate: unlimited widgets, 3 rows with per-row speed and direction. Every plan gets every widget and unlimited items inside each one.",
+      `Free runs 3 widgets at once. Uplink runs unlimited widgets and adds priority support and early access to new builds. Clock and Weather are free on both. ${watchlistLimits} Existing Uplink Pro and Uplink Ultimate accounts keep the same benefits as Uplink.`,
   },
 ];
 
@@ -137,7 +139,7 @@ export const TROUBLESHOOTING_ARTICLES: TroubleshootingArticle[] = [
       "Yesterday's games still showing as live",
     ],
     steps: [
-      "Scores stream live over SSE on every plan. If that connection drops the app falls back to polling, which is plan-based: 60s on Free, 30s on Uplink, 10s on Uplink Pro.",
+      "Scores stream live over SSE on every plan. If that connection drops the app falls back to polling: every 60 seconds on Free, every 30 seconds on Uplink.",
       "Check your current delivery mode in the title bar (next to the Pin button) — green dot is Live, normal dot is Polling.",
       "Try switching to a different widget and back.",
     ],
@@ -234,7 +236,7 @@ export const GETTING_STARTED_STEPS: GettingStartedStep[] = [
     title: "Upgrade Your Plan",
     iconName: "Zap",
     description:
-      "Free accounts run 3 widgets at once. There is no limit on symbols, feeds or leagues inside a widget. Upgrade for more pages on your bar and ticker rows.",
+      `Upgrade for more pages, more ticker rows and longer watchlists. ${watchlistLimits}`,
   },
 ];
 
@@ -244,7 +246,7 @@ export const BILLING_FAQ: FAQItem[] = [
   {
     question: "How do I upgrade my plan?",
     answer:
-      "Open the Catalog or go to your Account page (avatar chip in the sidebar footer) and click \"Upgrade\". You'll be directed to our website to complete checkout with Stripe.",
+      "Open the Catalog or go to your Account page (avatar chip in the sidebar footer) and click \"Upgrade\". Checkout opens in your browser with Stripe, and Unlimited turns on in the app as soon as you pay.",
   },
   {
     question: "How do I cancel my subscription?",
@@ -254,12 +256,12 @@ export const BILLING_FAQ: FAQItem[] = [
   {
     question: "What happens when my trial ends?",
     answer:
-      "Your card is charged automatically at the plan rate you selected during checkout. During the trial, you get full Uplink Ultimate access regardless of which plan you chose.",
+      "It depends on the trial. The 14-day trial you start in the app needs no card: it ends on its own, nothing is charged, and any widgets over the Free limit are paused, never deleted. The 7-day trial from checkout on the website bills your card automatically at the rate you picked (monthly or annual) unless you cancel before it ends. Both give full Uplink access.",
   },
   {
     question: "Can I change my plan?",
     answer:
-      "Yes. Upgrades take effect immediately with prorated billing. Downgrades take effect at the end of your current billing period.",
+      "There is one paid plan, Uplink, billed monthly or annually. Open \"Manage Subscription\" on your Account page (avatar chip in the sidebar footer) to see your billing options or cancel. An older plan (Uplink Pro or Uplink Ultimate) keeps working as it is.",
   },
   {
     question: "How do I update my payment method?",

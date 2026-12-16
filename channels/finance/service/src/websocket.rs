@@ -3,12 +3,12 @@ use std::{collections::HashMap, sync::{Arc, LazyLock}, time::{Duration, Instant}
 use anyhow::Context;
 
 use reqwest::Client;
-use tokio::{net::TcpStream, sync::{Mutex, RwLock}, time};
+use tokio::{net::TcpStream, sync::{Mutex, RwLock, watch}, time};
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async_with_config,
     tungstenite::protocol::{Message, WebSocketConfig},
 };
-use futures_util::{SinkExt, StreamExt, stream::{self, SplitSink, SplitStream}};
+use futures_util::{SinkExt, StreamExt, stream};
 use crate::{database::{PgPool, DatabaseTradeData, Utc, get_trades, insert_symbol, update_previous_close, update_trade}, log::{error, info, warn}};
 
 /// Maximum WebSocket message / frame size we will accept from TwelveData.
@@ -97,7 +97,7 @@ async fn connect_ws_with_timeout(
     Ok(ws_stream)
 }
 
-pub(crate) async fn connect(subscriptions: Vec<String>, api_key: String, client: Arc<Client>, pool: Arc<PgPool>, health_state: Arc<Mutex<FinanceHealth>>) -> Result<(), anyhow::Error> {
+pub(crate) async fn connect(mut subscriptions: watch::Receiver<Vec<String>>, api_key: String, client: Arc<Client>, pool: Arc<PgPool>, health_state: Arc<Mutex<FinanceHealth>>) -> Result<(), anyhow::Error> {
     let state = Arc::new(RwLock::new(WebSocketState::new()));
 
     let ws_base = std::env::var("TWELVEDATA_WS_URL")
@@ -115,70 +115,73 @@ pub(crate) async fn connect(subscriptions: Vec<String>, api_key: String, client:
     let ws_stream = connect_ws_with_timeout(url, ws_config, WS_CONNECT_TIMEOUT).await?;
     info!("WebSocket client connected to TwelveData");
 
-    // Set connection status to connected
+    let (mut writer, reader) = ws_stream.split();
+    let current = subscriptions.borrow_and_update().clone();
+    send_symbols(&mut writer, "subscribe", &current).await?;
     {
         let mut health = health_state.lock().await;
-        health.update_health(
-            String::from("connected"),
-            0,
-            0,
-            None,
-        );
+        health.update_health("connected".into(), 0, 0, None);
+        health.active_symbols_count = current.len();
     }
 
-    let (writer, reader) = ws_stream.split();
-    let writer = Arc::new(Mutex::new(writer));
-
-    // Subscribe to all symbols in one message. Done inline rather than
-    // via `tokio::spawn` — the send is a few microseconds and we want its
-    // failure to surface here instead of vanishing into a detached task.
-    ws_send(Arc::clone(&writer), subscriptions).await?;
-
-    // Spawn heartbeat task
-    let heartbeat = tokio::spawn(ws_heartbeat(Arc::clone(&writer)));
-
-    ws_read(reader, Arc::clone(&state), client, api_key, pool, health_state.clone()).await;
-
-    // The heartbeat holds the write half; without this a dead connection
-    // stays open behind a reconnect for as long as writes keep buffering.
-    heartbeat.abort();
-
+    // A failed write ends the reader through its normal batch-drain path.
+    // Reconnects always start from the latest complete snapshot.
+    let writes = write_loop(writer, subscriptions, current, health_state.clone());
+    tokio::pin!(writes);
+    let mut reader = reader.take_until(writes);
+    ws_read_loop(&mut reader, state, health_state, move |state_clone, health_clone| {
+        process_batch(
+            state_clone,
+            Arc::clone(&client),
+            api_key.clone(),
+            Arc::clone(&pool),
+            health_clone,
+        )
+    }).await;
+    if let Some(result) = reader.take_result() {
+        result?;
+    }
     Ok(())
 }
 
-/// Send a single subscribe message for all symbols (TwelveData accepts comma-separated).
-///
-/// Returns an error when the send fails so the caller can surface the
-/// failure through the readiness gate instead of quietly running without
-/// any subscriptions.
-async fn ws_send(
-    writer: Arc<Mutex<SplitSink<WebSocketStream<MaybeTlsStream<TcpStream>>, Message>>>,
-    subscriptions: Vec<String>,
-) -> anyhow::Result<()> {
-    let symbols_csv = subscriptions.join(",");
-    let sub_msg = format!(
-        r#"{{"action":"subscribe","params":{{"symbols":"{}"}}}}"#,
-        symbols_csv
-    );
-
-    info!("Subscribing to {} symbols", subscriptions.len());
-
-    let mut w = writer.lock().await;
-    w.send(Message::Text(sub_msg.into()))
-        .await
-        .map_err(|e| anyhow::anyhow!("failed to send subscription message: {e}"))?;
+async fn send_symbols<S>(writer: &mut S, action: &str, symbols: &[String]) -> anyhow::Result<()>
+where
+    S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
+    if !symbols.is_empty() {
+        let msg = serde_json::json!({"action": action, "params": {"symbols": symbols.join(",")}});
+        writer.send(Message::Text(msg.to_string().into())).await
+            .with_context(|| format!("send {action} for {} symbols", symbols.len()))?;
+    }
     Ok(())
 }
 
-/// Send periodic heartbeats to keep the TwelveData connection alive.
-async fn ws_heartbeat(writer: Arc<Mutex<SplitSink<WebSocketStream<MaybeTlsStream<TcpStream>>, Message>>>) {
-    let heartbeat_msg = r#"{"action":"heartbeat"}"#;
+async fn write_loop<S>(
+    mut writer: S,
+    mut subscriptions: watch::Receiver<Vec<String>>,
+    mut current: Vec<String>,
+    health: Arc<Mutex<FinanceHealth>>,
+) -> anyhow::Result<()>
+where
+    S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
+    let mut heartbeat = time::interval_at(time::Instant::now() + HEARTBEAT_INTERVAL, HEARTBEAT_INTERVAL);
+    heartbeat.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
     loop {
-        time::sleep(HEARTBEAT_INTERVAL).await;
-        let mut w = writer.lock().await;
-        if let Err(e) = w.send(Message::Text(heartbeat_msg.into())).await {
-            warn!("Heartbeat send failed (connection may be closing): {e}");
-            break;
+        tokio::select! {
+            _ = heartbeat.tick() => {
+                writer.send(Message::Text(r#"{"action":"heartbeat"}"#.into())).await?;
+            }
+            Ok(()) = subscriptions.changed() => {
+                let next = subscriptions.borrow_and_update().clone();
+                // Release credits before asking for replacements at the provider cap.
+                let removed: Vec<_> = current.iter().filter(|s| !next.contains(s)).cloned().collect();
+                let added: Vec<_> = next.iter().filter(|s| !current.contains(s)).cloned().collect();
+                send_symbols(&mut writer, "unsubscribe", &removed).await?;
+                send_symbols(&mut writer, "subscribe", &added).await?;
+                health.lock().await.active_symbols_count = next.len();
+                current = next;
+            }
         }
     }
 }
@@ -198,26 +201,6 @@ async fn join_active_batch(
         Some(handle) => handle.await,
         None => std::future::pending().await,
     }
-}
-
-async fn ws_read(
-    reader: SplitStream<WebSocketStream<MaybeTlsStream<TcpStream>>>,
-    state: Arc<RwLock<WebSocketState>>,
-    client: Arc<Client>,
-    api_key: String,
-    pool: Arc<PgPool>,
-    health_state: Arc<Mutex<FinanceHealth>>,
-) {
-    ws_read_loop(reader, state, health_state, move |state_clone, health_clone| {
-        process_batch(
-            state_clone,
-            Arc::clone(&client),
-            api_key.clone(),
-            Arc::clone(&pool),
-            health_clone,
-        )
-    })
-    .await;
 }
 
 async fn ws_read_loop<S, E, F, Fut>(
@@ -367,6 +350,7 @@ async fn ws_read_loop<S, E, F, Fut>(
     {
         let state_read = state.read().await;
         let mut health = health_state.lock().await;
+        health.active_symbols_count = 0;
         let current_batch = health.batch_number;
         health.update_health(
             String::from("disconnected"),
@@ -859,6 +843,28 @@ async fn process_single_trade(trade: &TradeData, trades_map: Arc<HashMap<String,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn changed_demand_releases_then_adds_only_the_delta() {
+        use tokio_tungstenite::tungstenite::protocol::Role;
+        let (client, server) = tokio::io::duplex(4096);
+        let writer = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
+        let mut reader = WebSocketStream::from_raw_socket(server, Role::Server, None).await;
+        let current = vec!["KO".into(), "AAPL".into()];
+        let (tx, rx) = watch::channel(current.clone());
+        let health = Arc::new(Mutex::new(FinanceHealth::new()));
+        let task = tokio::spawn(write_loop(writer, rx, current, health.clone()));
+        tx.send(vec!["AAPL".into(), "AMD".into(), "V".into()]).unwrap();
+        for (action, symbols) in [("unsubscribe", "KO"), ("subscribe", "AMD,V")] {
+            let msg = time::timeout(Duration::from_secs(2), reader.next())
+                .await.unwrap().unwrap().unwrap();
+            let json: serde_json::Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+            assert_eq!(json["action"], action);
+            assert_eq!(json["params"]["symbols"], symbols);
+        }
+        assert_eq!(health.lock().await.active_symbols_count, 3);
+        task.abort();
+    }
 
     #[test]
     fn quote_backoff_grows_caps_and_resets() {

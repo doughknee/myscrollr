@@ -6,7 +6,11 @@ metadata:
   labels:
     app: finance-service
 spec:
+  # One shared TwelveData key. Never run two independent budgets on rollout.
   replicas: 1
+  strategy:
+    type: Recreate
+    rollingUpdate: null
   progressDeadlineSeconds: 1500
   selector:
     matchLabels:
@@ -17,6 +21,9 @@ spec:
         app: finance-service
     spec:
       automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: ghcr-pull-secret
+        - name: scrollr
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -26,7 +33,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: finance-service
-          image: registry.digitalocean.com/scrollr/finance-service:latest
+          image: ghcr.io/doughknee/scrollr/finance-service:latest
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -35,6 +42,8 @@ spec:
           ports:
             - containerPort: 3001
           env:
+            - name: DB_MAX_CONNS
+              value: "3"
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:
@@ -47,9 +56,25 @@ spec:
                   key: TWELVEDATA_API_KEY
             - name: PORT
               value: "3001"
+            - name: FINANCE_PRICE_MODE
+              valueFrom:
+                configMapKeyRef:
+                  name: channels-config
+                  key: FINANCE_PRICE_MODE
+            - name: FINANCE_REST_CREDITS_PER_MIN
+              valueFrom:
+                configMapKeyRef:
+                  name: channels-config
+                  key: FINANCE_REST_CREDITS_PER_MIN
+            - name: FINANCE_DEMAND_DRIVEN
+              valueFrom:
+                configMapKeyRef:
+                  name: channels-config
+                  key: FINANCE_DEMAND_DRIVEN
+                  optional: true
             # Sentry — per-service DSN inlined (ingestion-only, not a leak).
             - name: SENTRY_DSN
-              value: "https://417c34bda8a4da7bc50b5c7dc5318e17@o4511384091033600.ingest.us.sentry.io/4511384412487680"
+              value: "https://f2be0ec9e82e4eca94ac5e7807f182bb@errors.relentnet.dev/11"
             - name: ENVIRONMENT
               valueFrom:
                 secretKeyRef:
@@ -72,7 +97,7 @@ spec:
             limits:
               cpu: 500m
               memory: 256Mi
-          # Startup: wait for DB init + first WebSocket connect. 5 min
+          # Startup: wait for DB init + first price update or idle tick. 5 min
           # runway is enough even when TwelveData is slow to respond.
           startupProbe:
             httpGet:

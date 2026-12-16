@@ -686,7 +686,9 @@ var catalog = []WidgetDef{
 		Description: "Local time and world clocks",
 	},
 	{
-		ID: "timer", Name: "Timer", Category: "utility", Color: "#f59e0b",
+		// timer, uptime and github are off the add grid for now (2026-12-14, M0).
+		// Anyone who already has one keeps it, config and all.
+		ID: "timer", Name: "Timer", Category: "utility", Color: "#f59e0b", Hidden: true,
 		Group: "Desk", AddedAt: addedV110,
 		Keywords:    []string{"pomodoro", "stopwatch", "countdown"},
 		Description: "Pomodoro, countdown, and stopwatch tools",
@@ -704,14 +706,14 @@ var catalog = []WidgetDef{
 		Description: "Live CPU, memory, and GPU stats",
 	},
 	{
-		ID: "uptime", Name: "Uptime", Category: "utility", Color: "#10b981",
+		ID: "uptime", Name: "Uptime", Category: "utility", Color: "#10b981", Hidden: true,
 		Group: "Dev", AddedAt: addedV110,
 		Keywords:    []string{"kuma", "status", "monitor"},
 		Description: "Monitor status from Uptime Kuma",
 		LogoURL:     "https://icon.horse/icon/uptime.kuma.pet",
 	},
 	{
-		ID: "github", Name: "GitHub", Category: "utility", Color: "#f97316",
+		ID: "github", Name: "GitHub", Category: "utility", Color: "#f97316", Hidden: true,
 		Group: "Dev", AddedAt: addedV110,
 		Keywords:    []string{"actions", "ci", "pull requests", "reviews", "checks"},
 		Description: "CI and pull requests that need you, from your GitHub",

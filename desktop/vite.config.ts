@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath, URL } from "node:url";
 
 import { defineConfig, loadEnv } from "vite";
-import type { Plugin } from "vite";
+import type { Plugin, UserConfig } from "vite";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
@@ -51,7 +51,7 @@ function webMode(): Plugin {
   };
 }
 
-export default defineConfig(({ mode }) => ({
+export default defineConfig(({ mode }): UserConfig => ({
   plugins: [
     tanstackRouter({
       target: "react",
@@ -64,9 +64,26 @@ export default defineConfig(({ mode }) => ({
     // Dev only (apply: "serve"): lets scripts/dev/devctl.mjs run code in a window.
     devBus(),
     webMode(),
+    // Check module IDs in every emitted chunk, even when minified.
+    // This also covers the website Docker build.
+    mode === "embed" && {
+      name: "scrollr-no-sentry-in-embed",
+      generateBundle(_, bundle) {
+        for (const output of Object.values(bundle)) {
+          if (output.type !== "chunk") continue;
+          for (const id of Object.keys(output.modules)) {
+            if (id.replaceAll("\\", "/").includes("/@sentry/")) {
+              this.error(`Sentry must stay out of /bar/: ${id}`);
+            }
+          }
+        }
+      },
+    },
     // Sentry plugin MUST be last so it sees the final bundle output.
-    // Disabled automatically when SENTRY_AUTH_TOKEN isn't set (local builds).
+    // v5.3 already logs upload failures and continues. A blanket
+    // errorHandler would also mask invalid plugin configuration.
     sentryVitePlugin({
+      url: process.env.SENTRY_URL || undefined,
       org: process.env.SENTRY_ORG,
       project: "scrollr-desktop",
       authToken: process.env.SENTRY_AUTH_TOKEN,
@@ -74,7 +91,7 @@ export default defineConfig(({ mode }) => ({
       sourcemaps: {
         filesToDeleteAfterUpload: ["./dist/**/*.map"],
       },
-      disable: !process.env.SENTRY_AUTH_TOKEN,
+      disable: mode === "embed" || !process.env.SENTRY_AUTH_TOKEN || !process.env.SENTRY_URL,
       telemetry: false,
     }),
   ],

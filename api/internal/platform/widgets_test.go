@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"slices"
 	"testing"
 	"time"
 )
@@ -91,6 +92,28 @@ func TestDataSourceForWidget(t *testing.T) {
 	for _, c := range cases {
 		if got := DataSourceForWidget(c.widget); got != c.want {
 			t.Errorf("DataSourceForWidget(%q) = %q, want %q", c.widget, got, c.want)
+		}
+	}
+}
+
+// Hidden takes a widget off the add grid and nothing else. This pins which
+// entries carry the flag, and that each still resolves by id: a hidden widget
+// that stopped resolving would strand the rows and settings of everyone who
+// already has it.
+func TestHiddenWidgetsStayInTheCatalog(t *testing.T) {
+	var got []string
+	for _, def := range Catalog() {
+		if def.Hidden {
+			got = append(got, def.ID)
+		}
+	}
+	want := []string{"rss_custom", "timer", "uptime", "github"}
+	if !slices.Equal(got, want) {
+		t.Errorf("Hidden widgets = %v, want %v", got, want)
+	}
+	for _, id := range want {
+		if def, ok := WidgetByID(id); !ok || def.Name == "" || !IsKnownWidgetType(id) {
+			t.Errorf("hidden widget %q no longer resolves by id", id)
 		}
 	}
 }

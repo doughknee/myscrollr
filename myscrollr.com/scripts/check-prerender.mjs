@@ -135,14 +135,17 @@ const ROUTES = [
   {
     path: '/uplink',
     file: 'uplink/index.html',
-    minJsonLd: 3,
-    expectedBody: 'Plans for more widgets at once',
-  }, // org + productOffers + faq
+    minJsonLd: 3, // org + productOffers + faq
+    // The fallback is the real page in its signed-out state (the client
+    // swaps in live billing state), so assert the buy box, not a stub.
+    expectedBody: 'Everything unlocked, one simple plan.',
+    expectedH1: 'Your whole desk, running live.',
+  },
   {
     path: '/uplink/lifetime',
     file: 'uplink/lifetime/index.html',
     minJsonLd: 1, // organization
-    expectedBody: 'One payment. Permanent access.',
+    expectedBody: 'Founding Lifetime is closed',
   },
   {
     path: '/status',

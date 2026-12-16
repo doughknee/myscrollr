@@ -736,6 +736,7 @@ func RunGDPRPurgePass(ctx context.Context) {
 	`, now, floor)
 	if err != nil {
 		log.Printf("[GDPR Purge] scan failed: %v", err)
+		platform.ReportJobFailure(ctx, "GDPR purge scan")
 		return
 	}
 	subs := []string{}
@@ -747,6 +748,9 @@ func RunGDPRPurgePass(ctx context.Context) {
 	}
 	rows.Close()
 
+	if rows.Err() != nil {
+		platform.ReportJobFailure(ctx, "GDPR purge scan")
+	}
 	for _, sub := range subs {
 		if err := PurgeUserAccount(ctx, sub); err != nil {
 			log.Printf("[GDPR Purge] %s failed: %v (will retry on next pass)", sub, err)

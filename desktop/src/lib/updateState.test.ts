@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { DOWNLOAD_TIMEOUT_MS, UpdateController } from "./updateState";
+import { registerFailureSink } from "./failureReports";
 import type { UpdateCandidate, UpdateDependencies } from "./updateState";
 
 function deferred<T = void>() {
@@ -14,6 +15,32 @@ function setup(initial = { version: "1.7.2", channel: undefined as unknown, fres
   return { controller: new UpdateController(deps), candidate, deps };
 }
 describe("shared update controller", () => {
+  it("reports handled failures once per operation without native error text", async () => {
+    const { controller, deps, candidate } = setup();
+    const report = vi.fn();
+    registerFailureSink(report);
+    try {
+      vi.mocked(deps.check).mockRejectedValueOnce("secret");
+      await controller.check();
+      for (const step of [candidate.download, candidate.install]) {
+        await controller.check();
+        vi.mocked(step).mockRejectedValueOnce(new Error("secret"));
+        await controller.install();
+      }
+      await controller.check();
+      await controller.install();
+      vi.mocked(deps.restart).mockRejectedValueOnce(new Error("secret"));
+      await controller.restart();
+      expect(report.mock.calls.map(([failure]) => failure.tags)).toEqual(
+        ["check_update_channel", "downloading", "installing", "restarting"]
+          .map(command => ({ source: "updater", command })),
+      );
+      expect(JSON.stringify(report.mock.calls)).not.toContain("secret");
+    } finally {
+      registerFailureSink(undefined);
+    }
+  });
+
   it.each([
     ["1.7.2", undefined, true, "stable"], ["1.8.0-beta.1", undefined, true, "beta"],
     ["1.8.0-beta.1", undefined, false, "stable"], ["1.8.0-beta.1", "stable", true, "stable"],

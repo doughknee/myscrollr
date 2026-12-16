@@ -299,7 +299,7 @@ export default function WidgetPanel({
               <div className="grid grid-cols-2 gap-2 px-5 pt-3.5">
                 <Fact
                   label="On your bar"
-                  value={item.freeSlot ? "Free · rides the edge" : "1 page · unlimited items"}
+                  value={item.freeSlot ? "Free · rides the edge" : "1 page"}
                 />
                 <Fact
                   label="Plan"

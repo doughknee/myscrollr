@@ -4,6 +4,12 @@ metadata:
   name: core-config
   namespace: scrollr
 data:
+  # scrollr-db-lean (db-s-1vcpu-1gb) allows 22 non-superuser connections.
+  # Steady 2x3 (core-api) + 3 (finance) + 2 (sports) + 2 (rss) + 2 (Sequin) = 15/22.
+  # Core-only rolling surge (3x3 core-api + 1 migrator + 9 others) = 19/22.
+  DB_MAX_CONNS: "3"
+  DB_MIN_CONNS: "1"
+
   # Derived URLs (replaces COOLIFY_FQDN build arg)
   API_URL: "https://api.myscrollr.com"
   # Oldest desktop version the API supports; served at /app/min-version.
@@ -40,8 +46,15 @@ data:
   LOGTO_SUPER_USER_ROLE_ID: "saaf40fy2iaxu1bwhy0m8"
 
   # Stripe price IDs (not secret) — LIVE mode
-  STRIPE_PRICE_MONTHLY: "price_1TMyBUFk6czwHVgrocQKaBHD"
-  STRIPE_PRICE_ANNUAL: "price_1TMyBUFk6czwHVgr2AysFrfL"
+  # STRIPE_PRICE_MONTHLY / _ANNUAL are the ONLY prices a customer can buy
+  # ($6.99/mo and $59/yr on Uplink product prod_ULfVzE68uHtWP5).
+  STRIPE_PRICE_MONTHLY: "price_1UmaK1Fk6czwHVgrJ8wVkw9v"
+  STRIPE_PRICE_ANNUAL: "price_1UmaK2Fk6czwHVgrf8ZsfJVH"
+  # The old $9.99/mo and $79.99/yr prices existing subscribers renew on. Not
+  # purchasable; they keep those renewals mapped to monthly/annual after the
+  # two lines above change. Leave these as they are.
+  STRIPE_PRICE_LEGACY_MONTHLY: "price_1TMyBUFk6czwHVgrocQKaBHD"
+  STRIPE_PRICE_LEGACY_ANNUAL: "price_1TMyBUFk6czwHVgr2AysFrfL"
   # $999 one-time, permanent Ultimate (repriced 2026-07-02). The old $399
   # price (price_1TMyBWFk6czwHVgr5Y2xteB7) stays purchasable until this
   # deploys — archive it in the Stripe dashboard afterwards.

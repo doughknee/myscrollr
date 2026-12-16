@@ -1,4 +1,4 @@
-use std::{env, time::Duration, sync::Arc};
+use std::{collections::HashSet, env, time::Duration, sync::Arc};
 use anyhow::{Context, Result};
 use sqlx::postgres::PgPoolOptions;
 pub use sqlx::PgPool;
@@ -6,18 +6,28 @@ use sqlx::{FromRow, query, query_as};
 use chrono::Utc;
 use serde::Deserialize;
 
+fn parse_db_max_conns(raw: Option<&str>) -> u32 {
+    const DEFAULT: u32 = 20;
+    let Some(raw) = raw else {
+        return DEFAULT;
+    };
+    match raw.parse::<u32>() {
+        Ok(n) if n > 0 => n,
+        _ => {
+            eprintln!("[DB] Invalid DB_MAX_CONNS, expected a positive integer. Using {DEFAULT}.");
+            DEFAULT
+        }
+    }
+}
+
 pub async fn initialize_pool() -> Result<PgPool> {
+    let max_conns = parse_db_max_conns(env::var("DB_MAX_CONNS").ok().as_deref());
     let pool_options = PgPoolOptions::new()
-        // Pool sizing rationale: sports runs parallel per-league polls and
-        // each one can spawn several concurrent upserts. Ten connections
-        // was producing occasional `acquire_timeout` pressure when several
-        // leagues completed their fetch simultaneously; 20 gives headroom
-        // without straining the Postgres connection budget.
-        .max_connections(20)
-        // Keep one warm connection so the first query after an idle period
-        // doesn't eat the TLS/auth handshake latency.
+        // Share the database budget across pods. Keep one connection warm
+        // and allow bursts to queue for up to 30s on small pools.
+        .max_connections(max_conns)
         .min_connections(1)
-        .acquire_timeout(Duration::from_secs(10))
+        .acquire_timeout(Duration::from_secs(30))
         .idle_timeout(Duration::from_secs(30));
 
     let database_url = if let Ok(url) = env::var("DATABASE_URL") {
@@ -201,6 +211,32 @@ pub async fn seed_tracked_leagues(pool: Arc<PgPool>, leagues: Vec<LeagueConfig>)
             .await?;
     }
     Ok(())
+}
+
+/// Return the distinct league names currently referenced by at least one
+/// enabled row in `user_widgets` (`config->'leagues'`).
+///
+/// Used by demand-driven polling (SCROLLR-10) so zero-widget leagues never
+/// burn api-sports.io daily quota. Callers must preserve the previous active
+/// set on error so a transient DB blip never silences live sports.
+pub async fn get_configured_sports_leagues(pool: &Arc<PgPool>) -> Result<HashSet<String>> {
+    let mut conn = pool.acquire().await?;
+    let rows: Vec<(String,)> = query_as(
+        "SELECT DISTINCT elem
+         FROM user_widgets,
+              jsonb_array_elements_text(
+                  CASE WHEN jsonb_typeof(config->'leagues') = 'array'
+                       THEN config->'leagues'
+                       ELSE '[]'::jsonb
+                  END
+              ) AS elem
+         WHERE enabled = TRUE
+           AND (widget_type = 'sports' OR widget_type LIKE 'sports_%')
+           AND elem <> ''"
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows.into_iter().map(|(league,)| league).collect())
 }
 
 /// Disable any tracked_leagues rows not present in the config file.
@@ -603,4 +639,23 @@ pub async fn upsert_team(pool: &Arc<PgPool>, t: TeamData) -> Result<()> {
     .execute(&mut *conn)
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_db_max_conns;
+
+    #[test]
+    fn db_max_conns_defaults_and_overrides() {
+        assert_eq!(parse_db_max_conns(None), 20);
+        assert_eq!(parse_db_max_conns(Some("1")), 1);
+        assert_eq!(parse_db_max_conns(Some("3")), 3);
+    }
+
+    #[test]
+    fn invalid_db_max_conns_falls_back() {
+        for raw in ["", "0", "-1", "abc", "4294967296"] {
+            assert_eq!(parse_db_max_conns(Some(raw)), 20, "input {raw:?}");
+        }
+    }
 }

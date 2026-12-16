@@ -192,6 +192,7 @@ export function selectFinanceFill(
   watchlist: readonly string[],
   starters: readonly string[],
   assetClass: string | undefined,
+  now = Date.now(),
 ): Trade[] {
   const crypto = (s: string) => s.includes("/");
   const bySym = new Map(
@@ -199,8 +200,16 @@ export function selectFinanceFill(
       .filter((t) => !assetClass || (assetClass === "crypto") === crypto(t.symbol))
       .map((t) => [t.symbol, t] as const),
   );
+  // An inactive symbol can retain a high day_volume indefinitely. Prefer
+  // quotes updated in the last day, keeping older closes as a weekend fallback.
+  const cutoff = now - 24 * 60 * 60 * 1000;
   const byVolume = [...bySym.values()]
-    .sort((a, b) => (b.day_volume ?? 0) - (a.day_volume ?? 0) || a.symbol.localeCompare(b.symbol))
+    .map((t) => ({
+      symbol: t.symbol,
+      volume: t.day_volume ?? 0,
+      fresh: Date.parse(t.last_updated ?? "") >= cutoff,
+    }))
+    .sort((a, b) => Number(b.fresh) - Number(a.fresh) || b.volume - a.volume || a.symbol.localeCompare(b.symbol))
     .map((t) => t.symbol);
   const popular = assetClass === "stock" || assetClass === "crypto" ? POPULAR_SYMBOLS[assetClass] : [];
   const mine = new Set(watchlist);

@@ -117,3 +117,128 @@ describe("MonitorsRows placement failures", () => {
     vi.doUnmock("@tauri-apps/api/window");
   });
 });
+
+// v1.9.0: more screens and Fill are Unlimited on Free, but nothing saved is taken away.
+describe("Free-tier screens and Fill", () => {
+  it("freeMonitorChoice moves the bar on Free instead of adding a screen", async () => {
+    const { freeMonitorChoice, fillLocked } = await import("./MonitorMap");
+    const one = new Set(["A"]);
+    expect(freeMonitorChoice(one, "B", true, true)).toBe("move");
+    expect(freeMonitorChoice(one, "B", true, false)).toBe("toggle"); // paid
+    expect(freeMonitorChoice(new Set(["A", "B"]), "C", true, true)).toBe("block"); // grandfathered: keep, never grow
+    expect(freeMonitorChoice(new Set(["A", "B"]), "C", true, false)).toBe("toggle"); // paid
+    expect(freeMonitorChoice(new Set(["A", "B"]), "B", false, true)).toBe("toggle"); // turning off is free
+    expect(fillLocked(true, { mode: "docked", readingSize: 100 } as never)).toBe(true);
+    expect(fillLocked(true, { mode: "grid", readingSize: 100 } as never)).toBe(false); // a saved Fill stays
+    expect(fillLocked(false, { mode: "docked", readingSize: 100 } as never)).toBe(false);
+  });
+
+  async function renderRows(props: Record<string, unknown>) {
+    vi.resetModules();
+    vi.doMock("@tauri-apps/api/core", () => ({
+      invoke: vi.fn(async (cmd: string) => (cmd === "list_monitors" ? DESK : null)),
+    }));
+    vi.doMock("@tauri-apps/api/event", () => ({
+      emit: vi.fn(async () => {}),
+      listen: vi.fn(async () => () => {}),
+    }));
+    vi.doMock("@tauri-apps/api/window", () => ({ getAllWindows: async () => [] }));
+    const { MonitorsRows } = await import("./MonitorMap");
+    const rtl = await import("@testing-library/react");
+    const onChange = vi.fn();
+    const onDisplayChange = vi.fn();
+    const onUpgrade = vi.fn();
+    rtl.render(
+      <MonitorsRows
+        chosen={[]}
+        onChange={onChange}
+        displays={{}}
+        onDisplayChange={onDisplayChange}
+        freeTier
+        onUpgrade={onUpgrade}
+        upgradeLabel="Try free for 14 days"
+        {...props}
+      />,
+    );
+    await rtl.screen.findByText("Display 1 · 3440 × 1440");
+    return { ...rtl, onChange, onDisplayChange, onUpgrade };
+  }
+
+  it("keeps a saved second screen and a saved Fill display on Free", async () => {
+    const { screen, onChange, onDisplayChange } = await renderRows({
+      chosen: [DESK[0].name, DESK[1].name],
+      displays: { [DESK[1].name]: { mode: "grid", readingSize: 100 } },
+    });
+    const switches = screen.getAllByRole("switch");
+    expect(switches[0]).toHaveAttribute("aria-checked", "true");
+    expect(switches[1]).toHaveAttribute("aria-checked", "true");
+    const mode2 = screen.getByRole("radiogroup", { name: "Display 2 mode" });
+    expect(mode2.querySelector("[aria-checked=true]")?.textContent).toBe("Fill this display");
+    expect(onChange).not.toHaveBeenCalled();
+    expect(onDisplayChange).not.toHaveBeenCalled();
+    vi.doUnmock("@tauri-apps/api/core");
+    vi.doUnmock("@tauri-apps/api/event");
+    vi.doUnmock("@tauri-apps/api/window");
+  });
+
+  it("a grandfathered two-screen Free account cannot add a third, but can turn one off", async () => {
+    const { screen, fireEvent, onChange, onUpgrade } = await renderRows({
+      chosen: [DESK[0].name, DESK[1].name],
+    });
+    const switches = screen.getAllByRole("switch");
+    fireEvent.click(switches[2]);
+    expect(onChange).not.toHaveBeenCalled();
+    expect(onUpgrade).not.toHaveBeenCalled(); // asks, never starts the trial on its own
+    fireEvent.click(switches[1]);
+    expect(onChange).toHaveBeenCalledWith([DESK[0].name]);
+    vi.doUnmock("@tauri-apps/api/core");
+    vi.doUnmock("@tauri-apps/api/event");
+    vi.doUnmock("@tauri-apps/api/window");
+  });
+
+  it("the gate toasts offer See Uplink, which opens the plan page and never starts the trial", async () => {
+    const toast = vi.fn();
+    vi.doMock("sonner", () => ({ toast }));
+    const onSeePlans = vi.fn();
+    const { screen, fireEvent, onUpgrade } = await renderRows({
+      chosen: [DESK[0].name, DESK[1].name],
+      onSeePlans,
+    });
+    fireEvent.click(screen.getAllByRole("switch")[2]);
+    const mode1 = screen.getByRole("radiogroup", { name: "Display 1 mode" });
+    fireEvent.click([...mode1.querySelectorAll("[role=radio]")].find((r) => r.textContent === "Fill this display")!);
+    expect(toast.mock.calls.map(([msg]) => msg)).toEqual([
+      "More screens are part of Scrollr Uplink. Turn one off to use this screen instead.",
+      "Fill this display is part of Scrollr Uplink.",
+    ]);
+    for (const [, opts] of toast.mock.calls) {
+      expect(opts.action.label).toBe("See Uplink");
+      opts.action.onClick();
+    }
+    expect(onSeePlans).toHaveBeenCalledTimes(2);
+    expect(onUpgrade).not.toHaveBeenCalled();
+    vi.doUnmock("sonner");
+    vi.doUnmock("@tauri-apps/api/core");
+    vi.doUnmock("@tauri-apps/api/event");
+    vi.doUnmock("@tauri-apps/api/window");
+  });
+
+  it("on Free with one screen, a second one moves the bar and Fill asks to upgrade", async () => {
+    const { screen, fireEvent, onChange, onDisplayChange, onUpgrade } = await renderRows({
+      chosen: [DESK[0].name],
+    });
+    fireEvent.click(screen.getAllByRole("switch")[1]);
+    expect(onChange).toHaveBeenCalledWith([DESK[1].name]);
+
+    const mode1 = screen.getByRole("radiogroup", { name: "Display 1 mode" });
+    fireEvent.click([...mode1.querySelectorAll("[role=radio]")].find((r) => r.textContent === "Fill this display")!);
+    // A setting click never starts the trial on its own; the row below does.
+    expect(onUpgrade).not.toHaveBeenCalled();
+    expect(onDisplayChange).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Try free for 14 days" }));
+    expect(onUpgrade).toHaveBeenCalledTimes(1);
+    vi.doUnmock("@tauri-apps/api/core");
+    vi.doUnmock("@tauri-apps/api/event");
+    vi.doUnmock("@tauri-apps/api/window");
+  });
+});

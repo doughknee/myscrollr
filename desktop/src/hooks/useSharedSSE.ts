@@ -20,7 +20,7 @@
  * a ticker, the bar shown or hidden — not only at mount.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../lib/invoke";
 import { useTauriListener } from "./useTauriListener";
 import { ownsSharedConnection } from "../lib/windowRole";
 import { getValidToken, isSignedOut, rearmRefresh, signOutGeneration } from "../auth";

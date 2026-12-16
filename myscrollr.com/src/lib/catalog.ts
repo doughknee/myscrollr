@@ -11,11 +11,15 @@
  * widget list — never hardcode "35" in page copy.
  */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { CatalogWidget } from '@/api/client'
 import { catalogApi } from '@/api/client'
+import { useBar } from '@/hooks/useBar'
 
 export type { CatalogWidget }
+
+/** The server's `Hidden: true` entries. Mirrors api/internal/platform/widgets.go. */
+const HIDDEN_IDS = new Set(['rss_custom', 'timer', 'uptime', 'github'])
 
 export const CATALOG_SNAPSHOT: Array<CatalogWidget> = [
   // prettier-ignore
@@ -88,9 +92,21 @@ export const CATALOG_SNAPSHOT: Array<CatalogWidget> = [
       required_tier: 'free',
       order,
       ...(freeSlot ? { free_slot: true } : {}),
+      ...(HIDDEN_IDS.has(id) ? { hidden: true } : {}),
     }),
   ),
 ]
+
+/** Keep selected utilities removable on returning visitors' demo bars.
+ * Custom RSS still has its own add action in the app's catalog hub. */
+export function pickerWidgets(
+  widgets: Array<CatalogWidget>,
+  active: ReadonlyArray<string>,
+): Array<CatalogWidget> {
+  return widgets.filter(
+    (w) => !w.hidden || w.id === 'rss_custom' || active.includes(w.id),
+  )
+}
 
 /**
  * Marketing accent per category — the terminal design colors chips and
@@ -238,5 +254,6 @@ export function useCatalog(): Array<CatalogWidget> {
     }
   }, [])
 
-  return widgets
+  const { active } = useBar()
+  return useMemo(() => pickerWidgets(widgets, active), [widgets, active])
 }

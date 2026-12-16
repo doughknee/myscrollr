@@ -13,9 +13,7 @@ import (
 type WidgetLimits struct {
 	// MaxWidgets caps how many widgets a user may run at once — the slot
 	// model from the 2026-06-30 widget/slot redesign. A nil pointer means
-	// "unlimited". During the transition this lever lives alongside the
-	// per-feature caps below; those are retired as their UI consumers
-	// migrate to the widget catalog.
+	// "unlimited". Symbols caps each Stocks or Crypto watchlist separately.
 	MaxWidgets             *int `json:"max_widgets"`
 	Symbols                *int `json:"symbols"`
 	Feeds                  *int `json:"feeds"`
@@ -43,17 +41,13 @@ type TierLimitsResponse struct {
 //   - api/internal/widgets/tier_limits_test.go  (assertion protecting this table
 //     from silent edits — run `go test ./core/...` after any change)
 //
-// MaxWidgets gates what POST /users/me/widgets accepts, so drift here is
-// unforgiving.
-// Per-feature depth caps (Symbols/Feeds/CustomFeeds/Leagues) were
-// RETIRED 2026-07-02 — a nil pointer means unlimited, and every tier now has
-// unlimited depth inside a widget. MaxWidgets (the slot lever) is the only
-// per-tier gate; the ticker-row fields are kept for compatibility.
+// MaxWidgets gates enabled slots. Symbols gates watchlist growth on both
+// create and update. Feeds, CustomFeeds and Leagues remain unlimited.
 var DefaultTierLimits = map[string]WidgetLimits{
-	"free":            {MaxWidgets: intPtr(3), MaxTickerRows: 1},
-	"uplink":          {MaxWidgets: intPtr(6), MaxTickerRows: 2},
-	"uplink_pro":      {MaxWidgets: intPtr(12), MaxTickerRows: 3},
-	"uplink_ultimate": {MaxTickerRows: 3, MaxTickerCustomization: true},
+	"free":            {MaxWidgets: intPtr(3), Symbols: intPtr(10), MaxTickerRows: 1},
+	"uplink":          {Symbols: intPtr(50), MaxTickerRows: 3, MaxTickerCustomization: true},
+	"uplink_pro":      {Symbols: intPtr(50), MaxTickerRows: 3, MaxTickerCustomization: true},
+	"uplink_ultimate": {Symbols: intPtr(50), MaxTickerRows: 3, MaxTickerCustomization: true},
 	"super_user":      {MaxTickerRows: 3, MaxTickerCustomization: true},
 }
 
@@ -98,7 +92,7 @@ func MaxWidgetsForTier(tier string) *int {
 type TierLimitError struct {
 	Tier       string // "free", "uplink", etc.
 	WidgetType string // catalog id, e.g. "sports_nfl"
-	Field      string // "widgets" — the slot cap is the only lever left
+	Field      string // "widgets" or "symbols"
 	Limit      int
 	Got        int
 }
@@ -113,6 +107,14 @@ func (e *TierLimitError) Error() string {
 // UserFacingMessage returns copy suitable for the `error` field of a 403
 // response body. Kept short and specific so the UI can show it verbatim.
 func (e *TierLimitError) UserFacingMessage() string {
+	if e.Field == "symbols" {
+		message := fmt.Sprintf("Your %s plan allows %d symbols per watchlist. You tried to save %d.",
+			TierDisplayName(e.Tier), e.Limit, e.Got)
+		if e.Tier == "free" {
+			message += fmt.Sprintf(" Upgrade to Uplink for up to %d.", *DefaultTierLimits["uplink"].Symbols)
+		}
+		return message
+	}
 	// The widget-slot cap reads more naturally as a "running at once"
 	// message than the per-feature "you tried to save N" phrasing.
 	if e.Field == "widgets" {
@@ -174,11 +176,11 @@ func tierLimitErrorResponse(e *TierLimitError) fiber.Map {
 		"status": "tier_limit_exceeded",
 		"error":  e.UserFacingMessage(),
 		"detail": fiber.Map{
-			"tier":    e.Tier,
-			"widget":  e.WidgetType,
-			"field":   e.Field,
-			"limit":   e.Limit,
-			"got":     e.Got,
+			"tier":   e.Tier,
+			"widget": e.WidgetType,
+			"field":  e.Field,
+			"limit":  e.Limit,
+			"got":    e.Got,
 		},
 	}
 }

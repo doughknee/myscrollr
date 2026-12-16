@@ -15,6 +15,18 @@ database live in readable `/app`, not root's private home. Ingester logs already
 go to stdout. Kubernetes service-account tokens remain unmounted and metadata
 egress remains blocked by the existing network policies.
 
+## Error reporting
+
+Scrollr uses the Sentry SDKs with self-hosted GlitchTip at https://errors.relentnet.dev
+(organization `relentnet`). The website uses the `SENTRY_DSN_WEB` Actions secret and
+the same-origin nginx tunnel at `/api/sentry-envelope` for project 8. Both desktop
+DSN secrets point to project 9. Core, finance, sports and RSS use ingestion-only
+DSNs in their Kubernetes manifests for projects 10, 11, 12 and 13 respectively.
+
+Actions sets `SENTRY_URL` to the GlitchTip origin for source maps and desktop
+release registration. Keep the upload token in Actions secrets. The SDK privacy
+rules in [AGENTS.md](../AGENTS.md) apply to all six projects.
+
 ## DigitalOcean control-plane firewall
 
 The management firewall protects Kubernetes API access. It does not filter the
@@ -61,6 +73,25 @@ authentication still applies. Re-enable with the corrected narrow list promptly.
 Node recycling and firewall enablement do not prove old credentials are revoked.
 
 ## Deployment and verification
+
+Before merging or running the first GHCR-backed deploy, create the
+`ghcr-pull-secret` image pull secret in the `scrollr` namespace (referenced by
+`imagePullSecrets` on all five Deployments and both support Jobs):
+
+```sh
+kubectl create secret docker-registry ghcr-pull-secret -n scrollr \
+  --docker-server=ghcr.io \
+  --docker-username=<github-username> \
+  --docker-password=<ghcr-read-packages-pat>
+```
+
+Keep the existing DOCR pull secret (`scrollr`, attached to the `default`
+ServiceAccount) alongside `ghcr-pull-secret` in `imagePullSecrets` until DOCR is
+decommissioned: setting `imagePullSecrets` on a pod overrides the
+ServiceAccount's list, so omitting `scrollr` would break pulls on unchanged
+DOCR pods or during a rollback to DOCR. Once all five GHCR packages are marked
+public, GHCR pulls also succeed anonymously, while `ghcr-pull-secret`
+guarantees the very first push never hits `ImagePullBackOff`.
 
 Apply one workload at a time with its final immutable image; never apply new
 non-root settings to an old core image under `/root`. ConfigMap-only changes

@@ -17,6 +17,9 @@ spec:
         app: rss-service
     spec:
       automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: ghcr-pull-secret
+        - name: scrollr
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -26,7 +29,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: rss-service
-          image: registry.digitalocean.com/scrollr/rss-service:latest
+          image: ghcr.io/doughknee/scrollr/rss-service:latest
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -35,6 +38,8 @@ spec:
           ports:
             - containerPort: 3004
           env:
+            - name: DB_MAX_CONNS
+              value: "2"
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:
@@ -44,7 +49,7 @@ spec:
               value: "3004"
             # Sentry — per-service DSN inlined (ingestion-only, not a leak).
             - name: SENTRY_DSN
-              value: "https://62cf3908dc4be27fb6e14f04fb77d035@o4511384091033600.ingest.us.sentry.io/4511384416550912"
+              value: "https://8441ba95bbfe414b97c4c9997ff3b0d9@errors.relentnet.dev/13"
             - name: ENVIRONMENT
               valueFrom:
                 secretKeyRef:

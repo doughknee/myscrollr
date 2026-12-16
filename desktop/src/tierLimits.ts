@@ -21,36 +21,36 @@ import type { SubscriptionTier } from "./auth";
 // Infinity here corresponds to `null` on the wire (null round-trips
 // through JSON; Infinity does not).
 //
-// WIDGET/SLOT REDESIGN (2026-06-30): `maxWidgets` is the ONLY monetization
-// lever — how many widgets a tier runs at once. The per-feature depth caps
-// were RETIRED on 2026-07-02:
-// every tier has unlimited depth inside a widget ("track a hundred stocks in
-// one Stocks widget"), and the desktop mirror stopped carrying them entirely
-// (REL-60) — the backend still sends the keys as `null`, which the drift test
-// asserts. Provider-quota protection moves to rate limiting, not per-user
-// caps.
+// maxSymbols applies per Stocks or Crypto watchlist. The server allows
+// existing longer lists to stay the same size or shrink.
 // =====================================================================
 
 interface DataWidgetLimits {
   /** Max widgets a tier can run at once — the slot model. Infinity = unlimited. */
   maxWidgets: number;
+  maxSymbols: number;
 }
 
 export const TIER_LIMITS: Record<SubscriptionTier, DataWidgetLimits> = {
   free: {
     maxWidgets: 3,
+    maxSymbols: 10,
   },
   uplink: {
-    maxWidgets: 6,
+    maxWidgets: Infinity,
+    maxSymbols: 50,
   },
   uplink_pro: {
-    maxWidgets: 12,
+    maxWidgets: Infinity,
+    maxSymbols: 50,
   },
   uplink_ultimate: {
     maxWidgets: Infinity,
+    maxSymbols: 50,
   },
   super_user: {
     maxWidgets: Infinity,
+    maxSymbols: Infinity,
   },
 };
 

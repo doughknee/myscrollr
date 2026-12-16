@@ -10,13 +10,12 @@ import (
 	"time"
 
 	"github.com/brandon-relentnet/myscrollr/api/internal/accounts"
+	"github.com/brandon-relentnet/myscrollr/api/internal/events"
 	"github.com/brandon-relentnet/myscrollr/api/internal/platform"
 	"github.com/brandon-relentnet/myscrollr/api/internal/widgets"
-	"github.com/getsentry/sentry-go"
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stripe/stripe-go/v82"
 	stripesubscription "github.com/stripe/stripe-go/v82/subscription"
 	"github.com/stripe/stripe-go/v82/webhook"
@@ -84,6 +83,7 @@ func HandleStripeWebhook(c *fiber.Ctx) error {
 			// Some other DB error. Log and proceed — better to double-process than to
 			// drop events. The handlers below are all idempotent.
 			log.Printf("[Stripe Webhook] Failed to claim event idempotency slot: %v", claimErr)
+			platform.ReportJobFailure(c.UserContext(), "Stripe webhook claim")
 		}
 	}
 
@@ -118,7 +118,7 @@ func HandleStripeWebhook(c *fiber.Ctx) error {
 	// deleting another worker's reclaimed lease.
 	if handlerErr != nil {
 		log.Printf("[Stripe Webhook] Handling event %s (type: %s) failed, asking Stripe to retry: %v", event.ID, event.Type, handlerErr)
-		sentry.CaptureMessage(fmt.Sprintf("stripe webhook: %s handler failed, event released for retry", event.Type))
+		// The HTTP middleware reports the 500 once, without Stripe event data.
 		if platform.DBPool != nil {
 			if _, err := platform.DBPool.Exec(context.Background(),
 				`DELETE FROM stripe_webhook_events WHERE event_id = $1 AND status = 'processing' AND claim_token = $2`,
@@ -136,6 +136,7 @@ func HandleStripeWebhook(c *fiber.Ctx) error {
 			event.ID, claimToken,
 		); err != nil {
 			log.Printf("[Stripe Webhook] Failed to mark event %s completed: %v", event.ID, err)
+			platform.ReportJobFailure(c.UserContext(), "Stripe webhook completion")
 		}
 	}
 
@@ -145,10 +146,9 @@ func HandleStripeWebhook(c *fiber.Ctx) error {
 // billingDB abstracts *pgxpool.Conn and *pgxpool.Pool so webhook handlers run
 // all SQL inside withUserBillingLock on the single already-acquired connection,
 // eliminating pool-starvation deadlocks even on a 1-connection pool.
-type billingDB interface {
-	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
+// billingDB is the connection a billing lock holder works on (see
+// withUserBillingLock): every query inside the lock goes through it.
+type billingDB = platform.Querier
 
 const (
 	billingLockTimeout      = 15 * time.Second
@@ -292,8 +292,9 @@ func HandleCheckoutCompleted(event stripe.Event) error {
 		}
 
 		// Subscription state changed — overview's tier + subscription
-		// blocks are now stale.
+		// blocks are now stale, and the user's apps should refresh now.
 		platform.InvalidateOverviewCache(context.Background(), logtoSub)
+		events.PublishEntitlementChanged(logtoSub)
 		return nil
 	})
 }
@@ -373,15 +374,20 @@ func HandleSubscriptionUpdated(event stripe.Event) error {
 
 		action := decideSubscriptionUpdate(status, sub.CancelAtPeriodEnd, plan, isLifetime)
 
-		_, err = db.Exec(context.Background(),
-			`UPDATE stripe_customers SET
-			   plan = $2, status = $3, current_period_end = $4,
-			   stripe_subscription_id = $5, updated_at = now()
-			 WHERE logto_sub = $1`,
-			logtoSub, plan, action.DBStatus, periodEnd, sub.ID,
-		)
-		if err != nil {
-			return fmt.Errorf("update subscription: %w", err)
+		// Lifetime members never have their stripe_customers row overwritten
+		// by a subscription event. Lifetime is no longer sold (2026-12), but
+		// legacy and manually granted lifetime = true rows must stay intact.
+		if !isLifetime {
+			_, err = db.Exec(context.Background(),
+				`UPDATE stripe_customers SET
+				   plan = $2, status = $3, current_period_end = $4,
+				   stripe_subscription_id = $5, updated_at = now()
+				 WHERE logto_sub = $1 AND lifetime = false`,
+				logtoSub, plan, action.DBStatus, periodEnd, sub.ID,
+			)
+			if err != nil {
+				return fmt.Errorf("update subscription: %w", err)
+			}
 		}
 
 		// Active subscriptions remove stale roles first to handle plan
@@ -406,13 +412,18 @@ func HandleSubscriptionUpdated(event stripe.Event) error {
 		// downgrades and lost access.
 		switch {
 		case action.AssignTier != "":
-			widgets.PruneWidgetsForTier(context.Background(), logtoSub, action.AssignTier)
+			_ = widgets.PruneWidgetsForTierWith(context.Background(), db, logtoSub, action.AssignTier)
 		case action.ClearPaidRoles:
-			widgets.PruneWidgetsForTier(context.Background(), logtoSub, "free")
+			if !keepActiveTrial(db, logtoSub) {
+				_ = widgets.PruneWidgetsForTierWith(context.Background(), db, logtoSub, "free")
+			}
 		}
 
 		// Tier and subscription fields in the overview response just changed.
 		platform.InvalidateOverviewCache(context.Background(), logtoSub)
+		if action.ClearPaidRoles || action.AssignTier != "" {
+			events.PublishEntitlementChanged(logtoSub)
+		}
 		return nil
 	})
 }
@@ -480,8 +491,12 @@ func HandleSubscriptionDeleted(event stripe.Event) error {
 				return err
 			}
 			// Full cancellation drops the user to the free tier — disable any
-			// widgets over the free slot cap (newest first, never deleted).
-			widgets.PruneWidgetsForTier(context.Background(), logtoSub, "free")
+			// widgets over the free slot cap (newest first, never deleted) —
+			// unless their cardless trial is still running.
+			if !keepActiveTrial(db, logtoSub) {
+				_ = widgets.PruneWidgetsForTierWith(context.Background(), db, logtoSub, "free")
+			}
+			events.PublishEntitlementChanged(logtoSub)
 		}
 
 		// Subscription went away (or downgraded to free) — overview is stale.
@@ -674,6 +689,8 @@ func handlePaymentIntentSucceeded(event stripe.Event) error {
 		if err := accounts.AssignUltimateRole(logtoSub); err != nil {
 			return fmt.Errorf("assign ultimate role: %w", err)
 		}
+		platform.InvalidateOverviewCache(context.Background(), logtoSub)
+		events.PublishEntitlementChanged(logtoSub)
 		return nil
 	})
 }

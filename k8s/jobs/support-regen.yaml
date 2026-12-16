@@ -43,6 +43,9 @@ spec:
   ttlSecondsAfterFinished: 86400
   template:
     spec:
+      imagePullSecrets:
+        - name: ghcr-pull-secret
+        - name: scrollr
       restartPolicy: Never
       containers:
         - name: support-regen

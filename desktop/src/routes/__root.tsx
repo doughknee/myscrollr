@@ -105,6 +105,7 @@ import { useToggleOnTicker } from "../hooks/useToggleOnTicker";
 import { isOnTicker } from "../utils/tickerMembership";
 import { queryKeys } from "../api/queries";
 import { getValidToken } from "../auth";
+import { expectedTier, isEntitlementEvent, tokenGrantsExpectedTier, upgradeWatchActive, uplinkState } from "../lib/upgrade";
 
 // CDC
 import { useShellDashboard, useShellWidgetPolling } from "../hooks/useShellPolling";
@@ -116,7 +117,7 @@ import RouteTransition from "../components/layout/RouteTransition";
 
 // Store
 import { onStoreChange, setStore, removeStore } from "../lib/store";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../lib/invoke";
 import { setCrashReports } from "../sentry";
 
 /** One ticker window per chosen-and-attached monitor; Rust resolves an
@@ -154,7 +155,7 @@ function parseRoute(pathname: string) {
   // through to the isFeed default and lights up the sidebar's Home row.
   const isFeed =
     widgetId === "" &&
-    !["catalog", "customize", "account", "support", "status", "updates"].includes(
+    !["catalog", "customize", "account", "support", "status", "updates", "uplink"].includes(
       kind ?? "",
     );
 
@@ -170,6 +171,7 @@ function parseRoute(pathname: string) {
     isMarketplace: kind === "catalog",
     isSupport: kind === "support",
     isStatus: kind === "status",
+    isUplink: kind === "uplink",
   };
 }
 
@@ -514,11 +516,14 @@ function RootLayout() {
   const [subscriptionInfo, setSubscriptionInfo] = useState<SubscriptionInfo | null>(null);
   const lastSubFetchAtRef = useRef(0);
 
-  const refreshSubscription = useCallback(async () => {
+  // Resolves true when this window's token carries the tier the
+  // subscription grants, false when it could not get there (offline, or the
+  // token refresh failed): callers must not act as if Unlimited is on.
+  const refreshSubscription = useCallback(async (): Promise<boolean> => {
     if (!auth.authenticated) {
       lastSubFetchAtRef.current = 0;
       setSubscriptionInfo(null);
-      return;
+      return false;
     }
     try {
       const sub = await fetchSubscription();
@@ -527,26 +532,40 @@ function RootLayout() {
 
       // Super users get their tier from the Logto role, not from Stripe.
       // Skip mismatch detection — they have no subscription to compare against.
-      if (auth.tier === "super_user") return;
+      if (auth.tier === "super_user") return true;
 
       // Detect tier mismatch: the JWT may still carry stale roles after a
       // subscription change.  Force a token refresh so the new Logto roles
       // propagate to the JWT, which updates tier / SSE / enforcement.
-      const expected = sub.status === "trialing"
-        ? "uplink_ultimate"
-        : sub.plan.startsWith("ultimate") ? "uplink_ultimate"
-        : sub.plan.startsWith("pro") ? "uplink_pro"
-        : sub.plan === "free" || sub.status === "none" ? "free"
-        : "uplink";
+      const expected = expectedTier(sub);
       if (auth.tier !== expected) {
-        await getValidToken(true);   // force refresh — writes new auth to store
+        // force refresh — writes new auth to store. Null (failed) or a token
+        // that still carries the old roles is not the new tier: report
+        // failure; the focus/poll checks try again.
+        const token = await getValidToken(true);
         auth.refreshTier();          // re-read tier from the fresh JWT
+        if (!tokenGrantsExpectedTier(token, sub)) return false;
+        void queryClient.invalidateQueries({ queryKey: queryKeys.userOverview });
+        if (auth.tier === "free" && expected !== "free") {
+          toast.success(sub.status === "trialing"
+            ? "Scrollr Uplink is on. Add as many widgets as you like."
+            : "Thanks for upgrading. Scrollr Uplink is on.");
+        }
       }
+      return true;
     } catch {
       // Keep the last known subscription state on transient offline/5xx/429
       // failures instead of blanking valid billing info (RES-M15).
+      return false;
     }
-  }, [auth.authenticated, auth.tier, auth.refreshTier]);
+  }, [auth.authenticated, auth.tier, auth.refreshTier, queryClient]);
+
+  // Core pushes an `entitlement` event when a purchase, cancellation or
+  // trial changes this account's access (v1.9.0): re-check now, not at the
+  // next 5-minute poll.
+  useTauriListener<unknown>("sse-event", (event) => {
+    if (auth.authenticated && isEntitlementEvent(event.payload)) void refreshSubscription();
+  });
 
   // Fetch on auth change + periodic refresh every 5 minutes (paused while hidden)
   useEffect(() => {
@@ -559,11 +578,14 @@ function RootLayout() {
     return () => clearInterval(id);
   }, [auth.authenticated, refreshSubscription]);
 
-  // Also refresh when window gains focus, throttled to at most once per 5 min (RES-M15)
+  // Also refresh when window gains focus, throttled to at most once per 5 min (RES-M15).
+  // For half an hour after Upgrade opened a checkout, every return to the
+  // app checks (5 s apart), so a purchase unlocks the moment they come back.
   useEffect(() => {
     const onFocus = () => {
       if (!auth.authenticated) return;
-      if (Date.now() - lastSubFetchAtRef.current < 5 * 60 * 1000) return;
+      const throttle = upgradeWatchActive() ? 5_000 : 5 * 60 * 1000;
+      if (Date.now() - lastSubFetchAtRef.current < throttle) return;
       void refreshSubscription();
     };
     window.addEventListener("focus", onFocus);
@@ -668,6 +690,7 @@ function RootLayout() {
   );
   const handleNavigateToMarketplace = useCallback(() => navigate({ to: "/catalog" }), [navigate]);
   const handleNavigateToSupport = useCallback(() => navigate({ to: "/support" }), [navigate]);
+  const handleNavigateToUplink = useCallback(() => navigate({ to: "/uplink" }), [navigate]);
 
   // Both kinds resolve to the same route now, so the id is all we need —
   // this used to branch to /channel/$type vs /widget/$id.
@@ -996,6 +1019,8 @@ function RootLayout() {
       onRetryAnalytics,
       tier: auth.tier,
       subscriptionInfo,
+      refreshEntitlement: refreshSubscription,
+      onNavigateToUplink: handleNavigateToUplink,
       onLogin: auth.handleLogin,
       onLogout: auth.handleLogout,
       autostartEnabled: autostartOn,
@@ -1006,7 +1031,7 @@ function RootLayout() {
     }),
     [
       prefs, persistPrefs, auth.authenticated, auth.tier, subscriptionInfo,
-      auth.handleLogin, auth.handleLogout, autostartOn, handleAutostartChange,
+      refreshSubscription, handleNavigateToUplink, auth.handleLogin, auth.handleLogout, autostartOn, handleAutostartChange,
       appVersion, allDataWidgetManifests, allWidgets,
       analyticsStatus, onRetryAnalytics,
     ],
@@ -1080,9 +1105,12 @@ function RootLayout() {
               isSupport={route.isSupport}
               isUpdates={route.isUpdates}
               isStatus={route.isStatus}
+              isUplink={route.isUplink}
               isFeed={route.isFeed}
               activeItem={route.activeItem}
               tier={auth.tier}
+              trialEligible={subscriptionInfo?.trial_eligible === true}
+              offerUplink={uplinkState(auth.tier, subscriptionInfo) !== "member"}
               deliveryMode={deliveryMode}
               sources={sidebarSources}
               onNavigateHome={handleNavigateToFeed}
@@ -1092,6 +1120,7 @@ function RootLayout() {
               onNavigateToSupport={handleNavigateToSupport}
               onNavigateToReleases={handleNavigateToReleases}
               onNavigateToStatus={handleNavigateToStatus}
+              onNavigateToUplink={handleNavigateToUplink}
               onSelectItem={handleSelectPinned}
               onInfoItem={handleInfoItem}
               onToggleItemTicker={handleToggleItemTicker}
@@ -1119,7 +1148,8 @@ function RootLayout() {
                  // inside the page's px-5 and sits 12px right of the
                  // content it's supposed to align with.
                  route.isAccount ||
-                 route.isUpdates
+                 route.isUpdates ||
+                 route.isUplink
                }
              >
               {/* A failed load outranks the stream's state. Cold, Home says
@@ -1166,9 +1196,11 @@ function RootLayout() {
                   const days = Math.max(0, Math.ceil((s.trial_end * 1000 - Date.now()) / 86_400_000));
                   if (days <= 3) {
                     return (
-                      <BillingBanner tone="info" cta="View plan" onCta={toAccount} onDismiss={dismiss}>
+                      <BillingBanner tone="info" cta="View plan" onCta={s.cardless_trial ? handleNavigateToUplink : toAccount} onDismiss={dismiss}>
                         {days === 0 ? "Your trial ends today." : `Your trial ends in ${days} day${days === 1 ? "" : "s"}.`}
-                        {" "}Your card will be charged automatically.
+                        {s.cardless_trial
+                          ? " Upgrade to keep Scrollr Uplink; your widgets stay either way."
+                          : " Your card will be charged automatically."}
                       </BillingBanner>
                     );
                   }

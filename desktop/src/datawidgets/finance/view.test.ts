@@ -1,8 +1,11 @@
+import { readFileSync } from "node:fs";
 import { describe, it, expect } from "vitest";
 import {
   sortTrades,
   applyFinancePipeline,
   searchFinanceCatalog,
+  POPULAR_SYMBOLS,
+  selectFinanceFill,
   selectFinanceForTicker,
   selectStockView,
 } from "./view";
@@ -272,3 +275,33 @@ describe("selectFinanceForTicker", () => {
   });
 });
 
+describe("selectFinanceFill", () => {
+  it("keeps all 40 popular symbols in the public feed and live subscription baseline", () => {
+    const expected = [...POPULAR_SYMBOLS.stock, ...POPULAR_SYMBOLS.crypto];
+    expect(POPULAR_SYMBOLS.stock).toHaveLength(20);
+    expect(POPULAR_SYMBOLS.crypto).toHaveLength(20);
+    expect(new Set(expected).size).toBe(40);
+
+    // Read the mirrors only in tests. Each host builds from its own directory.
+    const core = readFileSync("../api/internal/ingestread/handlers_public.go", "utf8");
+    const rust = readFileSync("../channels/finance/service/src/database.rs", "utf8");
+    const symbols = (block: string) => [...block.matchAll(/"([A-Z0-9./-]+)"/g)].map((m) => m[1]);
+    expect(symbols(core.split("var publicFeedFill =")[1].split(/\r?\n}/)[0])).toEqual(expected);
+    expect(symbols(rust.split("const PUBLIC_SYMBOLS:")[1].split("];")[0])).toEqual(expected);
+  });
+
+  it("ranks fresh volume ahead of stale volume without changing popular or starter priority", () => {
+    const now = Date.parse("2026-12-14T12:00:00Z");
+    const quotes = [
+      mk({ symbol: "IBM", day_volume: 999, last_updated: "2026-12-13T11:59:59Z" }),
+      mk({ symbol: "ORCL", day_volume: 1, last_updated: "2026-12-14T11:00:00Z" }),
+      mk({ symbol: "F", day_volume: 10, last_updated: "2026-12-13T12:00:00Z" }),
+      mk({ symbol: "LUV", day_volume: 99, last_updated: undefined }),
+      mk({ symbol: "AAPL" }),
+      mk({ symbol: "TSLA" }),
+      mk({ symbol: "MSFT" }),
+    ];
+    const fill = selectFinanceFill(quotes, ["MSFT"], ["TSLA"], "stock", now);
+    expect(fill.map((t) => t.symbol)).toEqual(["TSLA", "AAPL", "F", "ORCL", "IBM", "LUV"]);
+  });
+});

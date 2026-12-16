@@ -32,15 +32,16 @@ func TestDecideCheckoutTier(t *testing.T) {
 		{"trialing ultimate", "trialing", "ultimate_annual", tierUltimate},
 		// Lifetime purchases grant Ultimate access.
 		{"lifetime", "active", "lifetime", tierUltimate},
-		// Active subscriptions get the plan-appropriate role.
+		// Active subscriptions all grant uplink_ultimate so existing desktop
+		// binaries (whose bundled tierLimits.ts maps uplink=6 and
+		// uplink_ultimate=Infinity) unlock unlimited widgets immediately.
 		{"active ultimate monthly", "active", "ultimate_monthly", tierUltimate},
 		{"active ultimate annual", "active", "ultimate_annual", tierUltimate},
-		{"active pro monthly", "active", "pro_monthly", tierPro},
-		{"active pro annual", "active", "pro_annual", tierPro},
-		{"active monthly", "active", "monthly", tierUplink},
-		{"active annual", "active", "annual", tierUplink},
-		// Unknown plans fall back to the base paid tier (mirrors planRank).
-		{"active unknown plan", "active", "unknown", tierUplink},
+		{"active pro monthly", "active", "pro_monthly", tierUltimate},
+		{"active pro annual", "active", "pro_annual", tierUltimate},
+		{"active monthly", "active", "monthly", tierUltimate},
+		{"active annual", "active", "annual", tierUltimate},
+		{"active unknown plan", "active", "unknown", tierUltimate},
 	}
 
 	for _, tc := range tests {
@@ -72,22 +73,19 @@ func TestDecideSubscriptionUpdate(t *testing.T) {
 			want: subscriptionUpdateAction{DBStatus: "active", ClearPaidRoles: true, AssignTier: tierUltimate},
 		},
 		{
-			name:   "active pro assigns pro after clearing stale roles",
+			name:   "active pro assigns ultimate after clearing stale roles",
 			status: "active", plan: "pro_annual",
-			want: subscriptionUpdateAction{DBStatus: "active", ClearPaidRoles: true, AssignTier: tierPro},
+			want: subscriptionUpdateAction{DBStatus: "active", ClearPaidRoles: true, AssignTier: tierUltimate},
 		},
 		{
-			name:   "active base plan assigns uplink after clearing stale roles",
+			name:   "active base plan assigns ultimate after clearing stale roles",
 			status: "active", plan: "monthly",
-			want: subscriptionUpdateAction{DBStatus: "active", ClearPaidRoles: true, AssignTier: tierUplink},
+			want: subscriptionUpdateAction{DBStatus: "active", ClearPaidRoles: true, AssignTier: tierUltimate},
 		},
 		{
-			// Documents current behavior: an unmapped price ID (e.g. a missing
-			// STRIPE_PRICE_* env var) stores plan="unknown" and grants the
-			// base paid tier rather than revoking access.
-			name:   "active unknown plan falls back to uplink",
+			name:   "active unknown plan assigns ultimate",
 			status: "active", plan: "unknown",
-			want: subscriptionUpdateAction{DBStatus: "active", ClearPaidRoles: true, AssignTier: tierUplink},
+			want: subscriptionUpdateAction{DBStatus: "active", ClearPaidRoles: true, AssignTier: tierUltimate},
 		},
 		{
 			// Trials get Ultimate access without clearing roles; the
@@ -286,13 +284,13 @@ func TestTierForPlan(t *testing.T) {
 	}{
 		{"ultimate_monthly", tierUltimate},
 		{"ultimate_annual", tierUltimate},
-		{"pro_monthly", tierPro},
-		{"pro_annual", tierPro},
-		{"monthly", tierUplink},
-		{"annual", tierUplink},
-		{"lifetime", tierUplink}, // lifetime is handled upstream by decideCheckoutTier
-		{"unknown", tierUplink},
-		{"", tierUplink},
+		{"pro_monthly", tierUltimate},
+		{"pro_annual", tierUltimate},
+		{"monthly", tierUltimate},
+		{"annual", tierUltimate},
+		{"lifetime", tierUltimate},
+		{"unknown", tierUltimate},
+		{"", tierUltimate},
 	}
 
 	for _, tc := range tests {

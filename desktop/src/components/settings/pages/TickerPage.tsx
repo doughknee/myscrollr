@@ -36,6 +36,7 @@ import type {
 import { useUndoableAction } from "../../../hooks/useUndoableAction";
 import { IS_WINDOWS } from "../../WindowControls";
 import { IdentifyButton, MonitorsRows } from "../MonitorMap";
+import { useUpgrade } from "../../../hooks/useUpgrade";
 import {
   RowList,
   SegmentedRow,
@@ -82,6 +83,7 @@ interface TickerPageProps {
 export default function TickerPage({ prefs, onPrefsChange }: TickerPageProps) {
   const { ticker, window: window_ } = prefs;
   const paged = ticker.scrollMode === "pages";
+  const upgrade = useUpgrade();
 
   const setTicker = useCallback(
     <K extends keyof TickerPrefs>(key: K, value: TickerPrefs[K]) =>
@@ -115,6 +117,10 @@ export default function TickerPage({ prefs, onPrefsChange }: TickerPageProps) {
           onChange={(v) => setWindow("tickerMonitors", v)}
           displays={window_.tickerDisplays}
           onDisplayChange={(name, pref) => setWindow("tickerDisplays", { ...window_.tickerDisplays, [name]: pref })}
+          freeTier={upgrade.tier === "free"}
+          onUpgrade={() => void upgrade.upgrade()}
+          upgradeLabel={upgrade.label}
+          onSeePlans={upgrade.seePlans}
         />
         <RowList>
           <Row id="screenEdge">

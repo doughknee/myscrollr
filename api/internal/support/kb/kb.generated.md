@@ -4,13 +4,13 @@
 
 This is the authoritative product reference for support replies. Anything stated here is ground truth; the Policies section says what may and may not be repeated to a user.
 
-Current desktop version: **1.8.0**.
+Current desktop version: **1.9.1**.
 
-<!-- source: github.com/doughknee/myscrollr/releases (newest published desktop release per channel) @ desktop-v1.8.0 -->
+<!-- source: github.com/doughknee/myscrollr/releases (newest published desktop release per channel) @ desktop-v1.9.1 -->
 
 ## Policies
 
-<!-- source: docs/support/POLICIES.md @ f0da44de1212 -->
+<!-- source: docs/support/POLICIES.md @ 5efd04659b49 -->
 *Hand-curated. This file holds what the code cannot know: how we name things,
 what we promise, and what we never say. Everything else in the support
 knowledge base is generated from the docs, the settings copy, the catalog and
@@ -18,16 +18,22 @@ the release notes. Edit this file to change policy, then run `make kb`.*
 
 ### Plans: names and wording
 
-- Four plans, spelled exactly: **Free**, **Uplink**, **Uplink Pro**,
-  **Uplink Ultimate**. Never "Premium", "Plus", "Pro Max", or "four paid
-  tiers" (three are paid; Free is free).
+- Two plans are on sale, spelled exactly: **Free** and **Uplink**. Uplink is
+  billed monthly or annually. Never "Premium", "Plus" or "Pro Max".
+- Some existing accounts still show an older plan name: **Uplink Pro**,
+  **Uplink Ultimate** or **Lifetime**. None of the three is sold any more.
+  Each has everything Uplink has and keeps working as it is; never tell such
+  a user to switch plans, and never offer those plans to anyone else.
 - Plan ids as they appear in the limits table: `free`, `uplink`,
-  `uplink_pro`, `uplink_ultimate`.
-- A plan buys one thing: how many widgets can run at once (slots). Every
-  widget costs one slot. Inside a widget there is no cap on symbols, feeds,
-  leagues or cities on any plan. Live updates are on every plan, Free
-  included. Priority support is included on every paid plan.
-- When plans or upgrades come up, list all four. Point at
+  `uplink_pro`, `uplink_ultimate`. The three paid ids have the same limits.
+- Free runs three widgets at once. Uplink has unlimited widget slots.
+- Each Stocks or Crypto watchlist can hold 10 symbols on Free or 50 on
+  any paid plan. Existing longer lists stay saved. You can edit or shorten
+  them, but you can only increase the count within your plan limit.
+  Only the first 50 symbols per list request live updates. Feeds, leagues
+  and cities have no cap.
+- Every plan includes live updates. Paid plans include priority support.
+- When plans or upgrades come up, name Free and Uplink. Point at
   https://myscrollr.com/uplink for prices; never quote a dollar amount.
 - Where a user sees their plan: Settings › Profile & plan in the desktop app,
   or myscrollr.com/account in the browser.
@@ -39,9 +45,9 @@ the release notes. Edit this file to change policy, then run `make kb`.*
 - Cancel: myscrollr.com/account → Cancel Subscription. There is no in-app
   cancel on desktop, on purpose.
 - Refunds: 7-day refund window on monthly and annual plans. Lifetime is
-  non-refundable.
-- Trial: 7-day free trial on new paid plans, with full Uplink Ultimate access
-  during the trial whichever plan was picked.
+  non-refundable, and is no longer sold.
+- Trial: 7-day free trial on a new Uplink subscription, monthly or annual,
+  with full Uplink access during the trial.
 - Payment method and invoices: Manage Subscription on the account page opens
   the Stripe portal.
 
@@ -63,7 +69,7 @@ the release notes. Edit this file to change policy, then run `make kb`.*
 There is an invite-only program called "Super User" (plan id `super_user`)
 with no widget cap, at no cost. It is never mentioned to users: not by name,
 not as "early access", not as an alternative to upgrading, and not in a draft
-the partner sees first. Treat a Super User as an Uplink Ultimate user when
+the partner sees first. Treat a Super User as an Uplink user when
 drafting. If a user brings it up themselves, keep the reply brief and factual
 and leave program details to the partner.
 
@@ -106,20 +112,20 @@ Three load-bearing commitments, true at every layer:
 
 ## Plans and limits
 
-<!-- source: api/internal/widgets/tier_limits.go (GET /tier-limits) @ 3fd0005fd88bf47d -->
-The widget cap is the only per-plan limit. Plan names and wording are in Policies.
+<!-- source: api/internal/widgets/tier_limits.go (GET /tier-limits) @ b26f513460b24912 -->
+Plan names and watchlist rules are in Policies.
 
-| Plan id | Widgets at once |
-|---|---|
-| `free` | 3 |
-| `uplink` | 6 |
-| `uplink_pro` | 12 |
-| `super_user` | unlimited |
-| `uplink_ultimate` | unlimited |
+| Plan id | Widgets at once | Symbols per watchlist |
+|---|---|---|
+| `free` | 3 | 10 |
+| `uplink` | unlimited | 50 |
+| `uplink_pro` | unlimited | 50 |
+| `uplink_ultimate` | unlimited | 50 |
+| `super_user` | unlimited | unlimited |
 
 ## Widget catalog
 
-<!-- source: api/internal/platform/widgets.go (GET /catalog) @ e68a9d9c2d49514b -->
+<!-- source: api/internal/platform/widgets.go (GET /catalog) @ fa983683eaf2ebd1 -->
 56 widgets. Every widget costs one slot. A widget marked *off the add grid* cannot be added right now, but anyone who already has it keeps it.
 
 ### Finance
@@ -184,11 +190,11 @@ The widget cap is the only per-plan limit. Plan names and wording are in Policie
 ### Utility
 
 - **Clock** (Desk) — Local time and world clocks
-- **Timer** (Desk) — Pomodoro, countdown, and stopwatch tools
+- **Timer** (Desk) — Pomodoro, countdown, and stopwatch tools *Off the add grid.*
 - **Weather** (Desk) — Current conditions for your locations
 - **System Monitor** (Dev) — Live CPU, memory, and GPU stats
-- **Uptime** (Dev) — Monitor status from Uptime Kuma
-- **GitHub** (Dev) — CI and pull requests that need you, from your GitHub
+- **Uptime** (Dev) — Monitor status from Uptime Kuma *Off the add grid.*
+- **GitHub** (Dev) — CI and pull requests that need you, from your GitHub *Off the add grid.*
 
 ## Settings
 
@@ -779,8 +785,31 @@ Order matters here. Today the page opens with *Scroll mode*, which is the fourth
 
 ## Recent release notes
 
-<!-- source: github.com/doughknee/myscrollr/releases @ desktop-v1.8.0 -->
+<!-- source: github.com/doughknee/myscrollr/releases @ desktop-v1.9.1 -->
 The last 8 published releases, newest first, as users read them.
+
+### Scrollr 1.9.1 — New in-app Uplink experience (`desktop-v1.9.1`, 2026-12-15)
+
+#### ✨ New
+- **A dedicated Scrollr Uplink page inside the app.** Open **Uplink** from the sidebar, Settings, Catalog, Display locks, or Billing Help to see your current bar and display setup, compare Free vs. Uplink, choose Annual ($59/yr) or Monthly ($6.99/mo), and start your 14-day cardless trial or check out in one click. (#610)
+
+#### 💄 Improvements
+- **Clearer upgrade prompt when your bar is full.** Clicking `+` on another widget now shows its real icon, a summary of everything Scrollr Uplink unlocks (unlimited pages, 50-symbol watchlists, multi-monitor bars, and Fill This Display), and lets you start the 14-day free trial or pick either Annual or Monthly right away. (#610)
+- **Consistent naming everywhere.** Plan screens, menus, and buttons now refer consistently to **Scrollr Uplink**. (#610)
+
+#### 🐛 Fixes
+- Repeated checkout clicks for the same plan now reopen your active Stripe session instead of opening duplicate checkouts. (#610)
+- Lifetime members no longer see a billing portal button under Support → Billing Help, and failed browser launches now show an error instead of reporting success. (#610)
+
+### Scrollr 1.9.0 — One-Click Uplink & 14-Day Free Trial (`desktop-v1.9.0`, 2026-12-14)
+
+#### What's New in Scrollr 1.9.0
+
+- **1-Click Upgrade & Live Unlock:** Upgrade straight from the desktop app without logging in again in your browser or restarting Scrollr — your ticker unlocks immediately over your live connection.
+- **14-Day Free Trial (No Card Required):** Ready to add a 4th widget? Start a 14-day Uplink Unlimited trial right inside the widget catalog with no credit card. If you don't subscribe when it ends, nothing is charged and extra widgets are simply paused (never deleted).
+- **Simpler Uplink Pricing:** One Uplink Unlimited plan at **$6.99/mo** or **$59/yr**. All themes and window pinning remain free, and any existing saved multi-monitor or Fill-display setups are grandfathered.
+
+See the [full changelog](https://github.com/doughknee/myscrollr/commits/desktop-v1.9.0) for details.
 
 ### Scrollr 1.8.0 — Fill your display (`desktop-v1.8.0`, 2026-12-01)
 
@@ -857,21 +886,3 @@ Support security and privacy improvements are now live.
 Signup configuration and feed ownership are unchanged. No desktop update is required.
 
 Changes: https://github.com/doughknee/myscrollr/pull/521
-
-### Server update - Stronger account and data protection (`server-2026.10.23.2`, 2026-10-23)
-
-Scrollr now applies stricter checks to staff access, account invitations, and support actions. Email approval links ask for confirmation before sending or skipping a reply, and removed staff lose access to open support streams.
-
-Website error reports no longer include sign-in navigation details, and automated support replies no longer receive other customers' raw case histories. This update also patches dependencies and adds protections around production workloads.
-
-Profile email changes are temporarily unavailable while a verified mailbox-change flow is built. Display-name changes, sign-in, and existing feeds remain available.
-
-Discord support actions now require Administrator or Manage Server permission. Staff can also use the website support console.
-
-### Server update - Complete feed data cleanup (`server-2026.10.23.1`, 2026-10-23)
-
-Account data exports now include your saved custom feeds, with their names, categories, URLs, and saved dates.
-
-When an account is permanently deleted after the existing undo period, its saved-feed associations and creator attribution are removed too. Shared feeds, articles, and other users' settings remain intact.
-
-This is a server update; no desktop download is required.

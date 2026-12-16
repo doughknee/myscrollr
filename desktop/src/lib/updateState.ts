@@ -1,4 +1,5 @@
 import { gt, gte, prerelease, valid } from "semver";
+import { reportFailure } from "./failureReports";
 import type { DownloadEvent } from "@tauri-apps/plugin-updater";
 
 export type UpdateChannel = "stable" | "beta";
@@ -75,10 +76,14 @@ export class UpdateController {
     this.state = { ...this.state, ...patch };
     for (const listener of this.listeners) listener();
   }
-  private run(phase: UpdatePhase, work: () => Promise<void>): Promise<void> {
+  private run(phase: UpdatePhase, work: () => Promise<void>, command: string = phase): Promise<void> {
     if (this.operation) return this.operation;
     const task = Promise.resolve().then(work).catch(e => {
-      this.set({ phase: "error", error: errorText(e), errorOperation: phase });
+      reportFailure(e, "updater", this.state.phase === "installing" ? "installing" : command);
+      const error = phase === "downloading"
+        ? `Could not install the update. Check your connection and retry. ${errorText(e)}`
+        : errorText(e);
+      this.set({ phase: "error", error, errorOperation: phase });
     }).finally(() => { if (this.operation === task) this.operation = null; });
     this.operation = task;
     this.set({ phase, error: undefined, errorOperation: undefined });
@@ -88,7 +93,7 @@ export class UpdateController {
     const candidate = this.candidate;
     this.candidate = null;
     this.set({ version: undefined, recoveryVersion: undefined, body: undefined, offerId: this.state.offerId + 1, downloaded: 0, total: undefined });
-    await candidate?.close().catch(() => {});
+    await candidate?.close().catch(error => reportFailure(error, "updater", "close"));
   }
   initialize = (): Promise<void> => {
     if (this.state.initialized) return Promise.resolve();
@@ -131,7 +136,7 @@ export class UpdateController {
         await this.discard();
         throw error;
       }
-    });
+    }, "check_update_channel");
   };
   prepareRecovery = async (): Promise<void> => {
     if (this.operation || this.state.phase !== "waiting" || this.state.channel !== "stable" || !this.state.recoveryVersion || !this.deps.prepareRecovery) return;
@@ -146,7 +151,7 @@ export class UpdateController {
         if (this.minimum && !gte(expected, this.minimum)) throw new Error("This Stable version no longer meets the required minimum. Check for updates again.");
         this.set({ phase: "recovery", version: expected, recoveryVersion: expected, feedVersion: result.feedVersion });
       } catch (error) { await this.discard(); throw error; }
-    });
+    }, "prepare_stable_recovery");
   };
   cancelRecovery = async (): Promise<void> => {
     if (this.operation || this.state.phase !== "recovery") return;
@@ -177,7 +182,7 @@ export class UpdateController {
         if (this.minimum && !gte(candidate.version, this.minimum)) throw new Error("A newer update is required. Check for updates again.");
         this.set({ phase: "installing" });
         await candidate.install();
-        await candidate.close().catch(() => {});
+        await candidate.close().catch(error => reportFailure(error, "updater", "close"));
         this.candidate = null;
         this.set({ phase: "ready" });
       } catch (error) {
@@ -185,7 +190,7 @@ export class UpdateController {
         // bar's screen space; the app is staying, so the bar must take it back.
         if (this.state.phase === "installing") this.deps.installFailed?.();
         await this.discard();
-        throw new Error(`Could not install the update. Check your connection and retry. ${errorText(error)}`);
+        throw error;
       }
     });
   };
@@ -193,7 +198,11 @@ export class UpdateController {
     if (this.operation || this.state.phase !== "ready") return Promise.resolve();
     return this.run("restarting", async () => {
       try { await this.deps.restart(); }
-      catch { this.set({ phase: "ready", error: "Scrollr could not restart. Retry, or quit Scrollr from the tray and reopen it. The update is already installed." }); return; }
+      catch (error) {
+        reportFailure(error, "updater", "restarting");
+        this.set({ phase: "ready", error: "Scrollr could not restart. Retry, or quit Scrollr from the tray and reopen it. The update is already installed." });
+        return;
+      }
       this.set({ phase: "ready" });
     });
   };

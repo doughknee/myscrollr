@@ -6,6 +6,35 @@
  * which has no timeout of its own.
  */
 import { fetch } from "@tauri-apps/plugin-http";
+import { markHandled, reportHttpFailure } from "../lib/failureReports";
+
+/** Observe the whole read once, including callers that consume a 5xx as data. */
+export async function observeRequest<T>(
+  url: string,
+  method: string | undefined,
+  signal: AbortSignal | null | undefined,
+  send: () => Promise<Response>,
+  read: (response: Response) => Promise<T>,
+): Promise<T> {
+  let status = 0;
+  try {
+    const response = await send();
+    status = response.status;
+    const result = await read(response);
+    if (status >= 500 && !signal?.aborted) reportHttpFailure(undefined, url, method, status);
+    return result;
+  } catch (error) {
+    // A broken body stream is a network failure. A malformed JSON
+    // response keeps its actual HTTP status, even on a successful 200.
+    if (signal?.aborted) {
+      markHandled(error);
+    } else {
+      const network = status < 400 && !(error instanceof SyntaxError);
+      reportHttpFailure(error, url, method, network ? 0 : status);
+    }
+    throw error;
+  }
+}
 
 /** Default hard timeout for all outbound requests (ms). */
 export const DEFAULT_TIMEOUT_MS = 15_000;
@@ -36,7 +65,11 @@ export async function fetchWithTimeout<T>(
   }
 
   try {
-    return await read(await fetch(url, { ...options, signal: controller.signal }));
+    return await observeRequest(
+      url, options.method, controller.signal,
+      () => fetch(url, { ...options, signal: controller.signal }),
+      read,
+    );
   } finally {
     clearTimeout(timeoutId);
     if (callerSignal) callerSignal.removeEventListener("abort", onCallerAbort);

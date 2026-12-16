@@ -1,3 +1,5 @@
+// UpdateController.run owns these failures, including string rejections from
+// native commands. Don't also report them through the general IPC wrapper.
 import { invoke } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
 import { emit } from "@tauri-apps/api/event";

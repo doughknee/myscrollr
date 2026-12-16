@@ -14,6 +14,7 @@ import (
 	"github.com/brandon-relentnet/myscrollr/api/core"
 	"github.com/brandon-relentnet/myscrollr/api/internal/accounts"
 	"github.com/brandon-relentnet/myscrollr/api/internal/admin"
+	"github.com/brandon-relentnet/myscrollr/api/internal/billing"
 	"github.com/brandon-relentnet/myscrollr/api/internal/events"
 	"github.com/brandon-relentnet/myscrollr/api/internal/ingestread"
 	"github.com/brandon-relentnet/myscrollr/api/internal/platform"
@@ -90,6 +91,9 @@ func main() {
 	// rows that have aged past their purge_at and cascades the permanent
 	// delete across local DB + Logto.
 	accounts.StartGDPRPurgeWorker(ctx)
+
+	// Ends cardless Unlimited trials that ran out (v1.9.0).
+	billing.StartTrialExpiryWorker(ctx)
 
 	// Writes the per-day request counters the middleware folds in memory, and
 	// prunes them past a year (REL-271). Nothing per-request is ever stored.

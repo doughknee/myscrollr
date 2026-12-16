@@ -35,7 +35,7 @@ on:
         default: "all"
 
 env:
-  REGISTRY: registry.digitalocean.com/scrollr
+  REGISTRY: ghcr.io/doughknee/scrollr
 
 jobs:
   # ── Detect which services changed ──────────────────────────────
@@ -166,6 +166,7 @@ jobs:
           filters: |
             core-api:
               - 'api/**'
+              - '.github/workflows/deploy.yml'
             website:
               - 'myscrollr.com/**'
               - 'desktop/src/**'
@@ -174,12 +175,16 @@ jobs:
               - 'desktop/vite.config.ts'
               - 'desktop/package-lock.json'
               - '.dockerignore'
+              - '.github/workflows/deploy.yml'
             finance-service:
               - 'channels/finance/service/**'
+              - '.github/workflows/deploy.yml'
             sports-service:
               - 'channels/sports/service/**'
+              - '.github/workflows/deploy.yml'
             rss-service:
               - 'channels/rss/service/**'
+              - '.github/workflows/deploy.yml'
             k8s:
               - 'k8s/**'
 
@@ -187,6 +192,9 @@ jobs:
   build:
     needs: detect-changes
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     strategy:
       fail-fast: false
       matrix:
@@ -220,12 +228,6 @@ jobs:
         if: matrix.changed == 'true'
         with:
           ref: ${{ needs.detect-changes.outputs.checkout-sha }}
-
-      - name: Install doctl
-        if: matrix.changed == 'true'
-        uses: digitalocean/action-doctl@3cb3953159719656269e044e0e24ca16dd2a690f # v2 (v2.5.2)
-        with:
-          token: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
 
       - name: Validate website build env
         if: matrix.changed == 'true' && matrix.service == 'website'
@@ -291,9 +293,11 @@ jobs:
             fi
           done
 
-      - name: Log in to DOCR
+      - name: Log in to GHCR
         if: matrix.changed == 'true'
-        run: doctl registry login --expiry-seconds 600
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
 
       - name: Build and push
         if: matrix.changed == 'true'
@@ -307,13 +311,12 @@ jobs:
           VITE_STRIPE_PRICE_ULTIMATE_MONTHLY: ${{ secrets.VITE_STRIPE_PRICE_ULTIMATE_MONTHLY }}
           VITE_STRIPE_PRICE_ULTIMATE_ANNUAL: ${{ secrets.VITE_STRIPE_PRICE_ULTIMATE_ANNUAL }}
           VITE_POSTHOG_KEY: ${{ secrets.VITE_POSTHOG_KEY }}
-          # Sentry — used at WEBSITE BUILD TIME so the Vite plugin can
-          # upload source maps. VITE_SENTRY_DSN is baked into the bundle.
-          # SENTRY_AUTH_TOKEN + SENTRY_ORG let @sentry/vite-plugin upload
-          # to api.sentry.io. All three are no-op if unset.
+          # Only the DSN goes into the website bundle. The Sentry plugin
+          # uses the remaining settings to upload source maps to GlitchTip.
           VITE_SENTRY_DSN: ${{ secrets.SENTRY_DSN_WEB }}
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
           SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
+          SENTRY_URL: https://errors.relentnet.dev
           # Motion+ registry token for scripts/ensure-motion-plus.mjs —
           # motion-plus is deliberately absent from package.json (public
           # repo; the install URL embeds the token), so the website build
@@ -348,6 +351,7 @@ jobs:
               "VITE_SENTRY_DSN=$VITE_SENTRY_DSN" \
               "SENTRY_AUTH_TOKEN=$SENTRY_AUTH_TOKEN" \
               "SENTRY_ORG=$SENTRY_ORG" \
+              "SENTRY_URL=$SENTRY_URL" \
               "GITHUB_TOKEN=$GH_API_TOKEN" \
               "CI=true"; do
               BUILD_ARGS="$BUILD_ARGS --build-arg $arg"
@@ -411,11 +415,11 @@ jobs:
       - name: Allow this deployment runner through the control-plane firewall
         env:
           DIGITALOCEAN_ACCESS_TOKEN: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
-        run: python3 scripts/doks-firewall.py grant --cluster 39e8d63f-7fae-4a3b-bbf2-10195fa13d79 --state "$RUNNER_TEMP/doks-firewall-lease.json"
+        run: python3 scripts/doks-firewall.py grant --cluster f7cbe793-a7ed-4672-8a1c-43e261e19ccc --state "$RUNNER_TEMP/doks-firewall-lease.json"
 
       - name: Configure kubectl and wait for firewall propagation
         run: |
-          doctl kubernetes cluster kubeconfig save scrollr-cluster
+          doctl kubernetes cluster kubeconfig save scrollr-cluster-lean
           for attempt in $(seq 1 36); do
             if kubectl --request-timeout=5s get --raw=/readyz >/dev/null; then
               exit 0
@@ -478,6 +482,7 @@ jobs:
           kubectl apply -f k8s/cert-manager.yaml
           kubectl apply -f k8s/ingress.yaml
           kubectl apply -f k8s/network-policies.yaml
+          kubectl apply -f k8s/redis.yaml
 
       # Patch the GIT_SHA key in scrollr-secrets so the next pod restart
       # picks up the deployed commit's SHA as the Sentry release tag.
@@ -670,4 +675,4 @@ jobs:
         if: always()
         env:
           DIGITALOCEAN_ACCESS_TOKEN: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
-        run: python3 scripts/doks-firewall.py revoke --cluster 39e8d63f-7fae-4a3b-bbf2-10195fa13d79 --state "$RUNNER_TEMP/doks-firewall-lease.json"
+        run: python3 scripts/doks-firewall.py revoke --cluster f7cbe793-a7ed-4672-8a1c-43e261e19ccc --state "$RUNNER_TEMP/doks-firewall-lease.json"

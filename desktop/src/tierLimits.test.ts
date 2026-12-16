@@ -12,8 +12,8 @@ import type { SubscriptionTier } from "./auth";
 describe("getMaxWidgets", () => {
   it.each<[SubscriptionTier, number]>([
     ["free", 3],
-    ["uplink", 6],
-    ["uplink_pro", 12],
+    ["uplink", Infinity],
+    ["uplink_pro", Infinity],
     ["uplink_ultimate", Infinity],
     ["super_user", Infinity],
   ])("returns %s = %d", (tier, expected) => {
@@ -50,6 +50,7 @@ describe("TIER_LIMITS table", () => {
         tier,
         {
           max_widgets: toWire(l.maxWidgets),
+          symbols: toWire(l.maxSymbols),
         },
       ])
     );
@@ -58,6 +59,7 @@ describe("TIER_LIMITS table", () => {
         tier,
         {
           max_widgets: t.max_widgets,
+          symbols: t.symbols,
         },
       ])
     );
@@ -74,14 +76,14 @@ describe("TIER_LIMITS table", () => {
   // ever comes back, this fires and the field has to be mirrored again.
   it("the retired depth caps are still null on every tier in the snapshot", () => {
     for (const [tier, t] of Object.entries(snapshot.tiers)) {
-      for (const key of ["symbols", "feeds", "custom_feeds", "leagues"] as const) {
+      for (const key of ["feeds", "custom_feeds", "leagues"] as const) {
         expect(t[key], `${tier}.${key}`).toBeNull();
       }
     }
   });
 
   it("super_user matches or exceeds every other tier on every numeric key", () => {
-    const keys = ["maxWidgets"] as const;
+    const keys = ["maxWidgets", "maxSymbols"] as const;
     const tiers: SubscriptionTier[] = ["free", "uplink", "uplink_pro", "uplink_ultimate"];
     for (const key of keys) {
       const superVal = TIER_LIMITS.super_user[key];
@@ -105,12 +107,9 @@ describe("pagesRoomLine", () => {
   };
 
   it.each<[SubscriptionTier, string]>([
-    ["free", "Your bar has room for 3 pages on Free · Uplink fits 6"],
-    ["uplink", "Your bar has room for 6 pages on Uplink · Uplink Pro fits 12"],
-    [
-      "uplink_pro",
-      "Your bar has room for 12 pages on Uplink Pro · Uplink Ultimate fits unlimited",
-    ],
+    ["free", "Your bar has room for 3 pages on Free · Uplink fits unlimited"],
+    ["uplink", "Your bar has no page limit on Uplink"],
+    ["uplink_pro", "Your bar has no page limit on Uplink Pro"],
     ["uplink_ultimate", "Your bar has no page limit on Uplink Ultimate"],
     ["super_user", "Your bar has no page limit on Super User"],
   ])("%s", (tier, expected) => {

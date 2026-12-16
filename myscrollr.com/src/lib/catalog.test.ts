@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { CATALOG_SNAPSHOT } from './catalog'
+import { CATALOG_SNAPSHOT, pickerWidgets } from './catalog'
 
 describe('catalog snapshot', () => {
   it('contains every server catalog widget in server order', () => {
@@ -39,5 +39,29 @@ describe('catalog snapshot', () => {
     expect(
       CATALOG_SNAPSHOT.filter((w) => w.free_slot).map((w) => w.id),
     ).toEqual(serverFree)
+  })
+
+  it('keeps a hidden utility removable only while selected', () => {
+    const ids = (active: Array<string>) =>
+      pickerWidgets(CATALOG_SNAPSHOT, active).map((w) => w.id)
+    for (const id of ['timer', 'uptime', 'github']) {
+      expect(ids([])).not.toContain(id)
+      expect(ids([id])).toContain(id)
+    }
+    expect(ids([])).toContain('rss_custom')
+  })
+
+  it('flags exactly the widgets the server marks Hidden', () => {
+    const server = readFileSync(
+      new URL('../../../api/internal/platform/widgets.go', import.meta.url),
+      'utf8',
+    )
+    const serverHidden = [
+      ...server.matchAll(/\bID:\s*"([^"]+)"[^\n]*\bHidden:\s*true/g),
+    ].map(([, id]) => id)
+    expect(serverHidden).toEqual(['rss_custom', 'timer', 'uptime', 'github'])
+    expect(CATALOG_SNAPSHOT.filter((w) => w.hidden).map((w) => w.id)).toEqual(
+      serverHidden,
+    )
   })
 })
