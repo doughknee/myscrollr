@@ -136,6 +136,7 @@ func (s *Server) setupMiddleware() {
 		"/webhooks/github/release-published": true, // Announce Release workflow calls this when a desktop release publishes
 		"/catalog":                           true,
 		"/tier-limits":                       true,
+		"/founding-slots":                    true,
 		"/extension/token":                   true,
 		"/extension/token/refresh":           true,
 	}
@@ -218,6 +219,7 @@ func (s *Server) setupRoutes() {
 	// and query, count across users. Authenticated; IP-rate-limited.
 	s.App.Post("/catalog/requests", platform.LogtoAuth, widgets.HandleCatalogRequest)
 	s.App.Get("/tier-limits", widgets.HandleGetTierLimits)
+	s.App.Get("/founding-slots", accounts.HandleGetFoundingSlots)
 	s.App.Get("/app/min-version", HandleGetMinDesktopVersion)
 	s.App.Get("/", s.landingPage)
 
