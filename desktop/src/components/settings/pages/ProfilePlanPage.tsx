@@ -23,6 +23,8 @@ import {
   updateProfile,
 } from "../../../api/client";
 import { queryKeys, userOverviewQueryOptions } from "../../../api/queries";
+import { useShell } from "../../../shell-context";
+import { resolveFreeWidgetLimit } from "../../../tierLimits";
 import { slotHeadline, slotSubline, useSlotUsage } from "../../SlotMeter";
 import type { SubscriptionTier } from "../../../auth";
 import type { SubscriptionInfo } from "../../../api/client";
@@ -96,6 +98,7 @@ export default function ProfilePlanPage({
   const [pendingEmail, setPendingEmail] = useState<string | null>(null);
   const queryClient = useQueryClient();
   const navigate = useNavigate();
+  const shell = useShell();
   const slots = useSlotUsage();
 
   const jwtIdentity = authenticated ? getUserIdentity() : null;
@@ -242,6 +245,16 @@ export default function ProfilePlanPage({
     .trim()
     .charAt(0)
     .toUpperCase();
+  const planCohort = overview?.entitlements?.plan_cohort ?? shell.planCohort;
+  const freeWidgetLimit = resolveFreeWidgetLimit(
+    planCohort,
+    overview?.entitlements?.free_widget_limit ?? shell.freeWidgetLimit,
+  );
+  const cohortLabel = planCohort === "founding_1000"
+    ? "Founding 1,000"
+    : planCohort === "standard_v2" && displayTier === "free"
+      ? "Standard Free"
+      : null;
 
   return (
     <>
@@ -251,7 +264,7 @@ export default function ProfilePlanPage({
           used to sit on the 20px badge, so "plan" focused a chip. */}
       <div
         data-row="signedIn plan"
-        className={`${CARD_SURFACE} flex items-center gap-3.5 p-4`}
+        className={`${CARD_SURFACE} flex flex-wrap items-center gap-x-3.5 gap-y-3 p-4`}
       >
         <span
           className="flex size-11 shrink-0 items-center justify-center rounded-full bg-accent/15 text-[17px] font-bold text-accent"
@@ -278,6 +291,11 @@ export default function ProfilePlanPage({
           {TIER_LABELS[displayTier]} · {slots.used} widget
           {slots.used === 1 ? "" : "s"}
         </span>
+        {cohortLabel && (
+          <span className="w-full border-t border-fg/7 pt-3 text-ui-meta font-medium text-fg-2">
+            {cohortLabel} · {freeWidgetLimit} free widget{freeWidgetLimit === 1 ? "" : "s"}
+          </span>
+        )}
       </div>
 
       {/* ── Profile ────────────────────────────────────────── */}

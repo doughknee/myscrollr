@@ -6,6 +6,7 @@ import {
   captureWebsitePageview,
   clearWebsiteAnalyticsCohort,
   getWebsiteAnalyticsDecision,
+  hasPendingWebsiteSignupFlow,
   normalizeWebsiteAnalyticsPolicy,
   resetWebsiteAnalyticsIdentity,
   sanitizeWebsiteCapture,
@@ -54,6 +55,27 @@ const browserPrivacy: {
 } = { doNotTrack: null }
 vi.stubGlobal('navigator', browserPrivacy)
 
+const UTM_KEY = 'scrollr:utm_params'
+const ACCOUNT = {
+  eligible: true,
+  verified: true,
+  analytics_distinct_id: 'a'.repeat(64),
+}
+const stored = (): unknown => {
+  const raw = sessionValues.get(UTM_KEY)
+  return raw === undefined ? undefined : JSON.parse(raw)
+}
+/**
+ * A second copy of the module whose SDK has not loaded yet, as on a first
+ * visit. Calls made before `vi.dynamicImportSettled()` wait in its queue.
+ */
+async function coldModule() {
+  vi.resetModules()
+  const fresh = await import('./posthog')
+  fresh.setWebsiteAnalyticsSuppressed(false)
+  return fresh
+}
+
 describe('website PostHog privacy boundary', () => {
   beforeEach(() => {
     localStorage.clear()
@@ -63,6 +85,7 @@ describe('website PostHog privacy boundary', () => {
     vi.stubEnv('PROD', true)
     vi.stubEnv('VITE_POSTHOG_KEY', 'test-key')
     window.location.pathname = '/'
+    window.location.search = ''
     browserPrivacy.doNotTrack = null
     delete browserPrivacy.globalPrivacyControl
     setWebsiteAnalyticsPolicy('unknown')
@@ -83,6 +106,8 @@ describe('website PostHog privacy boundary', () => {
         opt_out_capturing_by_default: true,
         opt_out_persistence_by_default: true,
         respect_dnt: false,
+        // Campaign tags are collected by this module alone.
+        save_campaign_params: false,
       }),
     )
     expect(sdk.opt_out_capturing).toHaveBeenCalledOnce()
@@ -93,8 +118,9 @@ describe('website PostHog privacy boundary', () => {
     expect(sdk.capture).not.toHaveBeenCalled()
   })
 
-  it('excludes private routes and strips query strings', () => {
+  it('excludes private routes and strips query strings', async () => {
     setWebsiteAnalyticsDecision('enabled')
+    await vi.dynamicImportSettled()
     sdk.capture.mockClear()
     captureWebsitePageview('/download?token=secret')
     captureWebsitePageview('/callback?code=secret')
@@ -111,20 +137,22 @@ describe('website PostHog privacy boundary', () => {
     })
   })
 
-  it('captures the fixed download conversion', () => {
+  it('captures the fixed download conversion', async () => {
     setWebsiteAnalyticsDecision('enabled')
+    await vi.dynamicImportSettled()
     sdk.capture.mockClear()
     captureWebsiteEvent('download_selected', { platform: 'windows' })
     expect(sdk.capture).toHaveBeenCalledOnce()
   })
 
-  it('waits for the authentication gate before capturing after consent', () => {
+  it('waits for the authentication gate before capturing after consent', async () => {
     window.location.pathname = '/channels'
     setWebsiteAnalyticsDecision('enabled')
+    await vi.dynamicImportSettled()
     expect(sdk.capture).not.toHaveBeenCalled()
   })
 
-  it('uses regional consent and explicit choices with GPC or DNT enabled', () => {
+  it('uses regional consent and explicit choices with GPC or DNT enabled', async () => {
     for (const signal of ['gpc', 'dnt'] as const) {
       localStorage.clear()
       vi.clearAllMocks()
@@ -157,6 +185,7 @@ describe('website PostHog privacy boundary', () => {
       setWebsiteAnalyticsPolicy('consent-required')
       expect(getWebsiteAnalyticsDecision()).toBe('declined')
       setWebsiteAnalyticsDecision('enabled')
+      await vi.dynamicImportSettled()
       expect(getWebsiteAnalyticsDecision()).toBe('enabled')
       captureWebsiteEvent('download_selected')
       expect(sdk.capture).toHaveBeenCalledOnce()
@@ -204,8 +233,9 @@ describe('website PostHog privacy boundary', () => {
     expect(getWebsiteAnalyticsDecision()).toBe('unknown')
   })
 
-  it('resets any prior account identity before applying a verified account', () => {
+  it('resets any prior account identity before applying a verified account', async () => {
     setWebsiteAnalyticsDecision('enabled')
+    await vi.dynamicImportSettled()
     sdk.get_distinct_id.mockReturnValue('a'.repeat(64))
     sdk.reset.mockClear()
     sdk.opt_in_capturing.mockClear()
@@ -263,7 +293,7 @@ describe('website PostHog privacy boundary', () => {
     })
   })
 
-  it('drops SDK-generated events and conversions on private routes', () => {
+  it('drops SDK-generated events and conversions on private routes', async () => {
     expect(
       sanitizeWebsiteCapture({
         uuid: '00000000-0000-4000-8000-000000000002',
@@ -273,6 +303,7 @@ describe('website PostHog privacy boundary', () => {
     ).toBeNull()
     window.location.pathname = '/admin'
     setWebsiteAnalyticsDecision('enabled')
+    await vi.dynamicImportSettled()
     sdk.capture.mockClear()
     captureWebsiteEvent('download_selected')
     expect(sdk.capture).not.toHaveBeenCalled()
@@ -286,8 +317,9 @@ describe('website PostHog privacy boundary', () => {
     expect(sdk.capture).not.toHaveBeenCalled()
   })
 
-  it('stitches the stable anonymous journey to a server pseudonym', () => {
+  it('stitches the stable anonymous journey to a server pseudonym', async () => {
     setWebsiteAnalyticsDecision('enabled')
+    await vi.dynamicImportSettled()
     sdk.reset.mockClear()
     sdk.capture.mockClear()
     beginWebsiteSignupFlow()
@@ -304,11 +336,12 @@ describe('website PostHog privacy boundary', () => {
     })
   })
 
-  it('tags signup and later events with the account cohort', () => {
+  it('tags signup and later events with the account cohort', async () => {
     const register = vi.fn()
     Object.assign(sdk, { register })
     try {
       setWebsiteAnalyticsDecision('enabled')
+      await vi.dynamicImportSettled()
       sdk.capture.mockClear()
       beginWebsiteSignupFlow()
       applyWebsiteAnalyticsContext({
@@ -338,11 +371,12 @@ describe('website PostHog privacy boundary', () => {
     }
   })
 
-  it('registers the cohort for a returning account without a signup event', () => {
+  it('registers the cohort for a returning account without a signup event', async () => {
     const register = vi.fn()
     Object.assign(sdk, { register })
     try {
       setWebsiteAnalyticsDecision('enabled')
+      await vi.dynamicImportSettled()
       sdk.capture.mockClear()
       applyWebsiteAnalyticsContext({
         eligible: true,
@@ -361,8 +395,9 @@ describe('website PostHog privacy boundary', () => {
     }
   })
 
-  it('still sends the cohort on signup when the SDK has no register', () => {
+  it('still sends the cohort on signup when the SDK has no register', async () => {
     setWebsiteAnalyticsDecision('enabled')
+    await vi.dynamicImportSettled()
     sdk.capture.mockClear()
     beginWebsiteSignupFlow()
     expect(() =>
@@ -381,11 +416,12 @@ describe('website PostHog privacy boundary', () => {
     })
   })
 
-  it('never registers or sends a cohort the server did not vouch for', () => {
+  it('never registers or sends a cohort the server did not vouch for', async () => {
     const register = vi.fn()
     Object.assign(sdk, { register })
     try {
       setWebsiteAnalyticsDecision('enabled')
+      await vi.dynamicImportSettled()
       sdk.capture.mockClear()
       beginWebsiteSignupFlow()
       applyWebsiteAnalyticsContext({
@@ -437,7 +473,7 @@ describe('website PostHog privacy boundary', () => {
     expect(dropped).not.toHaveProperty('free_widget_limit')
   })
 
-  it('accepts a limit up to the 16-bit ceiling and nothing above it', () => {
+  it('accepts a limit up to the 16-bit ceiling and nothing above it', async () => {
     const register = vi.fn()
     const unregister = vi.fn()
     Object.assign(sdk, { register, unregister })
@@ -449,6 +485,7 @@ describe('website PostHog privacy boundary', () => {
       })?.properties
     try {
       setWebsiteAnalyticsDecision('enabled')
+      await vi.dynamicImportSettled()
       const context = {
         eligible: true,
         verified: false,
@@ -476,12 +513,13 @@ describe('website PostHog privacy boundary', () => {
     }
   })
 
-  it('drops a cohort value the server stopped sending', () => {
+  it('drops a cohort value the server stopped sending', async () => {
     const register = vi.fn()
     const unregister = vi.fn()
     Object.assign(sdk, { register, unregister })
     try {
       setWebsiteAnalyticsDecision('enabled')
+      await vi.dynamicImportSettled()
       const context = {
         eligible: true,
         verified: false,
@@ -505,7 +543,7 @@ describe('website PostHog privacy boundary', () => {
     }
   })
 
-  it('never lets an account cohort ride on a later signed-out visit', () => {
+  it('never lets an account cohort ride on a later signed-out visit', async () => {
     // A stand-in for the SDK's stored "super properties": whatever is
     // registered is added to every event until it is unregistered. Its
     // reset() deliberately leaves them alone, as storage left over from
@@ -528,6 +566,7 @@ describe('website PostHog privacy boundary', () => {
     const last = () => sent[sent.length - 1]
     try {
       setWebsiteAnalyticsDecision('enabled')
+      await vi.dynamicImportSettled()
       applyWebsiteAnalyticsContext({
         eligible: true,
         verified: true,
@@ -561,7 +600,7 @@ describe('website PostHog privacy boundary', () => {
     }
   })
 
-  it('leaves the SDK alone when a signed-out visitor is not being counted', () => {
+  it('leaves the SDK alone when a signed-out visitor is not being counted', async () => {
     const unregister = vi.fn()
     Object.assign(sdk, { unregister })
     try {
@@ -571,6 +610,7 @@ describe('website PostHog privacy boundary', () => {
       expect(unregister).not.toHaveBeenCalled()
 
       setWebsiteAnalyticsDecision('enabled')
+      await vi.dynamicImportSettled()
       setWebsiteAnalyticsSuppressed(true)
       clearWebsiteAnalyticsCohort()
       expect(unregister).not.toHaveBeenCalled()
@@ -579,8 +619,9 @@ describe('website PostHog privacy boundary', () => {
     }
   })
 
-  it('rejects an invalid server pseudonym', () => {
+  it('rejects an invalid server pseudonym', async () => {
     setWebsiteAnalyticsDecision('enabled')
+    await vi.dynamicImportSettled()
     sdk.capture.mockClear()
     applyWebsiteAnalyticsContext({
       eligible: true,
@@ -591,8 +632,9 @@ describe('website PostHog privacy boundary', () => {
     expect(sdk.capture).not.toHaveBeenCalled()
   })
 
-  it('resets an identified user and resumes consented anonymous capture', () => {
+  it('resets an identified user and resumes consented anonymous capture', async () => {
     setWebsiteAnalyticsDecision('enabled')
+    await vi.dynamicImportSettled()
     sdk.capture.mockClear()
     sdk.opt_in_capturing.mockClear()
     resetWebsiteAnalyticsIdentity()
@@ -605,5 +647,389 @@ describe('website PostHog privacy boundary', () => {
       '$pageview',
       expect.objectContaining({ path: '/business' }),
     )
+  })
+
+  describe('campaign tags across the sign-in redirect', () => {
+    const TAGGED = '?utm_source=tommy&utm_medium=video&utm_campaign=launch'
+    const TAGS = {
+      utm_source: 'tommy',
+      utm_medium: 'video',
+      utm_campaign: 'launch',
+    }
+    /** Put the browser on a page, the way a navigation would. */
+    const visit = (pathname: string, search = '') => {
+      window.location.pathname = pathname
+      window.location.search = search
+      captureWebsitePageview(pathname)
+    }
+    it('credits a signup to the ad it came from, after other pages and /callback', async () => {
+      setWebsiteAnalyticsDecision('enabled')
+      await vi.dynamicImportSettled()
+      visit('/', TAGGED)
+      visit('/download')
+      expect(stored()).toEqual(TAGS)
+      beginWebsiteSignupFlow()
+      // Back from the sign-in service: the address has no tags left.
+      visit('/callback', '?code=abc&state=xyz')
+      expect(stored()).toEqual(TAGS)
+      sdk.capture.mockClear()
+
+      applyWebsiteAnalyticsContext({
+        ...ACCOUNT,
+        plan_cohort: 'founding_1000',
+        free_widget_limit: 3,
+      })
+      await vi.dynamicImportSettled()
+
+      expect(sdk.capture).toHaveBeenCalledExactlyOnceWith('signup_completed', {
+        surface: 'website',
+        ...TAGS,
+        plan_cohort: 'founding_1000',
+        free_widget_limit: 3,
+      })
+      // The send filter lets every one of them through.
+      const sent = sanitizeWebsiteCapture({
+        uuid: 'event-id',
+        event: 'signup_completed',
+        properties: sdk.capture.mock.calls[0][1],
+      })
+      expect(sent?.properties).toMatchObject({
+        ...TAGS,
+        plan_cohort: 'founding_1000',
+        free_widget_limit: 3,
+      })
+      // Used once: a second signup in this tab is not credited to the ad.
+      expect(stored()).toBeUndefined()
+    })
+
+    it('remembers the tags when the signup starts on the landing page itself', async () => {
+      setWebsiteAnalyticsDecision('enabled')
+      await vi.dynamicImportSettled()
+      window.location.search = TAGGED
+      beginWebsiteSignupFlow()
+      visit('/callback')
+      sdk.capture.mockClear()
+      applyWebsiteAnalyticsContext({ ...ACCOUNT, plan_cohort: 'standard_v2' })
+      await vi.dynamicImportSettled()
+      expect(sdk.capture).toHaveBeenCalledExactlyOnceWith('signup_completed', {
+        surface: 'website',
+        ...TAGS,
+        plan_cohort: 'standard_v2',
+      })
+    })
+
+    it('keeps the tags while capture is held back, and sends nothing without consent', async () => {
+      setWebsiteAnalyticsSuppressed(true)
+      visit('/', '?utm_source=tommy&utm_campaign=launch')
+      expect(stored()).toEqual({ utm_source: 'tommy', utm_campaign: 'launch' })
+      // No choice made yet: even a signup that is waiting sends nothing.
+      sessionValues.set('scrollr-analytics-signup-flow-v1', 'pending')
+      visit('/callback')
+      expect(applyWebsiteAnalyticsContext(ACCOUNT)).toBe(false)
+      await vi.dynamicImportSettled()
+      expect(sdk.capture).not.toHaveBeenCalled()
+      expect(sdk.identify).not.toHaveBeenCalled()
+    })
+
+    it('drops tags that are too long or not plain tag text', () => {
+      visit(
+        '/',
+        `?utm_source=${'a'.repeat(65)}&utm_medium=%3Cscript%3E&utm_campaign=spring%20sale`,
+      )
+      expect(stored()).toBeUndefined()
+      visit(
+        '/',
+        '?utm_source=tommy&utm_medium=bad%20value&utm_campaign=launch&utm_term=x&gclid=1',
+      )
+      expect(stored()).toEqual({ utm_source: 'tommy', utm_campaign: 'launch' })
+      // The longest allowed value is kept whole.
+      visit('/', `?utm_source=${'a'.repeat(64)}`)
+      expect(stored()).toEqual({ utm_source: 'a'.repeat(64) })
+    })
+
+    it('checks stored tags again before sending them', async () => {
+      setWebsiteAnalyticsDecision('enabled')
+      await vi.dynamicImportSettled()
+      for (const [raw, expected] of [
+        [
+          JSON.stringify({
+            utm_source: 'not a tag',
+            utm_medium: 7,
+            utm_campaign: 'launch',
+            email: 'someone@example.test',
+          }),
+          { utm_campaign: 'launch' },
+        ],
+        ['{not json', {}],
+        ['"tommy"', {}],
+      ] as const) {
+        beginWebsiteSignupFlow()
+        sessionValues.set(UTM_KEY, raw)
+        sdk.capture.mockClear()
+        applyWebsiteAnalyticsContext(ACCOUNT)
+        await vi.dynamicImportSettled()
+        expect(sdk.capture).toHaveBeenCalledExactlyOnceWith(
+          'signup_completed',
+          { surface: 'website', ...expected },
+        )
+      }
+    })
+
+    it('replaces the tags only when a new tagged address arrives', () => {
+      visit('/', TAGGED)
+      visit('/download')
+      visit('/uplink', '?plan=annual')
+      expect(stored()).toEqual(TAGS)
+      // A different ad: its tags replace the old set, never mix with it.
+      visit('/', '?utm_source=newsletter')
+      expect(stored()).toEqual({ utm_source: 'newsletter' })
+    })
+
+    it('forgets the tags when analytics is declined, and stores none after', () => {
+      visit('/', TAGGED)
+      expect(stored()).toEqual(TAGS)
+      setWebsiteAnalyticsDecision('declined')
+      expect(stored()).toBeUndefined()
+      visit('/', TAGGED)
+      beginWebsiteSignupFlow()
+      expect(stored()).toBeUndefined()
+    })
+
+    it('forgets the tags on sign-out, so the next signup is not credited to them', async () => {
+      setWebsiteAnalyticsDecision('enabled')
+      await vi.dynamicImportSettled()
+      visit('/', TAGGED)
+      expect(stored()).toEqual(TAGS)
+      resetWebsiteAnalyticsIdentity()
+      expect(stored()).toBeUndefined()
+
+      window.location.search = ''
+      beginWebsiteSignupFlow()
+      sdk.capture.mockClear()
+      applyWebsiteAnalyticsContext(ACCOUNT)
+      await vi.dynamicImportSettled()
+      expect(sdk.capture).toHaveBeenCalledExactlyOnceWith('signup_completed', {
+        surface: 'website',
+      })
+    })
+
+    it('carries on when the browser blocks storage', () => {
+      const blocked = () => {
+        throw new Error('storage blocked')
+      }
+      const setItem = vi
+        .spyOn(sessionStorage, 'setItem')
+        .mockImplementation(blocked)
+      const removeItem = vi
+        .spyOn(sessionStorage, 'removeItem')
+        .mockImplementation(blocked)
+      try {
+        expect(() => visit('/', TAGGED)).not.toThrow()
+        expect(() => resetWebsiteAnalyticsIdentity()).not.toThrow()
+      } finally {
+        setItem.mockRestore()
+        removeItem.mockRestore()
+      }
+      expect(stored()).toBeUndefined()
+    })
+
+    it('takes no tags from a private page, and keeps the landing ones through it', () => {
+      visit('/', TAGGED)
+      visit('/callback', '?code=abc&utm_source=other&utm_campaign=hijack')
+      visit('/account', '?utm_source=other')
+      expect(stored()).toEqual(TAGS)
+
+      // Nothing stored yet: a private page still adds nothing, not even
+      // when a sign-in starts from it.
+      sessionValues.clear()
+      visit('/callback', '?utm_source=other')
+      beginWebsiteSignupFlow()
+      expect(stored()).toBeUndefined()
+    })
+
+    it('uses the tags the signup arrived with, not ones from a page opened while the SDK loads', async () => {
+      const fresh = await coldModule()
+      fresh.setWebsiteAnalyticsDecision('enabled')
+      window.location.search = TAGGED
+      fresh.captureWebsitePageview('/')
+      fresh.beginWebsiteSignupFlow()
+      window.location.pathname = '/callback'
+      window.location.search = ''
+      fresh.applyWebsiteAnalyticsContext(ACCOUNT)
+      // Taken together with the signup marker, before the SDK is in.
+      expect(stored()).toBeUndefined()
+      expect(sdk.capture).not.toHaveBeenCalled()
+
+      window.location.pathname = '/'
+      window.location.search = '?utm_source=other'
+      fresh.captureWebsitePageview('/')
+      await vi.dynamicImportSettled()
+
+      expect(sdk.capture).toHaveBeenCalledWith('signup_completed', {
+        surface: 'website',
+        ...TAGS,
+      })
+      expect(stored()).toEqual({ utm_source: 'other' })
+    })
+  })
+
+  describe('signing in before capture is allowed', () => {
+    it('notes a sign-in started on a private page', async () => {
+      setWebsiteAnalyticsDecision('enabled')
+      await vi.dynamicImportSettled()
+      window.location.pathname = '/account'
+      beginWebsiteSignupFlow()
+      expect(hasPendingWebsiteSignupFlow()).toBe(true)
+      sdk.capture.mockClear()
+
+      window.location.pathname = '/callback'
+      applyWebsiteAnalyticsContext(ACCOUNT)
+      expect(sdk.capture).toHaveBeenCalledExactlyOnceWith('signup_completed', {
+        surface: 'website',
+      })
+      expect(hasPendingWebsiteSignupFlow()).toBe(false)
+    })
+
+    it('notes a sign-in started while the regional policy is still loading', async () => {
+      setWebsiteAnalyticsSuppressed(true)
+      beginWebsiteSignupFlow()
+      expect(hasPendingWebsiteSignupFlow()).toBe(true)
+      expect(sdk.init).not.toHaveBeenCalled()
+
+      // The policy arrives and switches analytics on for this region.
+      setWebsiteAnalyticsPolicy('default-on')
+      setWebsiteAnalyticsSuppressed(false)
+      applyWebsiteAnalyticsContext(ACCOUNT)
+      await vi.dynamicImportSettled()
+      expect(sdk.capture).toHaveBeenCalledExactlyOnceWith('signup_completed', {
+        surface: 'website',
+      })
+    })
+
+    it('still sends nothing for that sign-in where consent is required and not given', async () => {
+      setWebsiteAnalyticsPolicy('consent-required')
+      beginWebsiteSignupFlow()
+      expect(hasPendingWebsiteSignupFlow()).toBe(true)
+      expect(applyWebsiteAnalyticsContext(ACCOUNT)).toBe(false)
+      await vi.dynamicImportSettled()
+      expect(sdk.capture).not.toHaveBeenCalled()
+      expect(sdk.identify).not.toHaveBeenCalled()
+    })
+
+    it('leaves no note for someone who has declined', () => {
+      setWebsiteAnalyticsDecision('declined')
+      beginWebsiteSignupFlow()
+      expect(hasPendingWebsiteSignupFlow()).toBe(false)
+    })
+  })
+
+  describe('while the SDK is still loading', () => {
+    it('sends what was queued once it arrives', async () => {
+      const fresh = await coldModule()
+      fresh.setWebsiteAnalyticsDecision('enabled')
+      fresh.captureWebsitePageview('/download')
+      expect(sdk.capture).not.toHaveBeenCalled()
+      await vi.dynamicImportSettled()
+      expect(sdk.capture).toHaveBeenCalledExactlyOnceWith(
+        '$pageview',
+        expect.objectContaining({ path: '/download' }),
+      )
+    })
+
+    it('drops every queued event and the account identity when analytics is declined', async () => {
+      const fresh = await coldModule()
+      fresh.setWebsiteAnalyticsDecision('enabled')
+      fresh.captureWebsitePageview('/download')
+      fresh.captureWebsiteEvent('download_selected', { platform: 'windows' })
+      fresh.beginWebsiteSignupFlow()
+      expect(
+        fresh.applyWebsiteAnalyticsContext({
+          ...ACCOUNT,
+          plan_cohort: 'founding_1000',
+          free_widget_limit: 3,
+        }),
+      ).toBe(true)
+
+      fresh.setWebsiteAnalyticsDecision('declined')
+      await vi.dynamicImportSettled()
+
+      expect(sdk.capture).not.toHaveBeenCalled()
+      expect(sdk.identify).not.toHaveBeenCalled()
+      expect(sdk.opt_in_capturing).not.toHaveBeenCalled()
+      expect(sdk.opt_out_capturing).toHaveBeenCalledOnce()
+    })
+
+    it('drops every queued event and the account identity on sign-out', async () => {
+      const fresh = await coldModule()
+      fresh.setWebsiteAnalyticsDecision('enabled')
+      fresh.captureWebsitePageview('/download')
+      fresh.beginWebsiteSignupFlow()
+      fresh.applyWebsiteAnalyticsContext(ACCOUNT)
+
+      fresh.resetWebsiteAnalyticsIdentity()
+      await vi.dynamicImportSettled()
+
+      expect(sdk.capture).not.toHaveBeenCalled()
+      expect(sdk.identify).not.toHaveBeenCalled()
+      // Signing out is not declining: the next page is counted again.
+      fresh.captureWebsitePageview('/business')
+      expect(sdk.capture).toHaveBeenCalledExactlyOnceWith(
+        '$pageview',
+        expect.objectContaining({ path: '/business' }),
+      )
+    })
+  })
+
+  describe('when the browser blocks storage', () => {
+    const blocked = () => {
+      throw new Error('storage blocked')
+    }
+    const blockSession = () =>
+      (['getItem', 'setItem', 'removeItem'] as const).map((method) =>
+        vi.spyOn(sessionStorage, method).mockImplementation(blocked),
+      )
+    const blockLocal = () =>
+      (['getItem', 'setItem'] as const).map((method) =>
+        vi.spyOn(localStorage, method).mockImplementation(blocked),
+      )
+
+    it('still signs in and verifies the account, without a signup to report', async () => {
+      setWebsiteAnalyticsDecision('enabled')
+      await vi.dynamicImportSettled()
+      sdk.capture.mockClear()
+      const spies = blockSession()
+      try {
+        window.location.search = '?utm_source=tommy'
+        expect(() => beginWebsiteSignupFlow()).not.toThrow()
+        expect(hasPendingWebsiteSignupFlow()).toBe(false)
+        expect(applyWebsiteAnalyticsContext(ACCOUNT)).toBe(true)
+        expect(sdk.identify).toHaveBeenCalledWith(ACCOUNT.analytics_distinct_id)
+        expect(sdk.capture).not.toHaveBeenCalled()
+      } finally {
+        for (const spy of spies) spy.mockRestore()
+      }
+    })
+
+    it('still lets someone decline, and honors it without a saved choice', async () => {
+      setWebsiteAnalyticsPolicy('default-on')
+      expect(getWebsiteAnalyticsDecision()).toBe('enabled')
+      const spies = [...blockSession(), ...blockLocal()]
+      try {
+        expect(() => beginWebsiteSignupFlow()).not.toThrow()
+        expect(() => applyWebsiteAnalyticsContext(ACCOUNT)).not.toThrow()
+        expect(() => setWebsiteAnalyticsDecision('declined')).not.toThrow()
+        await vi.dynamicImportSettled()
+        expect(getWebsiteAnalyticsDecision()).toBe('declined')
+        sdk.capture.mockClear()
+        captureWebsitePageview('/download')
+        captureWebsiteEvent('download_selected', { platform: 'windows' })
+        expect(sdk.capture).not.toHaveBeenCalled()
+        expect(() => resetWebsiteAnalyticsIdentity()).not.toThrow()
+      } finally {
+        for (const spy of spies) spy.mockRestore()
+        // A choice that saves replaces the one held for the open page.
+        setWebsiteAnalyticsDecision('declined')
+      }
+    })
   })
 })

@@ -1,4 +1,5 @@
 import type { SubscriptionTier } from "./auth";
+import type { PlanCohort } from "./api/client";
 
 // =====================================================================
 // Tier Limits
@@ -59,10 +60,24 @@ export const TIER_LIMITS: Record<SubscriptionTier, DataWidgetLimits> = {
  * unlimited. This is the lever the Catalog reads to decide when to show a
  * widget as locked / "upgrade for more".
  */
-export function getMaxWidgets(tier: SubscriptionTier): number {
+export function getMaxWidgets(tier: SubscriptionTier, freeWidgetLimit?: number): number {
+  if (tier === "free" && typeof freeWidgetLimit === "number" &&
+      Number.isFinite(freeWidgetLimit) && freeWidgetLimit >= 1) {
+    return Math.floor(freeWidgetLimit);
+  }
   return TIER_LIMITS[tier].maxWidgets;
 }
 
+/** Keep the legacy allowance until the API identifies a cohort or limit. */
+export function resolveFreeWidgetLimit(planCohort?: PlanCohort, freeWidgetLimit?: number): number {
+  const minimum = planCohort === "founding_1000" ? 3 : 1;
+  if (typeof freeWidgetLimit !== "number" || !Number.isFinite(freeWidgetLimit)) {
+    return planCohort ? minimum : TIER_LIMITS.free.maxWidgets;
+  }
+  return planCohort
+    ? Math.max(minimum, Math.floor(freeWidgetLimit))
+    : getMaxWidgets("free", freeWidgetLimit);
+}
 
 /**
  * Tier ranking, for "is this widget's required tier within reach?".
@@ -90,8 +105,9 @@ export const TIER_ORDER: SubscriptionTier[] = [
 export function pagesRoomLine(
   tier: SubscriptionTier,
   labels: Record<SubscriptionTier, string>,
+  freeWidgetLimit?: number,
 ): string {
-  const max = getMaxWidgets(tier);
+  const max = getMaxWidgets(tier, freeWidgetLimit);
   if (!Number.isFinite(max)) return `Your bar has no page limit on ${labels[tier]}`;
   const next = TIER_ORDER.slice(TIER_ORDER.indexOf(tier) + 1).find(
     (t) => t !== "super_user" && getMaxWidgets(t) > max,
@@ -99,7 +115,7 @@ export function pagesRoomLine(
   const upsell = next
     ? ` · ${labels[next]} fits ${Number.isFinite(getMaxWidgets(next)) ? getMaxWidgets(next) : "unlimited"}`
     : "";
-  return `Your bar has room for ${max} pages on ${labels[tier]}${upsell}`;
+  return `Your bar has room for ${max} ${max === 1 ? "page" : "pages"} on ${labels[tier]}${upsell}`;
 }
 
 export function tierMeets(

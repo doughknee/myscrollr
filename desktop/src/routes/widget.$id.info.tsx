@@ -23,24 +23,21 @@ import {
   Tag,
   Trash2,
 } from "lucide-react";
-import { openExternal } from "../lib/openExternal";
 import { openCheckout } from "../lib/upgrade";
 
 import {
   catalogItemById,
   getCatalogItems,
-  slotWidgetCount,
   readableTextOn,
   CATEGORY_LABELS,
 } from "../marketplace";
 import type { CatalogItem } from "../marketplace";
-import type { SubscriptionTier } from "../auth";
 import { TIER_LABELS } from "../auth";
 import { dashboardQueryOptions } from "../api/queries";
-import { useShell, useShellData } from "../shell-context";
-import { getMaxWidgets } from "../tierLimits";
+import { useShell } from "../shell-context";
+import { slotHeadline } from "../components/SlotMeter";
 import { useCatalog } from "../hooks/useCatalog";
-import { useAddWidget } from "../hooks/useAddWidget";
+import { useWidgetActions } from "./catalog";
 import { useRemoveWidget } from "../hooks/useRemoveWidget";
 import PageLayout from "../components/layout/PageLayout";
 import EmptySection from "../components/layout/EmptySection";
@@ -51,31 +48,14 @@ export const Route = createFileRoute("/widget/$id/info")({
   errorComponent: RouteError,
 });
 
-// ── Tier gating (mirrors the add flow) ──────────────────────────
-
-const TIER_ORDER: SubscriptionTier[] = [
-  "free",
-  "uplink",
-  "uplink_pro",
-  "uplink_ultimate",
-  "super_user",
-];
-
-function tierMeets(current: SubscriptionTier, required: SubscriptionTier): boolean {
-  return TIER_ORDER.indexOf(current) >= TIER_ORDER.indexOf(required);
-}
-
-// ── Shared entrance (Support-hub timing) ────────────────────────
-
 // ── Page ────────────────────────────────────────────────────────
 
 function WidgetInfoPage() {
   const { id } = Route.useParams();
   const navigate = useNavigate();
-  const { prefs, tier, authenticated, onLogin } = useShell();
-  const { widgets } = useShellData();
+  const { authenticated, onLogin } = useShell();
   const { isLoading: dashboardLoading } = useQuery(dashboardQueryOptions());
-  const addWidget = useAddWidget();
+  const { addWidget, lockedFor, openUpsell, slots, upgradeModal } = useWidgetActions();
   const removeWidgetShared = useRemoveWidget();
   const [removing, setRemoving] = useState(false);
   const [logoFailed, setLogoFailed] = useState(false);
@@ -110,30 +90,16 @@ function WidgetInfoPage() {
   const Icon = item.icon;
   const textOn = readableTextOn(item.hex);
 
-  const enabled =
-    Boolean(item.source)
-      ? widgets.some((c) => c.widget_type === item.id)
-      : prefs.widgets.enabledWidgets.includes(item.id);
-
-  const tierLocked =
-    authenticated &&
-    item.requiredTier !== "free" &&
-    !tierMeets(tier, item.requiredTier);
-
-  // Enabled rows only — matches the server gate (WHERE enabled = true).
-  // Free-slot widgets (Clock, Weather) are not counted.
-  const used =
-    widgets.filter((ch) => ch.enabled).length +
-    slotWidgetCount(prefs.widgets.enabledWidgets);
-  const maxSlots = getMaxWidgets(tier);
+  const { added: enabled, tierLocked, slotLocked } = lockedFor(item);
   const free = item.freeSlot === true;
-  const slotLocked = !free && used >= maxSlots && !enabled && !tierLocked;
+  const upgrade = () => {
+    if (authenticated) openUpsell(item);
+    else void openCheckout("annual", false);
+  };
 
-  const slotCounter = Number.isFinite(maxSlots)
-    ? used === 0 && !enabled
-      ? `0 of ${maxSlots} pages used — room for this one!`
-      : `${used} of ${maxSlots} pages on your bar used`
-    : `${used} widgets added · no page limit`;
+  const slotCounter = slots.finite
+    ? slotHeadline(slots)
+    : `${slotHeadline(slots)} · no page limit`;
   const slotNote = free
     ? `Free — ${item.name} rides the edge, not a page. ${slotCounter}`
     : slotCounter;
@@ -165,14 +131,13 @@ function WidgetInfoPage() {
       : tierLocked
         ? {
             label: `Requires ${TIER_LABELS[item.requiredTier]} — Upgrade`,
-            onClick: () => void openCheckout("annual", authenticated),
-            external: true,
+            onClick: upgrade,
           }
         : slotLocked
           ? {
               label: "Upgrade for more pages",
-              onClick: () => void openCheckout("annual", authenticated),
-              external: true,
+              onClick: upgrade,
+              external: !authenticated,
             }
           : {
               label: `Add ${item.name}`,
@@ -421,7 +386,7 @@ function WidgetInfoPage() {
               Every page on your bar is in use. You can always swap — remove a
               widget you're not using to free its page for this one, or{" "}
               <button
-                onClick={() => void openCheckout("annual", authenticated).catch(() => {})}
+                onClick={upgrade}
                 className="font-semibold text-accent hover:underline"
               >
                 upgrade for more
@@ -474,6 +439,7 @@ function WidgetInfoPage() {
           </section>
         )}
       </div>
+      {upgradeModal}
     </PageLayout>
   );
 }

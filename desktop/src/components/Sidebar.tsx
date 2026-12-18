@@ -141,6 +141,7 @@ interface SidebarProps {
   activeItem: string;
   /** Subscription tier — shown on the footer account chip. */
   tier: SubscriptionTier;
+  freeWidgetLimit?: number;
   /** The account may start the cardless trial: the Uplink row says "14d free". */
   trialEligible?: boolean;
   /** Offer the Uplink row in the rail: the account can still buy (Free,
@@ -242,6 +243,7 @@ const Sidebar = memo(function Sidebar({
   isFeed,
   activeItem,
   tier,
+  freeWidgetLimit,
   trialEligible = false,
   offerUplink: offerUplinkProp,
   health,
@@ -332,7 +334,7 @@ const Sidebar = memo(function Sidebar({
     sources,
   ]);
 
-  const slotCap = getMaxWidgets(tier);
+  const slotCap = getMaxWidgets(tier, freeWidgetLimit);
   // The rail offers Uplink only to accounts that have not paid for it.
   const offerUplink = !!onNavigateToUplink && (offerUplinkProp ?? tier === "free");
 
@@ -899,9 +901,13 @@ function SlotChip({
 
   const label = !finite
     ? "Add a widget"
-    : atCap
-      ? `All ${cap} pages on your bar used — get more pages`
-      : `${used} of ${cap} pages on your bar used — add a widget`;
+    : cap === 1
+      ? atCap
+        ? "Your 1 Free page is in use — get more pages"
+        : "0 of 1 page on your bar used — add a widget"
+      : atCap
+        ? `All ${cap} pages on your bar used — get more pages`
+        : `${used} of ${cap} pages on your bar used — add a widget`;
 
   return (
     <Tooltip content={collapsed ? label : undefined} side="right">

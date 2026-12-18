@@ -264,6 +264,17 @@ export function recordPostHogDesktopEvent(
  */
 export type WidgetId = string;
 
+export type PlanCohort = "founding_1000" | "standard_v2";
+
+export interface FoundingEntitlement {
+  plan_cohort: PlanCohort;
+  free_widget_limit: number;
+}
+
+export function claimFoundingSlot(): Promise<FoundingEntitlement> {
+  return authFetch("/users/me/founding-claim", { method: "POST" });
+}
+
 /** A row of user_widgets. Generated from the Go struct (VISION §4.6). */
 export type DataWidgetRow = Widget;
 
@@ -287,6 +298,16 @@ export interface RssWidgetConfig {
 // ── Widgets API ────────────────────────────────────────────────
 
 export const dataWidgetsApi = {
+  keep: (keep: Array<WidgetId>) =>
+    authFetch<FoundingEntitlement & { kept: string[]; disabled: string[] }>(
+      "/users/me/widgets/keep",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ keep }),
+      },
+    ),
+
   getAll: () =>
     authFetch<{ widgets: Array<DataWidgetRow> }>("/users/me/widgets"),
 
@@ -413,6 +434,7 @@ export async function fetchSubscription(): Promise<SubscriptionInfo> {
  * `fetchSubscription()` against `/users/me/subscription`.
  */
 export interface UserOverview {
+  entitlements?: FoundingEntitlement;
   identity: {
     sub: string;
     email: string;
@@ -424,6 +446,7 @@ export interface UserOverview {
     is_super_user: boolean;
     label: string;
     limits: {
+      max_widgets?: number | null;
       symbols: number;
       feeds: number;
       custom_feeds: number;
@@ -437,6 +460,7 @@ export interface UserOverview {
     enabled: number;
     by_type: Array<{
       type: string;
+      counts_toward_limit?: boolean;
       enabled: boolean;
       ticker_enabled: boolean;
     }>;

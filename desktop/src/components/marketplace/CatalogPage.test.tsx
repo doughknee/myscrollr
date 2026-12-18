@@ -19,6 +19,7 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import { Route } from "../../routes/catalog";
+import { Route as WidgetInfoRoute } from "../../routes/widget.$id.info";
 import { buildBlocks } from "./CatalogDirectory";
 import { getCatalogItems } from "../../marketplace";
 import { ShellContext, ShellDataContext } from "../../shell-context";
@@ -73,6 +74,8 @@ function mount(
   path: string,
   opts: {
     tier?: SubscriptionTier;
+    planCohort?: ShellState["planCohort"];
+    freeWidgetLimit?: number;
     widgets?: string[];
     authenticated?: boolean;
     /** Watchlists for widgets the user has, by widget id. */
@@ -94,6 +97,8 @@ function mount(
     onPrefsChange: vi.fn(),
     authenticated: opts.authenticated ?? true,
     tier: opts.tier ?? "super_user",
+    planCohort: opts.planCohort,
+    freeWidgetLimit: opts.freeWidgetLimit,
     subscriptionInfo:
       opts.trialEligible === undefined
         ? null
@@ -137,8 +142,13 @@ function mount(
     path: "/catalog",
     getParentRoute: () => rootRoute,
   } as never);
+  const widgetInfo = WidgetInfoRoute.update({
+    id: "/widget/$id/info",
+    path: "/widget/$id/info",
+    getParentRoute: () => rootRoute,
+  } as never);
   const router = createRouter({
-    routeTree: rootRoute.addChildren([catalog]),
+    routeTree: rootRoute.addChildren([catalog, widgetInfo]),
     history: createMemoryHistory({ initialEntries: [path] }),
   });
   render(<RouterProvider router={router} />);
@@ -444,14 +454,24 @@ describe("buildBlocks sorts", () => {
   });
 });
 
-// v1.9.0: a Free account at its page limit asking for a 4th widget.
+// Both Free cohorts get the same upgrade path at their own page limit.
 describe("upgrade at the cap", () => {
   const full = ["sports_nfl", "sports_nba", "finance_stocks"];
 
-  it("names the widget, starts the trial and adds it", async () => {
-    mount("/catalog?kind=sports", { tier: "free", widgets: full, trialEligible: true });
+  const standard = { planCohort: "standard_v2", freeWidgetLimit: 1 } as const;
+  const founding = { planCohort: "founding_1000", freeWidgetLimit: 3 } as const;
+
+  it.each([
+    { ...standard, widgets: ["sports_nfl"], pages: "1 page" },
+    { ...founding, widgets: full, pages: "3 pages" },
+  ])("$planCohort gates the next add and starts a cardless trial", async ({ pages, ...account }) => {
+    mount("/catalog?kind=sports", { tier: "free", ...account, trialEligible: true });
     fireEvent.click(await screen.findByRole("button", { name: "Add NHL" }));
     const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(`Your bar has room for ${pages} on Free · Uplink fits unlimited`)).toBeInTheDocument();
+    expect(within(dialog).getByText(/No card needed/)).toBeInTheDocument();
+    expect(up.startTrial).not.toHaveBeenCalled();
+    expect(up.openCheckout).not.toHaveBeenCalled();
     expect(within(dialog).getByRole("heading", { name: "Keep your current widgets — add NHL too" })).toBeInTheDocument();
     // Paying now is still one click, either interval.
     expect(within(dialog).getByRole("button", { name: "Buy Annual · $59/yr" })).toBeInTheDocument();
@@ -543,10 +563,41 @@ describe("upgrade at the cap", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe("/uplink"));
   });
 
-  it("under the cap, + still adds directly", async () => {
-    mount("/catalog?kind=sports", { tier: "free", widgets: ["sports_nfl"], trialEligible: true });
+  it.each([
+    { ...standard, widgets: [] },
+    { ...founding, widgets: ["sports_nfl"] },
+    { ...founding, widgets: ["sports_nfl", "sports_nba"] },
+  ])("$planCohort adds directly with $widgets already enabled", async (account) => {
+    mount("/catalog?kind=sports", { tier: "free", ...account, trialEligible: true });
     fireEvent.click(await screen.findByRole("button", { name: "Add NHL" }));
     await waitFor(() => expect(api.create).toHaveBeenCalled());
+    expect(up.startTrial).not.toHaveBeenCalled();
     expect(screen.queryByRole("dialog", { name: /Keep your current widgets/ })).toBeNull();
+  });
+
+  it("offers the same cardless trial from widget info for a second Standard widget", async () => {
+    mount("/widget/sports_nhl/info", {
+      tier: "free", ...standard, widgets: ["sports_nfl"], trialEligible: true,
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Upgrade for more pages" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/room for 1 page on Free/)).toBeInTheDocument();
+    expect(api.create).not.toHaveBeenCalled();
+    expect(up.openCheckout).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Try Uplink free for 14 days — add NHL now" }));
+    await waitFor(() => expect(api.create).toHaveBeenCalledWith("sports_nhl", expect.any(Object), 0));
+    expect(up.startTrial).toHaveBeenCalledTimes(1);
+    expect(up.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets Standard add Clock while the only page is full", async () => {
+    const { shell } = mount("/catalog?kind=utility", {
+      tier: "free", ...standard, widgets: ["sports_nfl"], trialEligible: true,
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Add Clock" }));
+    expect(shell.onPrefsChange).toHaveBeenCalledWith(expect.objectContaining({
+      widgets: expect.objectContaining({ enabledWidgets: ["clock"] }),
+    }));
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

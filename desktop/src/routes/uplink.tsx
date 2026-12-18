@@ -32,7 +32,7 @@ import {
 } from "../components/settings/pages/ProfilePlanPage";
 import { useShell } from "../shell-context";
 import { ApiError } from "../api/client";
-import { TIER_LIMITS } from "../tierLimits";
+import { resolveFreeWidgetLimit, TIER_LIMITS } from "../tierLimits";
 import {
   UNLIMITED_PRICE,
   openBillingPortal,
@@ -82,7 +82,8 @@ const UNLOCKS: { icon: LucideIcon; title: string; body: string }[] = [
 ];
 
 function UplinkPage() {
-  const { tier, subscriptionInfo: sub, authenticated, refreshEntitlement } = useShell();
+  const { tier, subscriptionInfo: sub, authenticated, refreshEntitlement, planCohort, freeWidgetLimit } = useShell();
+  const freePages = resolveFreeWidgetLimit(planCohort, freeWidgetLimit);
   const slots = useSlotUsage();
   const displays = useMonitors().length;
   const state = uplinkState(tier, sub);
@@ -93,7 +94,7 @@ function UplinkPage() {
         <>
           Your bar is at{" "}
           <strong className="font-semibold text-fg">
-            {slots.used}/{slots.max} Free pages
+            {slots.used}/{slots.max} Free page{slots.max === 1 ? "" : "s"}
           </strong>
         </>
       ) : (
@@ -172,8 +173,9 @@ function UplinkPage() {
         </div>
 
         <p className="mt-6 border-t border-edge/60 pt-4 text-ui-meta text-fg-4">
-          Free stays free forever: {TIER_LIMITS.free.maxWidgets} pages, {TIER_LIMITS.free.maxSymbols}{" "}
-          symbols, Clock, Weather, all themes & pinning.
+          Free always includes {freePages} page{freePages === 1 ? "" : "s"}
+          {planCohort === "founding_1000" && " (Founding 1,000)"}, {TIER_LIMITS.free.maxSymbols}{" "}
+          symbols, Clock, Weather, all themes and pinning.
         </p>
       </div>
     </PageLayout>
