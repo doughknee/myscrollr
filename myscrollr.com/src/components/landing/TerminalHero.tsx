@@ -10,6 +10,7 @@ import { useNavigate } from '@tanstack/react-router'
 import { motion } from 'motion/react'
 import type { PlatformInfo } from '@/lib/detectPlatform'
 import { PageHeader } from '@/components/terminal'
+import FoundingCounterPill from '@/components/FoundingCounterPill'
 import { detectPlatform } from '@/lib/detectPlatform'
 import { triggerDownload } from '@/lib/getDownloadInfo'
 
@@ -56,6 +57,16 @@ function HeroActions() {
 
   return (
     <div className="flex flex-col items-start gap-4 sm:items-end">
+      {/* Live Founding 1,000 count. The slot keeps one height whether the
+          count is loading, showing, or unavailable, so the buttons below
+          never move: 52px on phones, where the pill can wrap to two
+          lines, and 32px from sm up, where it always fits on one. */}
+      <div
+        data-slot="founding-counter"
+        className="flex min-h-13 max-w-full items-end sm:min-h-8"
+      >
+        <FoundingCounterPill />
+      </div>
       <div className="flex flex-wrap gap-3">
         <motion.button
           type="button"

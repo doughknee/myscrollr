@@ -17,6 +17,7 @@ import type { DeliveryHealth } from "../hooks/useDeliveryHealth";
 
 function renderSidebar(opts: {
   tier: SubscriptionTier;
+  freeWidgetLimit?: number;
   sourceCount: number;
   isFeed?: boolean;
   isUpdates?: boolean;
@@ -53,6 +54,7 @@ function renderSidebar(opts: {
         isFeed={opts.isFeed ?? false}
         activeItem=""
         tier={opts.tier}
+        freeWidgetLimit={opts.freeWidgetLimit}
         trialEligible={opts.trialEligible}
         offerUplink={opts.offerUplink}
         onNavigateToUplink={onNavigateToUplink}
@@ -124,8 +126,21 @@ describe("Sidebar Uplink row", () => {
 });
 
 describe("Sidebar slot chip", () => {
+  it("offers the first Standard page, then links to the catalog with the trial available", () => {
+    renderSidebar({ tier: "free", freeWidgetLimit: 1, sourceCount: 0 });
+    expect(screen.getByRole("button", { name: "0 of 1 page on your bar used — add a widget" })).toBeInTheDocument();
+    cleanup();
+    const { onNavigateToMarketplace } = renderSidebar({
+      tier: "free", freeWidgetLimit: 1, sourceCount: 1, trialEligible: true,
+    });
+    expect(screen.getByText("1/1")).toBeInTheDocument();
+    expect(screen.getByText("14d free")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Your 1 Free page is in use — get more pages" }));
+    expect(onNavigateToMarketplace).toHaveBeenCalledOnce();
+  });
+
   it("shows used/cap and the add affordance below the cap", () => {
-    renderSidebar({ tier: "free", sourceCount: 2 });
+    renderSidebar({ tier: "free", freeWidgetLimit: 3, sourceCount: 2 });
     expect(
       screen.getByRole("button", {
         name: "2 of 3 pages on your bar used — add a widget",
@@ -134,7 +149,7 @@ describe("Sidebar slot chip", () => {
   });
 
   it("flips to the upgrade affordance at cap", () => {
-    renderSidebar({ tier: "free", sourceCount: 3 });
+    renderSidebar({ tier: "free", freeWidgetLimit: 3, sourceCount: 3 });
     expect(
       screen.getByRole("button", {
         name: "All 3 pages on your bar used — get more pages",
@@ -143,7 +158,7 @@ describe("Sidebar slot chip", () => {
   });
 
   it("shows a plain add affordance on unlimited tiers", () => {
-    renderSidebar({ tier: "uplink_ultimate", sourceCount: 5 });
+    renderSidebar({ tier: "uplink_ultimate", freeWidgetLimit: 1, sourceCount: 5 });
     expect(
       screen.getByRole("button", { name: "Add a widget" }),
     ).toBeInTheDocument();

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"time"
 
 	"github.com/brandon-relentnet/myscrollr/api/internal/ingestread"
 	"github.com/brandon-relentnet/myscrollr/api/internal/platform"
@@ -26,9 +27,8 @@ var starterWidgets = []string{"news_npr", "finance_stocks"}
 // transaction's row lock on the preferences flag also serialises concurrent
 // callers (two ticker windows, two devices): exactly one claims the flag.
 //
-// Slot gate: deliberately skipped. The account has no widgets (checked inside
-// the transaction) and the smallest plan holds 3, so a 2-widget set always
-// fits.
+// The starter set is capped inside the transaction using the account's
+// persisted Free allowance. Paid plans get the complete set.
 //
 // 200 {"applied":true,"widgets":[...]} when it created the set,
 // 200 {"applied":false,"widgets":[]}   when there was nothing to do (flag
@@ -42,8 +42,9 @@ func ApplyStarterWidgets(c *fiber.Ctx) error {
 		})
 	}
 
-	ctx := context.Background()
-	created, err := applyStarter(ctx, userID, starterWidgets)
+	ctx, cancel := context.WithTimeout(c.UserContext(), 10*time.Second)
+	defer cancel()
+	created, err := applyStarter(ctx, userID, platform.TierFromRoles(platform.GetUserRoles(c)), starterWidgets)
 	if err != nil {
 		log.Printf("[Widgets] starter set failed for %s: %v", userID, err)
 		return c.Status(fiber.StatusInternalServerError).JSON(platform.ErrorResponse{
@@ -67,12 +68,16 @@ func ApplyStarterWidgets(c *fiber.Ctx) error {
 // account has no widgets, inserts types, all in one transaction. It returns
 // nil (committing just the flag) when the account already has widgets, and nil
 // without touching anything when the flag was already set.
-func applyStarter(ctx context.Context, userID string, types []string) ([]platform.Widget, error) {
+func applyStarter(ctx context.Context, userID, tier string, types []string) ([]platform.Widget, error) {
 	tx, err := platform.DBPool.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck // no-op after Commit
+	defer tx.Rollback(context.Background()) //nolint:errcheck // no-op after Commit
+
+	if err := lockWidgetSlots(ctx, tx, userID); err != nil {
+		return nil, err
+	}
 
 	// Claim: the upsert returns a row only when it flipped false->true (or
 	// created the row). A concurrent claimer blocks on the row lock, then sees
@@ -80,12 +85,12 @@ func applyStarter(ctx context.Context, userID string, types []string) ([]platfor
 	var claimed bool
 	err = tx.QueryRow(ctx, `
 		WITH c AS (
-			INSERT INTO user_preferences (logto_sub, default_widgets_applied)
-			VALUES ($1, true)
+			INSERT INTO user_preferences (logto_sub, default_widgets_applied, free_widget_limit)
+			VALUES ($1, true, $2)
 			ON CONFLICT (logto_sub) DO UPDATE SET default_widgets_applied = true, updated_at = now()
 			WHERE user_preferences.default_widgets_applied = false
 			RETURNING 1)
-		SELECT EXISTS (SELECT 1 FROM c)`, userID).Scan(&claimed)
+		SELECT EXISTS (SELECT 1 FROM c)`, userID, platform.StandardFreeWidgetLimit()).Scan(&claimed)
 	if err != nil || !claimed {
 		return nil, err
 	}
@@ -100,6 +105,13 @@ func applyStarter(ctx context.Context, userID string, types []string) ([]platfor
 
 	var created []platform.Widget
 	if !hasWidgets {
+		if MaxWidgetsForTier(tier) != nil {
+			e, err := platform.UserEntitlementWith(ctx, tx, userID)
+			if err != nil {
+				return nil, err
+			}
+			types = types[:min(len(types), e.FreeWidgetLimit)]
+		}
 		for _, wt := range types {
 			config := configOrDefault(wt, nil)
 			if platform.DataSourceForWidget(wt) == "rss" {

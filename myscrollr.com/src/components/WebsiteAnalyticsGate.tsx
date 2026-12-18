@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import type { WebsiteAnalyticsContext } from '@/lib/posthog'
 import { useScrollrAuth } from '@/hooks/useScrollrAuth'
-import { analyticsPolicyApi, authenticatedFetch } from '@/api/client'
+import { analyticsPolicyApi, authenticatedFetch, userApi } from '@/api/client'
 import {
   applyWebsiteAnalyticsContext,
   captureWebsitePageview,
+  clearWebsiteAnalyticsCohort,
   getWebsiteAnalyticsDecision,
   normalizeWebsiteAnalyticsPolicy,
   resetWebsiteAnalyticsIdentity,
@@ -12,8 +13,35 @@ import {
   setWebsiteAnalyticsSuppressed,
 } from '@/lib/posthog'
 
+const FOUNDING_CLAIM_RETRY_MS = 2000
+
+/**
+ * Ask the API for this account's Founding 1,000 spot. The API decides
+ * whether one is left and whether the account qualifies; asking again is
+ * harmless. One retry covers a brief outage. Never rejects: a failed
+ * claim must not hold up anything waiting on it.
+ */
+async function claimFoundingSlot(
+  getToken: () => Promise<string | null>,
+  stillSignedIn: () => boolean,
+): Promise<void> {
+  try {
+    await userApi.claimFoundingSlot(getToken)
+  } catch {
+    await new Promise((resolve) => setTimeout(resolve, FOUNDING_CLAIM_RETRY_MS))
+    if (!stillSignedIn()) return
+    try {
+      await userApi.claimFoundingSlot(getToken)
+    } catch {
+      // Best effort. The account page asks again when it loads.
+    }
+  }
+}
+
 export function WebsiteAnalyticsGate() {
   const { getAccessToken, isAuthenticated, isLoading } = useScrollrAuth()
+  // The claim for the current signed-in session; null while signed out.
+  const foundingClaim = useRef<Promise<void> | null>(null)
   const checkedUser = useRef(false)
   const retriedUser = useRef(false)
   const wasAuthenticated = useRef(false)
@@ -69,6 +97,23 @@ export function WebsiteAnalyticsGate() {
       window.removeEventListener('scrollr:analytics-consent-changed', changed)
   }, [])
 
+  // Founding 1,000 is a product entitlement, not analytics: every signed-in
+  // account claims once per session whatever its analytics choice. Declared
+  // before the analytics effect so that effect finds the claim to wait on.
+  useEffect(() => {
+    if (isLoading) return
+    if (!isAuthenticated) {
+      foundingClaim.current = null
+      return
+    }
+    if (foundingClaim.current) return
+    const claim: Promise<void> = claimFoundingSlot(
+      getAccessToken,
+      () => foundingClaim.current === claim,
+    )
+    foundingClaim.current = claim
+  }, [getAccessToken, isAuthenticated, isLoading])
+
   useEffect(() => {
     if (!policyReady) {
       setWebsiteAnalyticsSuppressed(true)
@@ -84,6 +129,8 @@ export function WebsiteAnalyticsGate() {
       checkedUser.current = false
       retriedUser.current = false
       setWebsiteAnalyticsSuppressed(false)
+      // A signed-out visit never carries an earlier account's cohort.
+      clearWebsiteAnalyticsCohort()
       captureWebsitePageview(window.location.pathname)
       return
     }
@@ -98,13 +145,19 @@ export function WebsiteAnalyticsGate() {
     checkedUser.current = true
     let current = true
     let retryTimer: number | undefined
-    void authenticatedFetch<WebsiteAnalyticsContext>(
-      '/users/me/verify-website-signup',
-      { method: 'POST' },
-      getAccessToken,
-    )
+    // Wait for the claim so the cohort this reports is the fresh one.
+    void (foundingClaim.current ?? Promise.resolve())
+      .then(() =>
+        current
+          ? authenticatedFetch<WebsiteAnalyticsContext>(
+              '/users/me/verify-website-signup',
+              { method: 'POST' },
+              getAccessToken,
+            )
+          : null,
+      )
       .then((context) => {
-        if (!current) return
+        if (!current || !context) return
         if (!applyWebsiteAnalyticsContext(context)) return
         retriedUser.current = false
         setWebsiteAnalyticsSuppressed(false)

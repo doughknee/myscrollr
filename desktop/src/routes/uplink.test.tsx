@@ -58,12 +58,17 @@ const sub = (over: Partial<SubscriptionInfo>): SubscriptionInfo => ({
   ...over,
 });
 
-function mount(tier: SubscriptionTier, subscriptionInfo: SubscriptionInfo | null) {
+function mount(
+  tier: SubscriptionTier,
+  subscriptionInfo: SubscriptionInfo | null,
+  allowance: Pick<ShellState, "planCohort" | "freeWidgetLimit"> = {},
+) {
   const shell: ShellState = {
     prefs: loadPrefs(),
     onPrefsChange: vi.fn(),
     authenticated: true,
     tier,
+    ...allowance,
     subscriptionInfo,
     refreshEntitlement: m.refresh,
     onLogin: vi.fn(),
@@ -97,7 +102,22 @@ describe("Uplink page — Free", () => {
     );
     expect(screen.getByText("Free plan")).toBeInTheDocument();
     expect(screen.getByText(/Keep your 3 widgets/)).toBeInTheDocument();
-    expect(screen.getByText(/Free stays free forever: 3 pages, 10 symbols/)).toBeInTheDocument();
+    expect(screen.getByText(/Free always includes 3 pages, 10 symbols/)).toBeInTheDocument();
+  });
+
+  it("shows one page in the status and comparison for Standard Free", async () => {
+    m.slots = { used: 1, max: 1, finite: true, atCapacity: true };
+    mount("free", sub({ trial_eligible: true }), { planCohort: "standard_v2", freeWidgetLimit: 1 });
+    expect((await screen.findByTestId("uplink-status")).textContent).toBe("Your bar is at 1/1 Free page");
+    expect(screen.getByText(/Free always includes 1 page, 10 symbols/)).toBeInTheDocument();
+    expect(screen.queryByText(/Founding 1,000/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Start 14-day free trial (no card)" })).toBeInTheDocument();
+  });
+
+  it("identifies the three-page Founding allowance", async () => {
+    mount("free", null, { planCohort: "founding_1000", freeWidgetLimit: 3 });
+    expect((await screen.findByTestId("uplink-status")).textContent).toBe("Your bar is at 3/3 Free pages");
+    expect(screen.getByText(/Free always includes 3 pages \(Founding 1,000\)/)).toBeInTheDocument();
   });
 
   it("one display (or none reported, outside Tauri) says nothing about displays", async () => {
@@ -138,10 +158,13 @@ describe("Uplink page — cardless trial", () => {
   it("shows the days left and converts with the chosen interval", async () => {
     const trial_end = Math.floor(Date.now() / 1000) + 9 * DAY - 60;
     m.slots = { used: 5, max: Infinity, finite: false, atCapacity: false };
-    mount("uplink_ultimate", sub({ status: "trialing", cardless_trial: true, trial_end }));
+    mount("uplink_ultimate", sub({ status: "trialing", cardless_trial: true, trial_end }), {
+      planCohort: "standard_v2", freeWidgetLimit: 1,
+    });
     expect(await screen.findByText("14-day trial · 9 days left")).toBeInTheDocument();
     expect(screen.getByText("9 days remaining · no card on file")).toBeInTheDocument();
     expect(screen.getByTestId("uplink-status").textContent).toBe("5 widgets on your bar, no page limit");
+    expect(screen.getByText(/Free always includes 1 page, 10 symbols/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Upgrade to Scrollr Uplink — $59/yr" }));
     await waitFor(() => expect(m.openCheckout).toHaveBeenCalledWith("annual", true));
   });

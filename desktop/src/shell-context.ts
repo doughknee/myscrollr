@@ -15,7 +15,7 @@
 import { createContext, useContext } from "react";
 import type { AppPreferences } from "./preferences";
 import type { SubscriptionTier } from "./auth";
-import type { DataWidgetRow, SubscriptionInfo } from "./api/client";
+import type { DataWidgetRow, PlanCohort, SubscriptionInfo } from "./api/client";
 import type { DashboardResponse } from "./types";
 import type { DashboardState } from "./api/queries";
 import type { DataWidgetManifest, WidgetManifest } from "./types";
@@ -29,6 +29,8 @@ export interface ShellState {
   analyticsStatus?: "loading" | "ready" | "error";
   onRetryAnalytics?: () => void;
   tier: SubscriptionTier;
+  planCohort?: PlanCohort;
+  freeWidgetLimit?: number;
   subscriptionInfo: SubscriptionInfo | null;
   /** Re-check the subscription and refresh the token if the tier changed. */
   refreshEntitlement?: () => Promise<boolean>;

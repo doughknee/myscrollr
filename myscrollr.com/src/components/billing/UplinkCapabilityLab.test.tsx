@@ -96,11 +96,114 @@ it('switches the single-widget ticker bar preview when clicking an unlocked page
   expect(host.textContent).toContain('BTC 97,410')
   expect(host.textContent).toContain('ETH 3,640')
 
-  // Switching to Free locks Crypto and falls back to an unlocked page
+  // Switching to Free locks Crypto and falls back to the first page
   const free = [...host.querySelectorAll('button')].find((b) =>
     b.textContent.startsWith('Free'),
   )!
   await act(() => free.click())
   expect(cryptoBtn.disabled).toBe(true)
-  expect(host.textContent).toContain('KC 24 · BUF 21')
+  expect(cryptoBtn.getAttribute('aria-pressed')).toBe('false')
+  expect(host.textContent).toContain('NVDA 138.42')
+  expect(host.textContent).not.toContain('BTC 97,410')
+})
+
+// ── A Free allowance of one page ───────────────────────────────
+
+const pageTiles = () => [...host.querySelectorAll<HTMLElement>('[data-locked]')]
+const tileButton = (name: string) =>
+  pageTiles()
+    .map((tile) => tile.querySelector('button')!)
+    .find((button) => button.textContent.startsWith(name))!
+const planButton = (name: 'Free' | 'Uplink') =>
+  [...host.querySelectorAll('button')].find((button) =>
+    button.textContent.startsWith(`${name} (`),
+  )!
+const pressedTiles = () =>
+  pageTiles()
+    .map((tile) => tile.querySelector('button')!)
+    .filter((button) => button.getAttribute('aria-pressed') === 'true')
+    .map((button) => button.textContent)
+const barLabel = () =>
+  host
+    .querySelector('[aria-label^="Scrollr ticker bar showing the "]')!
+    .getAttribute('aria-label')
+
+async function renderLab(freePages?: number) {
+  await act(() =>
+    root.render(
+      <UplinkCapabilityLab
+        freePages={freePages}
+        freeSymbols={10}
+        uplinkSymbols={50}
+      />,
+    ),
+  )
+}
+
+it('previews a 1-page Free bar in the singular, with only the first page open', async () => {
+  await renderLab(1)
+  expect(tabs()[0].textContent).toBe('1 → ∞Unlimited pages')
+  expect(planButton('Free').textContent).toBe('Free (1 page)')
+  expect(host.textContent).not.toContain('1 pages')
+
+  // The preview opens on NFL, the second page, which 1-page Free locks.
+  expect(pressedTiles()).toEqual(['NFLPage 2'])
+  await act(() => planButton('Free').click())
+
+  expect(pageTiles().map((tile) => tile.dataset.locked)).toEqual([
+    'false',
+    'true',
+    'true',
+    'true',
+    'true',
+    'true',
+  ])
+  // The locked page is not the one on show: the bar falls back to page 1.
+  expect(pressedTiles()).toEqual(['StocksPage 1'])
+  expect(tileButton('NFL').disabled).toBe(true)
+  expect(barLabel()).toContain('the Stocks page')
+  expect(host.textContent).toContain('NVDA 138.42')
+  expect(host.textContent).not.toContain('KC 24 · BUF 21')
+  expect(host.textContent).toContain(
+    'Free: 1 page on your bar · swap it out to add another',
+  )
+
+  // Uplink brings the earlier choice back.
+  await act(() => planButton('Uplink').click())
+  expect(pressedTiles()).toEqual(['NFLPage 2'])
+})
+
+it('says 1 page when no allowance is passed in', async () => {
+  await renderLab()
+  expect(planButton('Free').textContent).toBe('Free (1 page)')
+  expect(tabs()[0].textContent).toBe('1 → ∞Unlimited pages')
+})
+
+it('keeps the plural for a Founding 1,000 allowance', () => {
+  expect(planButton('Free').textContent).toBe('Free (3 pages)')
+  expect(host.textContent).toContain(
+    'Free: 3 pages on your bar · swap one out to add another',
+  )
+})
+
+it('never shows a page as active once the allowance shrinks below it', async () => {
+  // Signed in as Founding 1,000 with the third page open on Free...
+  await act(() => planButton('Free').click())
+  await act(() => tileButton('NPR News').click())
+  expect(pressedTiles()).toEqual(['NPR NewsPage 3'])
+
+  // ...then the account turns out to keep 1 page.
+  await renderLab(1)
+  expect(tileButton('NPR News').disabled).toBe(true)
+  expect(pressedTiles()).toEqual(['StocksPage 1'])
+  expect(barLabel()).toContain('the Stocks page')
+})
+
+it('treats a broken allowance as 1 page', async () => {
+  for (const broken of [0, -2, Number.NaN, 0.4]) {
+    await renderLab(broken)
+    expect(planButton('Free').textContent).toBe('Free (1 page)')
+  }
+  await renderLab(2.9)
+  expect(planButton('Free').textContent).toBe('Free (2 pages)')
 })

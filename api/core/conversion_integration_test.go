@@ -60,6 +60,8 @@ func TestIntegrationCardlessTrialLifecycle(t *testing.T) {
 	setupIntegrationDB(t)
 	stub := newLogtoStub(t)
 	const sub = "user_trial_life"
+	testsupport.MustExec(t, `INSERT INTO user_preferences (logto_sub, canonical_email, plan_cohort, free_widget_limit)
+		VALUES ($1, $2, 'founding_1000', 3)`, sub, sub+"@example.test")
 	// Four widgets: one over the free cap once the trial ends.
 	for i, w := range []string{"sports_nfl", "finance_stocks", "news_bbc", "sports_nba"} {
 		testsupport.MustExec(t, `INSERT INTO user_widgets (logto_sub, widget_type, enabled, config, created_at)

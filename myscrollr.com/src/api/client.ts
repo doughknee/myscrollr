@@ -559,6 +559,11 @@ export interface UserOverviewWidgetRow {
   type: string
   enabled: boolean
   ticker_enabled: boolean
+  /**
+   * Whether this widget uses one of the plan's widget slots. Absent from
+   * API builds older than Founding 1,000.
+   */
+  counts_toward_limit?: boolean
 }
 
 export interface UserOverviewWidgets {
@@ -579,9 +584,27 @@ export interface UserOverviewLinks {
   logto_account: string
 }
 
+/**
+ * What the account keeps on Free, whatever plan it is on right now. A
+ * Founding 1,000 member on Uplink still reports `founding_1000` here.
+ */
+export interface UserOverviewEntitlements {
+  plan_cohort: 'founding_1000' | 'standard_v2'
+  free_widget_limit: number
+}
+
+export interface KeepWidgetsResponse {
+  kept: Array<string>
+  disabled: Array<string>
+  free_widget_limit: number
+  plan_cohort: 'founding_1000' | 'standard_v2'
+}
+
 export interface UserOverview {
   identity: UserOverviewIdentity
   tier: UserOverviewTier
+  /** Absent from API builds older than Founding 1,000. */
+  entitlements?: UserOverviewEntitlements
   subscription: SubscriptionStatus | null
   widgets: UserOverviewWidgets
   gdpr: UserOverviewGDPR
@@ -628,6 +651,29 @@ export const userApi = {
     })
     if (!response.ok) await failFrom(response)
   },
+
+  /** Claim a Founding 1,000 spot for this account, if any are left. */
+  claimFoundingSlot: (getToken: () => Promise<string | null>) =>
+    authenticatedFetch<UserOverviewEntitlements>(
+      '/users/me/founding-claim',
+      { method: 'POST' },
+      getToken,
+    ),
+
+  /**
+   * Choose which widgets stay switched on. The rest are switched off,
+   * never deleted.
+   */
+  keepWidgets: (keep: Array<string>, getToken: () => Promise<string | null>) =>
+    authenticatedFetch<KeepWidgetsResponse>(
+      '/users/me/widgets/keep',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ keep }),
+      },
+      getToken,
+    ),
 }
 
 // ── Invite API ───────────────────────────────────────────────────
