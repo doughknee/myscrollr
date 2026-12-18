@@ -19,6 +19,12 @@ vi.mock('motion-plus/react', () => ({
   AnimateNumber: ({ children }: { children: ReactNode }) => children,
 }))
 
+// latestVersion.generated.ts is written at build time by
+// scripts/fetch-latest-version.mjs and is gitignored (absent in CI vitest).
+vi.mock('@/lib/latestVersion.generated', () => ({
+  LATEST_DESKTOP_VERSION: '0.0.0-test',
+}))
+
 const view = vi.hoisted(() => ({ client: false }))
 vi.mock('@tanstack/react-router', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@tanstack/react-router')>()),

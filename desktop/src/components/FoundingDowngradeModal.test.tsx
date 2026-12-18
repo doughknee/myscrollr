@@ -308,9 +308,9 @@ describe("root downgrade gating with the dashboard cache", () => {
   function mountPlan({
     rows = [row("sports_nfl"), row("sports_nba")],
     local = ["clock", "weather"],
-    initial = standard as api.FoundingEntitlement,
+    initial = standard as Partial<api.FoundingEntitlement>,
     updatedAt = Date.now(),
-    claim = Promise.resolve<api.FoundingEntitlement>(initial),
+    claim = Promise.resolve<api.FoundingEntitlement>(initial as api.FoundingEntitlement),
   } = {}) {
     const client = new QueryClient();
     const snapshot = { data: {}, widgets: rows, preferences: initial };
@@ -453,5 +453,17 @@ describe("root downgrade gating with the dashboard cache", () => {
     expect(cached().widgets.map((w) => w.enabled)).toEqual([true, false, false]);
     expect(cached().preferences).toEqual({ ...founding, free_widget_limit: 4 });
     await waitFor(expectNoPrompt);
+  });
+
+  it("does not open the picker when a legacy server omits plan_cohort and claim 404s", async () => {
+    const claim = Promise.reject(new api.ApiError(404, "not found"));
+    claim.catch(() => {});
+    const { claimSlot } = mountPlan({
+      rows: [row("sports_mlb"), row("finance_stocks"), row("news_bbc"), row("news_npr")],
+      initial: {},
+      claim,
+    });
+    await waitFor(() => expect(claimSlot).toHaveBeenCalledOnce());
+    expectNoPrompt();
   });
 });

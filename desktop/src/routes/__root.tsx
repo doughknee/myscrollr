@@ -330,7 +330,10 @@ export function useFoundingPlan(
   const planCohort: PlanCohort | undefined =
     cohort === "founding_1000" || cohort === "standard_v2" ? cohort : undefined;
   const freeWidgetLimit = resolveFreeWidgetLimit(planCohort, entitlement?.free_widget_limit);
-  const canChoose = authenticated && tier === "free" && settled && !!accountPrefs && dataUpdatedAt > 0;
+  // Require an explicit server-supplied plan_cohort before opening the
+  // downgrade picker so legacy servers (or fixtures without cohort fields)
+  // never trigger a modal against a server that lacks /users/me/widgets/keep.
+  const canChoose = authenticated && tier === "free" && settled && !!accountPrefs && !!planCohort && dataUpdatedAt > 0;
   const activeWidgets = useMemo(() => {
     if (!canChoose) return null;
     const server = billableWidgets(data?.widgets ?? []);
