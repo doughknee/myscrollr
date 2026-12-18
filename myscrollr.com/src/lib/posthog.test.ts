@@ -4,6 +4,7 @@ import {
   beginWebsiteSignupFlow,
   captureWebsiteEvent,
   captureWebsitePageview,
+  clearWebsiteAnalyticsCohort,
   getWebsiteAnalyticsDecision,
   normalizeWebsiteAnalyticsPolicy,
   resetWebsiteAnalyticsIdentity,
@@ -301,6 +302,281 @@ describe('website PostHog privacy boundary', () => {
     expect(sdk.capture).toHaveBeenCalledWith('signup_completed', {
       surface: 'website',
     })
+  })
+
+  it('tags signup and later events with the account cohort', () => {
+    const register = vi.fn()
+    Object.assign(sdk, { register })
+    try {
+      setWebsiteAnalyticsDecision('enabled')
+      sdk.capture.mockClear()
+      beginWebsiteSignupFlow()
+      applyWebsiteAnalyticsContext({
+        eligible: true,
+        verified: true,
+        analytics_distinct_id: 'a'.repeat(64),
+        plan_cohort: 'founding_1000',
+        free_widget_limit: 3,
+      })
+      expect(register).toHaveBeenCalledExactlyOnceWith({
+        plan_cohort: 'founding_1000',
+        free_widget_limit: 3,
+      })
+      expect(sdk.identify.mock.invocationCallOrder[0]).toBeLessThan(
+        register.mock.invocationCallOrder[0],
+      )
+      expect(sdk.capture).toHaveBeenCalledWith('signup_completed', {
+        surface: 'website',
+        plan_cohort: 'founding_1000',
+        free_widget_limit: 3,
+      })
+      expect(register.mock.invocationCallOrder[0]).toBeLessThan(
+        sdk.capture.mock.invocationCallOrder[0],
+      )
+    } finally {
+      delete (sdk as { register?: unknown }).register
+    }
+  })
+
+  it('registers the cohort for a returning account without a signup event', () => {
+    const register = vi.fn()
+    Object.assign(sdk, { register })
+    try {
+      setWebsiteAnalyticsDecision('enabled')
+      sdk.capture.mockClear()
+      applyWebsiteAnalyticsContext({
+        eligible: true,
+        verified: true,
+        analytics_distinct_id: 'a'.repeat(64),
+        plan_cohort: 'standard_v2',
+        free_widget_limit: 1,
+      })
+      expect(register).toHaveBeenCalledExactlyOnceWith({
+        plan_cohort: 'standard_v2',
+        free_widget_limit: 1,
+      })
+      expect(sdk.capture).not.toHaveBeenCalled()
+    } finally {
+      delete (sdk as { register?: unknown }).register
+    }
+  })
+
+  it('still sends the cohort on signup when the SDK has no register', () => {
+    setWebsiteAnalyticsDecision('enabled')
+    sdk.capture.mockClear()
+    beginWebsiteSignupFlow()
+    expect(() =>
+      applyWebsiteAnalyticsContext({
+        eligible: true,
+        verified: true,
+        analytics_distinct_id: 'a'.repeat(64),
+        plan_cohort: 'standard_v2',
+        free_widget_limit: 1,
+      }),
+    ).not.toThrow()
+    expect(sdk.capture).toHaveBeenCalledWith('signup_completed', {
+      surface: 'website',
+      plan_cohort: 'standard_v2',
+      free_widget_limit: 1,
+    })
+  })
+
+  it('never registers or sends a cohort the server did not vouch for', () => {
+    const register = vi.fn()
+    Object.assign(sdk, { register })
+    try {
+      setWebsiteAnalyticsDecision('enabled')
+      sdk.capture.mockClear()
+      beginWebsiteSignupFlow()
+      applyWebsiteAnalyticsContext({
+        eligible: true,
+        verified: true,
+        analytics_distinct_id: 'a'.repeat(64),
+        plan_cohort: 'someone@example.test',
+        free_widget_limit: 2.5,
+      } as unknown as Parameters<typeof applyWebsiteAnalyticsContext>[0])
+      expect(register).not.toHaveBeenCalled()
+      expect(sdk.capture).toHaveBeenCalledWith('signup_completed', {
+        surface: 'website',
+      })
+
+      register.mockClear()
+      applyWebsiteAnalyticsContext({
+        eligible: false,
+        verified: true,
+        analytics_distinct_id: 'a'.repeat(64),
+        plan_cohort: 'founding_1000',
+        free_widget_limit: 3,
+      })
+      expect(register).not.toHaveBeenCalled()
+    } finally {
+      delete (sdk as { register?: unknown }).register
+    }
+  })
+
+  it('lets only well-formed cohort properties through the send filter', () => {
+    const send = (properties: Record<string, unknown>) =>
+      sanitizeWebsiteCapture({
+        uuid: '00000000-0000-4000-8000-000000000003',
+        event: 'signup_completed',
+        properties,
+      })?.properties
+    expect(
+      send({
+        surface: 'website',
+        plan_cohort: 'founding_1000',
+        free_widget_limit: 3,
+      }),
+    ).toMatchObject({ plan_cohort: 'founding_1000', free_widget_limit: 3 })
+    const dropped = send({
+      surface: 'website',
+      plan_cohort: 'someone@example.test',
+      free_widget_limit: '3',
+    })
+    expect(dropped).not.toHaveProperty('plan_cohort')
+    expect(dropped).not.toHaveProperty('free_widget_limit')
+  })
+
+  it('accepts a limit up to the 16-bit ceiling and nothing above it', () => {
+    const register = vi.fn()
+    const unregister = vi.fn()
+    Object.assign(sdk, { register, unregister })
+    const send = (free_widget_limit: number) =>
+      sanitizeWebsiteCapture({
+        uuid: '00000000-0000-4000-8000-000000000004',
+        event: 'signup_completed',
+        properties: { surface: 'website', free_widget_limit },
+      })?.properties
+    try {
+      setWebsiteAnalyticsDecision('enabled')
+      const context = {
+        eligible: true,
+        verified: false,
+        analytics_distinct_id: 'a'.repeat(64),
+        plan_cohort: 'standard_v2' as const,
+      }
+      applyWebsiteAnalyticsContext({ ...context, free_widget_limit: 32767 })
+      expect(register).toHaveBeenCalledExactlyOnceWith({
+        plan_cohort: 'standard_v2',
+        free_widget_limit: 32767,
+      })
+      expect(unregister).not.toHaveBeenCalled()
+      expect(send(32767)).toHaveProperty('free_widget_limit', 32767)
+
+      register.mockClear()
+      applyWebsiteAnalyticsContext({ ...context, free_widget_limit: 32768 })
+      expect(register).toHaveBeenCalledExactlyOnceWith({
+        plan_cohort: 'standard_v2',
+      })
+      expect(unregister).toHaveBeenCalledExactlyOnceWith('free_widget_limit')
+      expect(send(32768)).not.toHaveProperty('free_widget_limit')
+    } finally {
+      delete (sdk as { register?: unknown }).register
+      delete (sdk as { unregister?: unknown }).unregister
+    }
+  })
+
+  it('drops a cohort value the server stopped sending', () => {
+    const register = vi.fn()
+    const unregister = vi.fn()
+    Object.assign(sdk, { register, unregister })
+    try {
+      setWebsiteAnalyticsDecision('enabled')
+      const context = {
+        eligible: true,
+        verified: false,
+        analytics_distinct_id: 'a'.repeat(64),
+      }
+      applyWebsiteAnalyticsContext({ ...context, free_widget_limit: 3 })
+      expect(unregister).toHaveBeenCalledExactlyOnceWith('plan_cohort')
+      expect(register).toHaveBeenCalledExactlyOnceWith({ free_widget_limit: 3 })
+
+      register.mockClear()
+      unregister.mockClear()
+      applyWebsiteAnalyticsContext(context)
+      expect(unregister.mock.calls).toEqual([
+        ['plan_cohort'],
+        ['free_widget_limit'],
+      ])
+      expect(register).not.toHaveBeenCalled()
+    } finally {
+      delete (sdk as { register?: unknown }).register
+      delete (sdk as { unregister?: unknown }).unregister
+    }
+  })
+
+  it('never lets an account cohort ride on a later signed-out visit', () => {
+    // A stand-in for the SDK's stored "super properties": whatever is
+    // registered is added to every event until it is unregistered. Its
+    // reset() deliberately leaves them alone, as storage left over from
+    // an earlier page load would.
+    const stored: Record<string, unknown> = {}
+    const sent: Array<Record<string, unknown>> = []
+    Object.assign(sdk, {
+      register: vi.fn((props: Record<string, unknown>) =>
+        Object.assign(stored, props),
+      ),
+      unregister: vi.fn((key: string) => {
+        delete stored[key]
+      }),
+    })
+    sdk.capture.mockImplementation(
+      (event: string, properties: Record<string, unknown>) =>
+        sent.push({ event, ...stored, ...properties }),
+    )
+    const cohort = { plan_cohort: 'founding_1000', free_widget_limit: 3 }
+    const last = () => sent[sent.length - 1]
+    try {
+      setWebsiteAnalyticsDecision('enabled')
+      applyWebsiteAnalyticsContext({
+        eligible: true,
+        verified: true,
+        analytics_distinct_id: 'a'.repeat(64),
+        plan_cohort: 'founding_1000',
+        free_widget_limit: 3,
+      })
+      captureWebsitePageview('/widgets')
+      expect(last()).toMatchObject({ path: '/widgets', ...cohort })
+
+      // Signing out.
+      resetWebsiteAnalyticsIdentity()
+      captureWebsitePageview('/business')
+      expect(last()).toMatchObject({ path: '/business' })
+      expect(last()).not.toHaveProperty('plan_cohort')
+      expect(last()).not.toHaveProperty('free_widget_limit')
+
+      // A later visit, signed out from the start, with the cohort still
+      // sitting in the browser's storage.
+      Object.assign(stored, cohort)
+      clearWebsiteAnalyticsCohort()
+      captureWebsitePageview('/architecture')
+      expect(last()).toMatchObject({ path: '/architecture' })
+      expect(last()).not.toHaveProperty('plan_cohort')
+      expect(last()).not.toHaveProperty('free_widget_limit')
+      expect(stored).toEqual({})
+    } finally {
+      delete (sdk as { register?: unknown }).register
+      delete (sdk as { unregister?: unknown }).unregister
+      sdk.capture.mockReset()
+    }
+  })
+
+  it('leaves the SDK alone when a signed-out visitor is not being counted', () => {
+    const unregister = vi.fn()
+    Object.assign(sdk, { unregister })
+    try {
+      setWebsiteAnalyticsDecision('declined')
+      unregister.mockClear()
+      clearWebsiteAnalyticsCohort()
+      expect(unregister).not.toHaveBeenCalled()
+
+      setWebsiteAnalyticsDecision('enabled')
+      setWebsiteAnalyticsSuppressed(true)
+      clearWebsiteAnalyticsCohort()
+      expect(unregister).not.toHaveBeenCalled()
+    } finally {
+      delete (sdk as { unregister?: unknown }).unregister
+    }
   })
 
   it('rejects an invalid server pseudonym', () => {

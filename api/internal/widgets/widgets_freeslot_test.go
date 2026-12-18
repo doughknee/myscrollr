@@ -44,6 +44,7 @@ func TestCountEnabledWidgetsIgnoresFreeSlotWidgets(t *testing.T) {
 		return
 	}
 
+	t.Setenv("STANDARD_FREE_WIDGET_LIMIT", "3")
 	user := fmt.Sprintf("test-freeslot-%d", time.Now().UnixNano())
 	t.Cleanup(func() {
 		_, _ = platform.DBPool.Exec(context.Background(),

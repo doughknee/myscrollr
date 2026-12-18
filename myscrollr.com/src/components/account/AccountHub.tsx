@@ -1,7 +1,19 @@
-import { useCallback, useEffect, useState } from 'react'
-import { Link } from '@tanstack/react-router'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Link, useNavigate } from '@tanstack/react-router'
 import { Check, KeyRound, Loader2, Pencil, X } from 'lucide-react'
-import type { UserOverview } from '@/api/client'
+import type {
+  KeepWidgetsResponse,
+  UserOverview,
+  UserOverviewWidgetRow,
+} from '@/api/client'
+import type {
+  ActiveWidgetItem,
+  PlanCohort,
+} from '@/components/FoundingDowngradeModal'
+import FoundingDowngradeModal, {
+  keepLimit,
+} from '@/components/FoundingDowngradeModal'
+import { CATALOG_SNAPSHOT } from '@/lib/catalog'
 import { useScrollrAuth } from '@/hooks/useScrollrAuth'
 import LoadingSpinner from '@/components/LoadingSpinner'
 import { userApi } from '@/api/client'
@@ -9,9 +21,127 @@ import { useGetToken } from '@/hooks/useGetToken'
 import SubscriptionStatus from '@/components/billing/SubscriptionStatus'
 import AccountDangerZone from '@/components/account/AccountDangerZone'
 
+const CATALOG_BY_ID = new Map(CATALOG_SNAPSHOT.map((w) => [w.id, w]))
+
+/** A widget's display name: the catalog's, or its id made readable. */
+export function formatWidgetName(type: string): string {
+  const known = CATALOG_BY_ID.get(type)
+  if (known) return known.name
+  const words = type.replace(/[_-]+/g, ' ').trim()
+  return words ? words.replace(/\b[a-z]/g, (c) => c.toUpperCase()) : type
+}
+
+const widgetCount = (n: number) => `${n} ${n === 1 ? 'widget' : 'widgets'}`
+
+interface FreeAllowance {
+  /** Null when the API sent no entitlements (a build older than Founding 1,000). */
+  cohort: PlanCohort | null
+  /** Widgets this account keeps switched on while on Free. */
+  limit: number
+  onFree: boolean
+  /** Switched-on widgets that use a plan slot. */
+  enabled: Array<ActiveWidgetItem>
+  overLimit: boolean
+}
+
+/**
+ * The overview as it can really arrive: one from an older API build, or
+ * cached mid-deploy, can lack `entitlements`, `tier.limits` or `widgets`.
+ */
+interface LooseOverview {
+  entitlements?: UserOverview['entitlements']
+  tier?: { current?: string; limits?: { max_widgets?: number | null } }
+  widgets?: { by_type?: UserOverview['widgets']['by_type'] }
+}
+
+/**
+ * Whether a widget uses one of the plan's widget slots. The API says so
+ * when it can. Otherwise only a widget the catalog knows, and that is not
+ * a free-slot one (Clock, Weather), counts: a retired widget still on the
+ * account is never counted and never offered in the picker.
+ */
+export function countsTowardLimit(row: UserOverviewWidgetRow): boolean {
+  if (typeof row.counts_toward_limit === 'boolean') {
+    return row.counts_toward_limit
+  }
+  const known = CATALOG_BY_ID.get(row.type)
+  return known !== undefined && !known.free_slot
+}
+
+/**
+ * The overview as it stands right after a successful save, built from the
+ * save's own response, so the page is right even if the refresh that
+ * follows fails. `sent` is what was asked for, used where the response
+ * leaves something out.
+ */
+export function applyKeepResult(
+  overview: UserOverview,
+  result: KeepWidgetsResponse,
+  sent: Array<string>,
+): UserOverview {
+  const { kept, disabled, plan_cohort, free_widget_limit } =
+    result as Partial<KeepWidgetsResponse>
+  const on = new Set(Array.isArray(kept) ? kept : sent)
+  const off = Array.isArray(disabled) ? new Set(disabled) : null
+  const rows = ((overview as LooseOverview).widgets?.by_type ?? []).map(
+    (row) => {
+      if (on.has(row.type)) return { ...row, enabled: true }
+      // The API switches off every other widget that uses a slot.
+      const switchedOff = off ? off.has(row.type) : countsTowardLimit(row)
+      return switchedOff
+        ? { ...row, enabled: false, ticker_enabled: false }
+        : row
+    },
+  )
+  const knownCohort =
+    plan_cohort === 'founding_1000' || plan_cohort === 'standard_v2'
+  const knownLimit =
+    typeof free_widget_limit === 'number' && Number.isFinite(free_widget_limit)
+  const entitlements =
+    knownCohort && knownLimit
+      ? { plan_cohort, free_widget_limit }
+      : overview.entitlements
+  return {
+    ...overview,
+    ...(entitlements ? { entitlements } : {}),
+    widgets: {
+      ...overview.widgets,
+      total: rows.length,
+      enabled: rows.filter((row) => row.enabled).length,
+      by_type: rows,
+    },
+  }
+}
+
+/** Work out what the account keeps on Free and whether it is over that. */
+export function freeAllowance(overview: UserOverview): FreeAllowance {
+  const { entitlements, tier, widgets } = overview as LooseOverview
+  const cohort = entitlements?.plan_cohort ?? null
+  const limit = keepLimit(
+    cohort ?? 'standard_v2',
+    entitlements?.free_widget_limit ?? tier?.limits?.max_widgets ?? 3,
+  )
+  const enabled = (widgets?.by_type ?? [])
+    .filter((w) => w.enabled && countsTowardLimit(w))
+    .map((w) => ({
+      id: w.type,
+      name: formatWidgetName(w.type),
+      category: CATALOG_BY_ID.get(w.type)?.category,
+    }))
+  const onFree = tier?.current === 'free'
+  return {
+    cohort,
+    limit,
+    onFree,
+    enabled,
+    overLimit: onFree && enabled.length > limit,
+  }
+}
+
 export function AccountHub() {
   const { isAuthenticated, isLoading, signIn, signOut } = useScrollrAuth()
   const getToken = useGetToken()
+  const navigate = useNavigate()
   const [overview, setOverview] = useState<UserOverview | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
@@ -29,9 +159,64 @@ export function AccountHub() {
     }
   }, [getToken])
   useEffect(() => {
-    if (isAuthenticated) void fetchOverview()
-    else setOverview(null)
-  }, [isAuthenticated, fetchOverview])
+    if (!isAuthenticated) {
+      setOverview(null)
+      return
+    }
+    let current = true
+    // Claim a Founding 1,000 spot before the first read, so someone who has
+    // just verified their email sees the badge without a reload. Best
+    // effort: the account loads the same whether or not the claim worked.
+    void (async () => {
+      try {
+        await userApi.claimFoundingSlot(getToken)
+      } catch {
+        // The site-wide gate retries; nothing to show here.
+      }
+      if (current) await fetchOverview()
+    })()
+    return () => {
+      current = false
+    }
+  }, [isAuthenticated, fetchOverview, getToken])
+  // Choosing which widgets stay on after a move to Free. The picker opens
+  // by itself when the account is over its limit; once closed it stays
+  // closed until the banner's button reopens it.
+  const [pickerDismissed, setPickerDismissed] = useState(false)
+  const [keepError, setKeepError] = useState<string | null>(null)
+  const [keeping, setKeeping] = useState(false)
+  const keepInFlight = useRef(false)
+  // Stable, so the dialog does not re-run its focus-on-open while saving.
+  const closePicker = useCallback(() => setPickerDismissed(true), [])
+  const handleKeep = async (keepIds: Array<string>) => {
+    if (keepInFlight.current) return
+    keepInFlight.current = true
+    setKeeping(true)
+    setKeepError(null)
+    let result: KeepWidgetsResponse
+    try {
+      result = await userApi.keepWidgets(keepIds, getToken)
+    } catch (err) {
+      // The picker stays open with the selection intact so they can retry.
+      setKeepError(
+        `Your widgets were not changed. ${
+          err instanceof Error && err.message
+            ? err.message
+            : 'Try again in a minute.'
+        }`,
+      )
+      keepInFlight.current = false
+      setKeeping(false)
+      return
+    }
+    // The save worked: show its result now, then confirm it with a fresh
+    // read. If that read fails the page is still right.
+    setOverview((prev) => prev && applyKeepResult(prev, result, keepIds))
+    await fetchOverview()
+    setPickerDismissed(true)
+    keepInFlight.current = false
+    setKeeping(false)
+  }
   // Connect GitHub (SCROLLR-304) ends here: core redirects the browser to
   // /account?github=connected|error after the desktop app opened GitHub.
   // That browser may not be signed in to the website, so this answers
@@ -74,6 +259,8 @@ export function AccountHub() {
       </section>
     )
   const card = 'rounded-xl border border-hairline bg-base-100 p-5 sm:p-6'
+  const allowance = overview ? freeAllowance(overview) : null
+  const pickerOpen = Boolean(allowance?.overLimit) && !pickerDismissed
   return (
     <div className="mx-auto max-w-5xl px-4 py-8 sm:px-6 sm:py-12">
       <header className="mb-8 flex flex-wrap items-start justify-between gap-4">
@@ -164,15 +351,75 @@ export function AccountHub() {
             </section>
             <div className="space-y-6">
               <section className={card} aria-labelledby="account-plan-heading">
-                <h2
-                  id="account-plan-heading"
-                  className="mb-5 text-lg font-bold"
-                >
-                  Plan & billing
-                </h2>
+                <div className="mb-5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+                  <h2 id="account-plan-heading" className="text-lg font-bold">
+                    Plan & billing
+                  </h2>
+                  {allowance?.cohort === 'founding_1000' ? (
+                    <p
+                      data-cohort="founding_1000"
+                      className="m-0 inline-flex min-h-7 items-center gap-2 rounded-[4px] border border-hairline px-2 font-mono text-xs leading-snug text-base-content"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="h-1.5 w-1.5 shrink-0 bg-primary"
+                      />
+                      <span className="tabular-nums">
+                        {`Founding 1,000 · ${allowance.limit} free widgets`}
+                      </span>
+                    </p>
+                  ) : allowance?.cohort === 'standard_v2' &&
+                    allowance.onFree ? (
+                    <p
+                      data-cohort="standard_v2"
+                      className="m-0 font-mono text-xs tabular-nums leading-snug text-base-content/70"
+                    >
+                      {`${allowance.limit} free ${allowance.limit === 1 ? 'widget' : 'widgets'}`}
+                    </p>
+                  ) : null}
+                </div>
+                {allowance?.overLimit && (
+                  <div
+                    data-banner="over-free-limit"
+                    className="mb-5 rounded-[4px] border border-hairline bg-base-200/60 p-4"
+                  >
+                    <p className="m-0 font-mono text-xs uppercase tracking-[0.1em] text-base-content/70">
+                      Over your Free limit
+                    </p>
+                    <p className="mt-2 text-sm font-semibold text-base-content">
+                      {`${widgetCount(allowance.enabled.length)} switched on. ${
+                        allowance.cohort === 'founding_1000'
+                          ? 'As a Founding 1,000 member, Free'
+                          : 'Free'
+                      } keeps ${allowance.limit} active.`}
+                    </p>
+                    <p className="mt-1 text-sm leading-relaxed text-base-content/70">
+                      Choose which stay on. The rest are switched off, never
+                      deleted.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setKeepError(null)
+                        setPickerDismissed(false)
+                      }}
+                      className="mt-4 inline-flex min-h-11 cursor-pointer items-center justify-center rounded-[4px] bg-primary px-4 text-sm font-semibold text-primary-content transition-[filter] duration-150 hover:brightness-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                    >
+                      Choose widgets to keep
+                    </button>
+                    {/* While the picker is open it covers this card and
+                        shows the same message itself. */}
+                    {keepError && !pickerOpen && (
+                      <p role="alert" className="mt-3 text-sm text-error">
+                        {keepError}
+                      </p>
+                    )}
+                  </div>
+                )}
                 <SubscriptionStatus
                   getToken={getToken}
                   tier={overview.tier.current}
+                  freeWidgetLimit={allowance?.limit}
                 />
                 <Link
                   to="/uplink"
@@ -211,6 +458,24 @@ export function AccountHub() {
             purgeStartedAt={overview.gdpr.purge_started_at}
             onDeletionChange={fetchOverview}
           />
+          {allowance && (
+            <FoundingDowngradeModal
+              open={pickerOpen}
+              planCohort={allowance.cohort ?? 'standard_v2'}
+              freeWidgetLimit={allowance.limit}
+              activeWidgets={allowance.enabled}
+              onConfirmKeep={(keepIds) => void handleKeep(keepIds)}
+              onResubscribe={() =>
+                void navigate({
+                  to: '/uplink',
+                  search: { session_id: undefined },
+                })
+              }
+              onClose={closePicker}
+              busy={keeping}
+              error={keepError}
+            />
+          )}
         </>
       )}
     </div>

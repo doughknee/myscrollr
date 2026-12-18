@@ -18,6 +18,10 @@ export interface FoundingDowngradeModalProps {
   onConfirmKeep: (keepIds: Array<string>) => void
   onResubscribe: () => void
   onClose?: () => void
+  /** A save is in flight: the selection and Keep selected are locked. */
+  busy?: boolean
+  /** Why the last save failed, shown inside the dialog. */
+  error?: string | null
 }
 
 /** Founding 1,000 members always keep at least this many widgets on Free. */
@@ -62,6 +66,8 @@ export default function FoundingDowngradeModal({
   onConfirmKeep,
   onResubscribe,
   onClose,
+  busy = false,
+  error = null,
 }: FoundingDowngradeModalProps) {
   const [picked, setPicked] = useState<Array<string>>([])
   const titleRef = useRef<HTMLHeadingElement>(null)
@@ -145,6 +151,7 @@ export default function FoundingDowngradeModal({
   const canConfirm = selected.length >= 1 && selected.length <= limit
 
   const toggle = (id: string) => {
+    if (busy) return
     if (selected.includes(id)) {
       setPicked(selected.filter((other) => other !== id))
     } else if (limit === 1) {
@@ -200,17 +207,19 @@ export default function FoundingDowngradeModal({
               <label
                 className={`flex min-h-12 items-center gap-3 rounded-lg border px-3 py-2.5 transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-primary ${
                   checked
-                    ? 'cursor-pointer border-primary/60 bg-primary/10'
+                    ? `${busy ? 'cursor-progress' : 'cursor-pointer'} border-primary/60 bg-primary/10`
                     : blocked
                       ? 'cursor-not-allowed border-base-content/10 opacity-50'
-                      : 'cursor-pointer border-base-content/10 hover:border-base-content/30 hover:bg-base-content/5'
+                      : busy
+                        ? 'cursor-progress border-base-content/10'
+                        : 'cursor-pointer border-base-content/10 hover:border-base-content/30 hover:bg-base-content/5'
                 }`}
               >
                 <input
                   type="checkbox"
                   className="sr-only"
                   checked={checked}
-                  disabled={blocked}
+                  disabled={blocked || busy}
                   onChange={() => toggle(widget.id)}
                 />
                 <span
@@ -237,18 +246,36 @@ export default function FoundingDowngradeModal({
         })}
       </ul>
 
-      <p
-        aria-live="polite"
-        className="font-mono text-xs tabular-nums text-base-content/70"
-      >
-        {`Selected ${selected.length} / ${limit}`}
-      </p>
+      {/* The save status shares the count's row, so it appears without
+          moving anything. */}
+      <div className="flex items-center justify-between gap-4">
+        <p
+          aria-live="polite"
+          className="font-mono text-xs tabular-nums text-base-content/70"
+        >
+          {`Selected ${selected.length} / ${limit}`}
+        </p>
+        {busy && (
+          <p role="status" className="font-mono text-xs text-base-content/70">
+            Saving…
+          </p>
+        )}
+      </div>
+
+      {error && !busy && (
+        <p
+          role="alert"
+          className="rounded-[4px] border border-error/50 px-3 py-2 text-sm leading-relaxed text-base-content"
+        >
+          {error}
+        </p>
+      )}
 
       <div className="flex flex-col gap-2 sm:flex-row">
         <button
           type="button"
           data-action="confirm-keep"
-          disabled={!canConfirm}
+          disabled={!canConfirm || busy}
           onClick={() => onConfirmKeep(selected)}
           className="inline-flex min-h-11 flex-1 cursor-pointer items-center justify-center rounded-lg border border-primary bg-primary px-4 py-2.5 text-sm font-semibold text-primary-content transition-[filter,opacity] hover:brightness-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:brightness-100"
         >

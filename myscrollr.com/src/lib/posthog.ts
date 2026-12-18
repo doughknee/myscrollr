@@ -3,6 +3,7 @@ import type posthogSlim from 'posthog-js/dist/module.slim'
 
 type PostHog = typeof posthogSlim
 
+export type PlanCohort = 'founding_1000' | 'standard_v2'
 export type WebsiteAnalyticsDecision = 'unknown' | 'enabled' | 'declined'
 export type WebsiteAnalyticsEvent = 'download_selected'
 export type WebsiteAnalyticsPolicy =
@@ -37,6 +38,8 @@ const ALLOWED_PROPERTIES = new Set([
   'surface',
   'path',
   'platform',
+  'plan_cohort',
+  'free_widget_limit',
   '$current_url',
   '$pathname',
   '$host',
@@ -47,6 +50,28 @@ const ALLOWED_PROPERTIES = new Set([
   '$ip',
   '$geoip_disable',
 ])
+const PLAN_COHORTS = new Set(['founding_1000', 'standard_v2'])
+const isPlanCohort = (value: unknown): value is PlanCohort =>
+  typeof value === 'string' && PLAN_COHORTS.has(value)
+// The API stores the limit as a 16-bit integer, so that is its ceiling.
+const MAX_WIDGET_LIMIT = 32767
+const isWidgetLimit = (value: unknown): value is number =>
+  typeof value === 'number' &&
+  Number.isSafeInteger(value) &&
+  value >= 1 &&
+  value <= MAX_WIDGET_LIMIT
+const COHORT_PROPERTIES = ['plan_cohort', 'free_widget_limit'] as const
+/**
+ * Stop sending cohort properties registered for an earlier account. They
+ * are kept in the browser's storage, so they outlive the page.
+ */
+function dropCohortProperties(
+  posthog: PostHog,
+  keys: ReadonlyArray<(typeof COHORT_PROPERTIES)[number]> = COHORT_PROPERTIES,
+): void {
+  if (typeof posthog.unregister !== 'function') return
+  for (const key of keys) posthog.unregister(key)
+}
 let initialized = false
 // The SDK is ~48 KB gzipped and only needed once a user has opted in, so it
 // loads on first use rather than riding in the shared entry chunk. Calls made
@@ -86,6 +111,10 @@ export function sanitizeWebsiteCapture(
     !/^[a-zA-Z0-9.-]{1,120}$/.test(properties.$referring_domain)
   ) {
     delete properties.$referring_domain
+  }
+  if (!isPlanCohort(properties.plan_cohort)) delete properties.plan_cohort
+  if (!isWidgetLimit(properties.free_widget_limit)) {
+    delete properties.free_widget_limit
   }
   const path =
     typeof properties.path === 'string' ? allowedPath(properties.path) : null
@@ -289,6 +318,9 @@ export interface WebsiteAnalyticsContext {
   eligible: boolean
   verified: boolean
   analytics_distinct_id?: string
+  /** Which Free allowance the account holds. Not personal data. */
+  plan_cohort?: PlanCohort
+  free_widget_limit?: number
 }
 
 export function applyWebsiteAnalyticsContext(
@@ -315,17 +347,51 @@ export function applyWebsiteAnalyticsContext(
     if (!validContext) return
     posthog.opt_in_capturing({ captureEventName: false })
     posthog.identify(distinctID)
+    // Only the two known cohort names and a sane whole-number limit are
+    // ever sent; anything else from the server is dropped here.
+    const cohort = {
+      ...(isPlanCohort(context.plan_cohort)
+        ? { plan_cohort: context.plan_cohort }
+        : {}),
+      ...(isWidgetLimit(context.free_widget_limit)
+        ? { free_widget_limit: context.free_widget_limit }
+        : {}),
+    }
+    // Registered so later events from this account carry the cohort too.
+    // A value the server did not send this time is removed, so an old one
+    // never lingers.
+    dropCohortProperties(
+      posthog,
+      COHORT_PROPERTIES.filter((key) => !(key in cohort)),
+    )
+    if (
+      Object.keys(cohort).length > 0 &&
+      typeof posthog.register === 'function'
+    ) {
+      posthog.register(cohort)
+    }
     if (pending && context.verified) {
-      posthog.capture('signup_completed', { surface: 'website' })
+      posthog.capture('signup_completed', { surface: 'website', ...cohort })
     }
   })
   return validContext
+}
+
+/**
+ * Call before capturing for a signed-out visitor: cohort properties left
+ * in storage by an earlier signed-in visit must not ride on their events.
+ * Does nothing unless capture is about to happen anyway.
+ */
+export function clearWebsiteAnalyticsCohort(): void {
+  if (typeof window === 'undefined' || !ready()) return
+  withSdk((posthog) => dropCohortProperties(posthog))
 }
 
 export function resetWebsiteAnalyticsIdentity(): void {
   if (!initialized) return
   withSdk((posthog) => {
     posthog.reset()
+    dropCohortProperties(posthog)
     if (getWebsiteAnalyticsDecision() === 'enabled') {
       posthog.opt_in_capturing({ captureEventName: false })
     }

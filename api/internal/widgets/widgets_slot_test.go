@@ -28,6 +28,7 @@ func TestCountEnabledWidgetsSkipsRetiredType(t *testing.T) {
 		t.Fatal(`"predictions" is unexpectedly a known widget type — SCROLLR-245 fixture is stale`)
 	}
 
+	t.Setenv("STANDARD_FREE_WIDGET_LIMIT", "3")
 	user := fmt.Sprintf("test-slot-%d", time.Now().UnixNano())
 	t.Cleanup(func() {
 		_, _ = platform.DBPool.Exec(context.Background(),

@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/mail"
-	"os"
-	"strconv"
 	"strings"
 	"time"
 
@@ -17,16 +15,13 @@ import (
 )
 
 const (
-	PlanCohortFounding1000         = "founding_1000"
-	PlanCohortStandardV2           = "standard_v2"
-	FoundingFreeWidgetLimit        = 3
-	DefaultStandardFreeWidgetLimit = 1
+	PlanCohortFounding1000         = platform.PlanCohortFounding1000
+	PlanCohortStandardV2           = platform.PlanCohortStandardV2
+	FoundingFreeWidgetLimit        = platform.FoundingFreeWidgetLimit
+	DefaultStandardFreeWidgetLimit = platform.DefaultStandardFreeWidgetLimit
 )
 
-type FoundingEntitlement struct {
-	PlanCohort      string `json:"plan_cohort"`
-	FreeWidgetLimit int    `json:"free_widget_limit"`
-}
+type FoundingEntitlement = platform.FoundingEntitlement
 
 type FoundingStatus struct {
 	Claimed   int       `json:"claimed"`
@@ -61,15 +56,6 @@ func CanonicalEmail(email string) string {
 	return local + "@" + domain
 }
 
-func standardFreeWidgetLimit() int {
-	// Match the positive smallint range in user_preferences.
-	n, err := strconv.ParseInt(strings.TrimSpace(os.Getenv("STANDARD_FREE_WIDGET_LIMIT")), 10, 16)
-	if err != nil || n < 1 {
-		return DefaultStandardFreeWidgetLimit
-	}
-	return int(n)
-}
-
 // FoundingSlotStore serializes the callback on the counter row and commits
 // all its writes together, or none if the callback fails.
 type FoundingSlotStore interface {
@@ -79,7 +65,7 @@ type FoundingSlotStore interface {
 type FoundingSlotTx interface {
 	FoundingOwners(ctx context.Context, userID, canonicalEmail string) (userFounding, emailTaken bool, err error)
 	TryRecordClaim(ctx context.Context, emailHash string) (inserted bool, err error)
-	SaveEntitlement(ctx context.Context, userID, canonicalEmail string, entitlement FoundingEntitlement) error
+	SaveEntitlement(ctx context.Context, userID, canonicalEmail string, entitlement FoundingEntitlement) (FoundingEntitlement, error)
 	IncrementClaimed(ctx context.Context) error
 }
 
@@ -90,8 +76,8 @@ func ClaimFoundingSlot(ctx context.Context, store FoundingSlotStore, userID, ema
 		return FoundingEntitlement{}, errors.New("missing founding slot user ID")
 	}
 	canonical := CanonicalEmail(email)
-	founder := FoundingEntitlement{PlanCohortFounding1000, FoundingFreeWidgetLimit}
-	result := FoundingEntitlement{PlanCohortStandardV2, standardFreeWidgetLimit()}
+	founder := FoundingEntitlement{PlanCohort: PlanCohortFounding1000, FreeWidgetLimit: FoundingFreeWidgetLimit}
+	result := FoundingEntitlement{PlanCohort: PlanCohortStandardV2, FreeWidgetLimit: platform.StandardFreeWidgetLimit()}
 	err := store.WithLockedSlots(ctx, now, func(status FoundingStatus, tx FoundingSlotTx) error {
 		alreadyFounding, emailTaken, err := tx.FoundingOwners(ctx, userID, canonical)
 		if err != nil {
@@ -116,7 +102,8 @@ func ClaimFoundingSlot(ctx context.Context, store FoundingSlotStore, userID, ema
 				result = founder
 			}
 		}
-		return tx.SaveEntitlement(ctx, userID, canonical, result)
+		result, err = tx.SaveEntitlement(ctx, userID, canonical, result)
+		return err
 	})
 	if err != nil {
 		return FoundingEntitlement{}, fmt.Errorf("claim founding slot: %w", err)
@@ -175,16 +162,20 @@ func (tx postgresFoundingSlotTx) IncrementClaimed(ctx context.Context) error {
 	return err
 }
 
-func (tx postgresFoundingSlotTx) SaveEntitlement(ctx context.Context, userID, canonicalEmail string, entitlement FoundingEntitlement) error {
-	_, err := tx.Exec(ctx, `
+func (tx postgresFoundingSlotTx) SaveEntitlement(ctx context.Context, userID, canonicalEmail string, entitlement FoundingEntitlement) (FoundingEntitlement, error) {
+	var stored FoundingEntitlement
+	err := tx.QueryRow(ctx, `
 		INSERT INTO user_preferences (logto_sub, canonical_email, plan_cohort, free_widget_limit)
 		VALUES ($1, NULLIF($2, ''), $3, $4)
 		ON CONFLICT (logto_sub) DO UPDATE SET
 			canonical_email = EXCLUDED.canonical_email,
 			plan_cohort = EXCLUDED.plan_cohort,
-			free_widget_limit = EXCLUDED.free_widget_limit,
-			updated_at = now()`, userID, canonicalEmail, entitlement.PlanCohort, entitlement.FreeWidgetLimit)
-	return err
+			free_widget_limit = CASE WHEN EXCLUDED.plan_cohort = 'founding_1000'
+				THEN EXCLUDED.free_widget_limit ELSE user_preferences.free_widget_limit END,
+			updated_at = now()
+		RETURNING plan_cohort, free_widget_limit`, userID, canonicalEmail, entitlement.PlanCohort, entitlement.FreeWidgetLimit).
+		Scan(&stored.PlanCohort, &stored.FreeWidgetLimit)
+	return stored, err
 }
 
 func HandleGetFoundingSlots(c *fiber.Ctx) error {
@@ -205,4 +196,61 @@ func handleGetFoundingSlots(c *fiber.Ctx, read func(context.Context) (FoundingSt
 	}
 	c.Set("Cache-Control", "public, max-age=60")
 	return c.JSON(status)
+}
+
+// Only Logto's verified primary address can establish ownership.
+var foundingPrimaryEmail = LogtoPrimaryEmail
+
+func HandleClaimFoundingSlot(c *fiber.Ctx) error {
+	userID := platform.GetUserID(c)
+	if userID == "" {
+		return c.Status(fiber.StatusUnauthorized).JSON(platform.ErrorResponse{Status: "unauthorized", Error: "Authentication required"})
+	}
+	ctx, cancel := context.WithTimeout(c.UserContext(), 5*time.Second)
+	defer cancel()
+	unavailable := func() error {
+		return c.Status(fiber.StatusServiceUnavailable).JSON(platform.ErrorResponse{Status: "unavailable", Error: "Unable to claim a founding slot right now"})
+	}
+	current, err := platform.UserEntitlementWith(ctx, platform.DBPool, userID)
+	if err != nil {
+		return unavailable()
+	}
+	if current.PlanCohort == PlanCohortFounding1000 {
+		return c.JSON(current)
+	}
+
+	email, err := foundingPrimaryEmail(userID)
+	if err != nil {
+		return c.Status(fiber.StatusServiceUnavailable).JSON(platform.ErrorResponse{Status: "unavailable", Error: "Unable to verify account email right now"})
+	}
+	canonical := CanonicalEmail(email)
+	if canonical == "" {
+		return c.JSON(fiber.Map{"plan_cohort": current.PlanCohort, "free_widget_limit": current.FreeWidgetLimit, "claimed": false})
+	}
+	if platform.DBPool == nil {
+		return unavailable()
+	}
+	// Match the backfill's staff and deletion exclusions before any writes.
+	var excluded bool
+	err = platform.DBPool.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM admin_users
+		               WHERE logto_sub = $1 OR regexp_replace(lower(btrim(email)), '[+][^@]*@', '@') = $2)
+		    OR EXISTS (SELECT 1 FROM user_deletion_requests
+		               WHERE logto_sub = $1 AND status IS DISTINCT FROM 'canceled')`, userID, canonical).Scan(&excluded)
+	if err != nil {
+		return unavailable()
+	}
+	if excluded {
+		return c.JSON(current)
+	}
+
+	entitlement, err := ClaimFoundingSlot(ctx, PostgresFoundingSlotStore{}, userID, email, time.Now().UTC())
+	if err != nil {
+		return unavailable()
+	}
+	if platform.Rdb != nil {
+		platform.InvalidateDashboardCache(userID)
+		platform.InvalidateOverviewCache(c.UserContext(), userID)
+	}
+	return c.JSON(entitlement)
 }

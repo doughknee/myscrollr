@@ -23,6 +23,8 @@ interface SubscriptionStatusProps {
   /** Optional tier hint from the parent's overview fetch — short-circuits
    *  the internal `getPreferences` round-trip when supplied. */
   tier?: string
+  /** How many widgets this account keeps on Free (3 for Founding 1,000). */
+  freeWidgetLimit?: number
 }
 
 const PLAN_LABELS: Record<string, string> = {
@@ -70,6 +72,16 @@ export function cardlessTrialEnd(sub: SubStatus | null): Date | null {
   return new Date(sub.trial_end * 1000)
 }
 
+// "1 widget" / "3 widgets": what this account keeps switched on once it is
+// back on Free. Anything that is not a whole number of 1 or more reads as 3.
+export function freeWidgetAllowance(freeWidgetLimit: number = 3): string {
+  const limit =
+    Number.isFinite(freeWidgetLimit) && freeWidgetLimit >= 1
+      ? Math.floor(freeWidgetLimit)
+      : 3
+  return `${limit} ${limit === 1 ? 'widget' : 'widgets'}`
+}
+
 function daysLeft(end: Date): number {
   return Math.max(0, Math.ceil((end.getTime() - Date.now()) / 86_400_000))
 }
@@ -108,6 +120,7 @@ const STATUS_LABELS: Partial<Record<string, { label: string; color: string }>> =
 export default function SubscriptionStatus({
   getToken,
   tier: tierProp,
+  freeWidgetLimit,
 }: SubscriptionStatusProps) {
   const [subscription, setSubscription] = useState<SubStatus | null>(null)
   const [tier, setTier] = useState<string>(tierProp ?? 'free')
@@ -548,9 +561,9 @@ export default function SubscriptionStatus({
                   period, then your account will revert to the Free plan.
                 </p>
                 <p>
-                  On the Free plan, you&apos;ll be limited to 3 widgets at once
-                  &mdash; your newest widgets over the cap are switched off,
-                  never deleted.
+                  On the Free plan, you&apos;ll be limited to{' '}
+                  {freeWidgetAllowance(freeWidgetLimit)} at once &mdash; your
+                  newest widgets over the cap are switched off, never deleted.
                 </p>
               </>
             )}

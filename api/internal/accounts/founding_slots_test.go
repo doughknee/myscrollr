@@ -91,12 +91,15 @@ func (s *memoryFoundingStore) FoundingOwners(_ context.Context, userID, email st
 	return s.users[userID].PlanCohort == PlanCohortFounding1000, s.emails[email], nil
 }
 
-func (s *memoryFoundingStore) SaveEntitlement(_ context.Context, userID, email string, entitlement FoundingEntitlement) error {
+func (s *memoryFoundingStore) SaveEntitlement(_ context.Context, userID, email string, entitlement FoundingEntitlement) (FoundingEntitlement, error) {
+	if prior, ok := s.users[userID]; ok && entitlement.PlanCohort == PlanCohortStandardV2 {
+		entitlement.FreeWidgetLimit = prior.FreeWidgetLimit
+	}
 	s.users[userID] = entitlement
 	if entitlement.PlanCohort == PlanCohortFounding1000 {
 		s.emails[email] = true
 	}
-	return nil
+	return entitlement, nil
 }
 
 func (s *memoryFoundingStore) TryRecordClaim(_ context.Context, emailHash string) (bool, error) {
@@ -115,8 +118,8 @@ func (s *memoryFoundingStore) IncrementClaimed(context.Context) error {
 func TestClaimFoundingSlot(t *testing.T) {
 	t.Setenv("STANDARD_FREE_WIDGET_LIMIT", "2")
 	store := newMemoryFoundingStore(700)
-	founder := FoundingEntitlement{PlanCohortFounding1000, 3}
-	standard := FoundingEntitlement{PlanCohortStandardV2, 2}
+	founder := FoundingEntitlement{PlanCohort: PlanCohortFounding1000, FreeWidgetLimit: 3}
+	standard := FoundingEntitlement{PlanCohort: PlanCohortStandardV2, FreeWidgetLimit: 2}
 	before := foundingCutoff.Add(-time.Hour)
 	for _, tc := range []struct {
 		userID, email string
@@ -140,7 +143,7 @@ func TestClaimFoundingSlot(t *testing.T) {
 func TestFoundingInvalidStandardLimit(t *testing.T) {
 	for _, value := range []string{"", "0", "-1", "32768", "invalid"} {
 		t.Setenv("STANDARD_FREE_WIDGET_LIMIT", value)
-		if got := standardFreeWidgetLimit(); got != 1 {
+		if got := platform.StandardFreeWidgetLimit(); got != 1 {
 			t.Errorf("limit for %q = %d, want 1", value, got)
 		}
 	}
@@ -169,9 +172,9 @@ func raceForLastFoundingSlot(t *testing.T, store FoundingSlotStore) {
 	winners := 0
 	for _, got := range results {
 		switch got {
-		case FoundingEntitlement{PlanCohortFounding1000, 3}:
+		case FoundingEntitlement{PlanCohort: PlanCohortFounding1000, FreeWidgetLimit: 3}:
 			winners++
-		case FoundingEntitlement{PlanCohortStandardV2, 1}:
+		case FoundingEntitlement{PlanCohort: PlanCohortStandardV2, FreeWidgetLimit: 1}:
 		default:
 			t.Errorf("unexpected entitlement %+v", got)
 		}
@@ -231,7 +234,7 @@ func TestFoundingPostgresDeletedAccountCannotReclaim(t *testing.T) {
 	assertFoundingClaim(t, "owner@example.com", 701, true)
 
 	got, err = ClaimFoundingSlot(t.Context(), store, "founding-racer-returning", " OWNER+again@Example.com ", now)
-	if err != nil || got != (FoundingEntitlement{PlanCohortStandardV2, 2}) {
+	if err != nil || got != (FoundingEntitlement{PlanCohort: PlanCohortStandardV2, FreeWidgetLimit: 2}) {
 		t.Fatalf("re-registration = %+v, err=%v", got, err)
 	}
 	var stored FoundingEntitlement
@@ -262,7 +265,7 @@ func TestFoundingPostgresSaveFailureRollsBack(t *testing.T) {
 	assertFoundingClaim(t, email, 999, false)
 
 	got, err := ClaimFoundingSlot(t.Context(), store, "founding-racer-retry", email, now)
-	if err != nil || got != (FoundingEntitlement{PlanCohortFounding1000, 3}) {
+	if err != nil || got != (FoundingEntitlement{PlanCohort: PlanCohortFounding1000, FreeWidgetLimit: 3}) {
 		t.Fatalf("retry = %+v, err=%v", got, err)
 	}
 	assertFoundingClaim(t, email, 1000, true)
@@ -277,9 +280,9 @@ func TestFoundingPostgresLastSlot(t *testing.T) {
 		id, email string
 		want      FoundingEntitlement
 	}{
-		{"existing", "Owner+one@example.com", FoundingEntitlement{PlanCohortFounding1000, 3}},
-		{"existing", "owner@example.com", FoundingEntitlement{PlanCohortFounding1000, 3}},
-		{"duplicate", "owner+two@example.com", FoundingEntitlement{PlanCohortStandardV2, 2}},
+		{"existing", "Owner+one@example.com", FoundingEntitlement{PlanCohort: PlanCohortFounding1000, FreeWidgetLimit: 3}},
+		{"existing", "owner@example.com", FoundingEntitlement{PlanCohort: PlanCohortFounding1000, FreeWidgetLimit: 3}},
+		{"duplicate", "owner+two@example.com", FoundingEntitlement{PlanCohort: PlanCohortStandardV2, FreeWidgetLimit: 2}},
 	} {
 		got, err := ClaimFoundingSlot(t.Context(), store, "founding-racer-"+tc.id, tc.email, before)
 		if err != nil || got != tc.want {
@@ -345,5 +348,192 @@ func TestHandleGetFoundingSlots(t *testing.T) {
 				t.Fatalf("status=%d cache=%q body=%v", res.StatusCode, res.Header.Get("Cache-Control"), body)
 			}
 		})
+	}
+}
+
+func TestClaimFoundingSlotConcurrentAliasesAfterDeletion(t *testing.T) {
+	store := newMemoryFoundingStore(0)
+	now := foundingCutoff.Add(-time.Hour)
+	var wg sync.WaitGroup
+	for i := range 12 {
+		wg.Go(func() {
+			if _, err := ClaimFoundingSlot(t.Context(), store, "original", fmt.Sprintf("owner+%d@example.test", i), now); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if store.claimed != 1 || len(store.claims) != 1 || store.users["original"].PlanCohort != PlanCohortFounding1000 {
+		t.Fatalf("replayed claim: %+v", store)
+	}
+	delete(store.users, "original")
+	delete(store.emails, "owner@example.test")
+	got, err := ClaimFoundingSlot(t.Context(), store, "new", "Owner+new@example.test", now)
+	if err != nil || got.PlanCohort != PlanCohortStandardV2 || store.claimed != 1 {
+		t.Fatalf("deleted owner reclaimed: %+v, claimed=%d err=%v", got, store.claimed, err)
+	}
+}
+
+func TestClaimEndpointRequiresVerifiedEmail(t *testing.T) {
+	t.Setenv("STANDARD_FREE_WIDGET_LIMIT", "2")
+	old := foundingPrimaryEmail
+	t.Cleanup(func() { foundingPrimaryEmail = old })
+	for _, tc := range []struct {
+		user   string
+		err    error
+		status int
+		body   map[string]any
+	}{
+		{"", nil, 401, map[string]any{"status": "unauthorized", "error": "Authentication required"}},
+		{"account", errors.New("logto down"), 503, map[string]any{"status": "unavailable", "error": "Unable to verify account email right now"}},
+		{"account", nil, 200, map[string]any{"plan_cohort": "standard_v2", "free_widget_limit": 2.0, "claimed": false}},
+	} {
+		foundingPrimaryEmail = func(user string) (string, error) {
+			if user == "" || user != tc.user {
+				t.Errorf("unexpected primary email lookup for %q", user)
+			}
+			return "", tc.err
+		}
+		app := fiber.New()
+		app.Post("/", func(c *fiber.Ctx) error {
+			c.Locals("user_id", tc.user)
+			c.Locals("user_email", "untrusted@example.test")
+			return HandleClaimFoundingSlot(c)
+		})
+		resp, err := app.Test(httptest.NewRequest(http.MethodPost, "/", nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]any
+		err = json.NewDecoder(resp.Body).Decode(&got)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != tc.status || !reflect.DeepEqual(got, tc.body) {
+			t.Fatalf("status=%d got=%v err=%v", resp.StatusCode, got, err)
+		}
+	}
+}
+
+func TestClaimEndpointReplaysAndInvalidatesCaches(t *testing.T) {
+	setupFoundingPostgres(t, 0)
+	testsupport.MustExec(t, `UPDATE founding_slots SET cutoff_at = now() + interval '1 day' WHERE id=1`)
+	t.Cleanup(func() { testsupport.MustExec(t, `UPDATE founding_slots SET cutoff_at = $1 WHERE id=1`, foundingCutoff) })
+	const user = "founding-racer-endpoint"
+	old := foundingPrimaryEmail
+	t.Cleanup(func() { foundingPrimaryEmail = old })
+	foundingPrimaryEmail = func(id string) (string, error) {
+		if id != user {
+			t.Errorf("wrong account: %q", id)
+		}
+		return "Verified+alias@example.test", nil
+	}
+	app := fiber.New()
+	app.Post("/", func(c *fiber.Ctx) error {
+		c.Locals("user_id", user)
+		return HandleClaimFoundingSlot(c)
+	})
+	keys := []string{platform.RedisDashboardCachePrefix + user, platform.RedisOverviewCachePrefix + user}
+	if platform.Rdb != nil {
+		for _, key := range keys {
+			if err := platform.Rdb.Set(t.Context(), key, "stale", time.Minute).Err(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for attempt := range 2 {
+		if attempt == 1 {
+			foundingPrimaryEmail = func(string) (string, error) {
+				t.Error("founder replay called Logto")
+				return "", errors.New("Logto unavailable")
+			}
+		}
+		resp, err := app.Test(httptest.NewRequest(http.MethodPost, "/", nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]any
+		err = json.NewDecoder(resp.Body).Decode(&got)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != 200 || !reflect.DeepEqual(got, map[string]any{"plan_cohort": "founding_1000", "free_widget_limit": 3.0}) {
+			t.Fatalf("status=%d got=%v err=%v", resp.StatusCode, got, err)
+		}
+		if platform.Rdb != nil {
+			if n, err := platform.Rdb.Exists(t.Context(), keys...).Result(); err != nil || n != 0 {
+				t.Fatalf("remaining cache keys=%d err=%v", n, err)
+			}
+		}
+		assertFoundingClaim(t, "verified@example.test", 1, true)
+	}
+}
+
+func TestClaimEndpointExcludedAccounts(t *testing.T) {
+	setupFoundingPostgres(t, 0)
+	t.Setenv("STANDARD_FREE_WIDGET_LIMIT", "2")
+	old := foundingPrimaryEmail
+	t.Cleanup(func() {
+		foundingPrimaryEmail = old
+		testsupport.MustExec(t, `DELETE FROM admin_users WHERE email IN ('slot-staff@example.test', 'Slot-Admin+staff@example.test')`)
+		testsupport.MustExec(t, `DELETE FROM user_deletion_requests WHERE logto_sub LIKE 'founding-racer-%'`)
+		testsupport.MustExec(t, `UPDATE founding_slots SET cutoff_at = $1 WHERE id=1`, foundingCutoff)
+	})
+	testsupport.MustExec(t, `UPDATE founding_slots SET cutoff_at = now() + interval '1 day' WHERE id=1`)
+	testsupport.MustExec(t, `INSERT INTO admin_users (logto_sub, email) VALUES
+		('founding-racer-admin','slot-staff@example.test'), (NULL,'Slot-Admin+staff@example.test')`)
+	testsupport.MustExec(t, `INSERT INTO user_deletion_requests (logto_sub, status, purge_at) VALUES
+		('founding-racer-pending', 'pending', now()), ('founding-racer-purged', 'purged', now()),
+		('founding-racer-canceled', 'canceled', now())`)
+	for _, tc := range []struct {
+		id, email string
+		eligible  bool
+	}{
+		{"admin", "changed@example.test", false},
+		{"by-email", "slot-admin+other@example.test", false},
+		{"pending", "pending@example.test", false},
+		{"purged", "purged@example.test", false},
+		{"canceled", "canceled@example.test", true},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			foundingPrimaryEmail = func(string) (string, error) { return tc.email, nil }
+			app := fiber.New()
+			app.Post("/", func(c *fiber.Ctx) error {
+				c.Locals("user_id", "founding-racer-"+tc.id)
+				return HandleClaimFoundingSlot(c)
+			})
+			resp, err := app.Test(httptest.NewRequest(http.MethodPost, "/", nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			want := FoundingEntitlement{PlanCohort: PlanCohortStandardV2, FreeWidgetLimit: 2}
+			claimed := 0
+			if tc.eligible {
+				want = FoundingEntitlement{PlanCohort: PlanCohortFounding1000, FreeWidgetLimit: 3}
+				claimed = 1
+			}
+			var got FoundingEntitlement
+			if err := json.NewDecoder(resp.Body).Decode(&got); err != nil || resp.StatusCode != 200 || got != want {
+				t.Fatalf("status=%d got=%+v want=%+v err=%v", resp.StatusCode, got, want, err)
+			}
+			assertFoundingClaim(t, CanonicalEmail(tc.email), claimed, tc.eligible)
+		})
+	}
+}
+
+func TestPostCutoffReplayPreservesStandardLimit(t *testing.T) {
+	store := setupFoundingPostgres(t, 0)
+	const user = "founding-racer-standard"
+	testsupport.MustExec(t, `INSERT INTO user_preferences (logto_sub,plan_cohort,free_widget_limit)
+		VALUES ($1,'standard_v2',2)`, user)
+	want := FoundingEntitlement{PlanCohort: PlanCohortStandardV2, FreeWidgetLimit: 2}
+	for _, setting := range []string{"1", "4"} {
+		t.Setenv("STANDARD_FREE_WIDGET_LIMIT", setting)
+		got, err := ClaimFoundingSlot(t.Context(), store, user, "late@example.test", foundingCutoff.Add(time.Hour))
+		if err != nil || got != want {
+			t.Fatalf("claim with default %s = %+v, err=%v", setting, got, err)
+		}
+		stored, err := platform.UserEntitlementWith(t.Context(), platform.DBPool, user)
+		if err != nil || stored != want {
+			t.Fatalf("stored with default %s = %+v, err=%v", setting, stored, err)
+		}
+		assertFoundingClaim(t, "late@example.test", 0, false)
 	}
 }

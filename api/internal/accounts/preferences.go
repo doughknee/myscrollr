@@ -3,53 +3,30 @@ package accounts
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"time"
 
 	"github.com/brandon-relentnet/myscrollr/api/internal/platform"
 	"github.com/gofiber/fiber/v2"
+	"github.com/jackc/pgx/v5"
 )
 
-// GetOrCreatePreferences fetches preferences for a user, creating defaults if none exist.
-// If roles are provided, the subscription_tier is synced from JWT roles → DB.
-func GetOrCreatePreferences(logtoSub string, roles ...[]string) (*platform.UserPreferences, error) {
+const preferenceColumns = `logto_sub, feed_mode, feed_position, feed_behavior, feed_enabled,
+    enabled_sites, disabled_sites, subscription_tier, default_widgets_applied, updated_at,
+    plan_cohort, free_widget_limit`
+
+func scanPreferences(row pgx.Row) (*platform.UserPreferences, error) {
 	var prefs platform.UserPreferences
 	var enabledSites, disabledSites []byte
 	var updatedAt time.Time
-
-	err := platform.DBPool.QueryRow(context.Background(),
-		`SELECT logto_sub, feed_mode, feed_position, feed_behavior, feed_enabled,
-		        enabled_sites, disabled_sites, subscription_tier, default_widgets_applied, updated_at
-		 FROM user_preferences WHERE logto_sub = $1`, logtoSub,
-	).Scan(
+	if err := row.Scan(
 		&prefs.LogtoSub, &prefs.FeedMode, &prefs.FeedPosition, &prefs.FeedBehavior,
 		&prefs.FeedEnabled, &enabledSites, &disabledSites, &prefs.SubscriptionTier,
-		&prefs.DefaultWidgetsApplied, &updatedAt,
-	)
-
-	if err != nil {
-		var esBytes, dsBytes []byte
-		var insertedAt time.Time
-		err = platform.DBPool.QueryRow(context.Background(),
-			`INSERT INTO user_preferences (logto_sub)
-			 VALUES ($1)
-			 ON CONFLICT (logto_sub) DO UPDATE SET logto_sub = EXCLUDED.logto_sub
-			 RETURNING logto_sub, feed_mode, feed_position, feed_behavior, feed_enabled,
-			           enabled_sites, disabled_sites, subscription_tier, default_widgets_applied, updated_at`,
-			logtoSub,
-		).Scan(
-			&prefs.LogtoSub, &prefs.FeedMode, &prefs.FeedPosition, &prefs.FeedBehavior,
-			&prefs.FeedEnabled, &esBytes, &dsBytes, &prefs.SubscriptionTier,
-			&prefs.DefaultWidgetsApplied, &insertedAt,
-		)
-		if err != nil {
-			return nil, err
-		}
-		enabledSites = esBytes
-		disabledSites = dsBytes
-		updatedAt = insertedAt
+		&prefs.DefaultWidgetsApplied, &updatedAt, &prefs.PlanCohort, &prefs.FreeWidgetLimit,
+	); err != nil {
+		return nil, err
 	}
-
 	if err := json.Unmarshal(enabledSites, &prefs.EnabledSites); err != nil {
 		prefs.EnabledSites = []string{}
 	}
@@ -57,6 +34,26 @@ func GetOrCreatePreferences(logtoSub string, roles ...[]string) (*platform.UserP
 		prefs.DisabledSites = []string{}
 	}
 	prefs.UpdatedAt = updatedAt.Format(time.RFC3339)
+
+	return &prefs, nil
+}
+
+// GetOrCreatePreferences fetches preferences for a user, creating defaults if none exist.
+// If roles are provided, the subscription_tier is synced from JWT roles → DB.
+func GetOrCreatePreferences(logtoSub string, roles ...[]string) (*platform.UserPreferences, error) {
+	ctx := context.Background()
+	prefs, err := scanPreferences(platform.DBPool.QueryRow(ctx,
+		`SELECT `+preferenceColumns+` FROM user_preferences WHERE logto_sub = $1`, logtoSub))
+	if errors.Is(err, pgx.ErrNoRows) {
+		prefs, err = scanPreferences(platform.DBPool.QueryRow(ctx,
+			`INSERT INTO user_preferences (logto_sub, free_widget_limit)
+			 VALUES ($1, $2)
+			 ON CONFLICT (logto_sub) DO UPDATE SET logto_sub = EXCLUDED.logto_sub
+			 RETURNING `+preferenceColumns, logtoSub, platform.StandardFreeWidgetLimit()))
+	}
+	if err != nil {
+		return nil, err
+	}
 
 	// Sync subscription tier from JWT roles if provided
 	if len(roles) > 0 && roles[0] != nil {
@@ -75,7 +72,7 @@ func GetOrCreatePreferences(logtoSub string, roles ...[]string) (*platform.UserP
 		}
 	}
 
-	return &prefs, nil
+	return prefs, nil
 }
 
 // HandleGetPreferences returns the current user's preferences.
@@ -116,6 +113,12 @@ func HandleUpdatePreferences(c *fiber.Ctx) error {
 			Status: "error",
 			Error:  "Invalid JSON body",
 		})
+	}
+
+	for _, field := range []string{"plan_cohort", "free_widget_limit", "canonical_email"} {
+		if _, present := body[field]; present {
+			return c.Status(fiber.StatusBadRequest).JSON(platform.ErrorResponse{Status: "error", Error: field + " is read-only"})
+		}
 	}
 
 	if v, ok := body["feed_mode"]; ok {
@@ -179,7 +182,7 @@ func HandleUpdatePreferences(c *fiber.Ctx) error {
 	}
 
 	query := `
-		INSERT INTO user_preferences (logto_sub, feed_mode, feed_position, feed_behavior, feed_enabled, enabled_sites, disabled_sites, default_widgets_applied, updated_at)
+		INSERT INTO user_preferences (logto_sub, feed_mode, feed_position, feed_behavior, feed_enabled, enabled_sites, disabled_sites, default_widgets_applied, free_widget_limit, updated_at)
 		VALUES ($1,
 			COALESCE($2, 'comfort'),
 			COALESCE($3, 'bottom'),
@@ -188,6 +191,7 @@ func HandleUpdatePreferences(c *fiber.Ctx) error {
 			COALESCE($6, '[]'::jsonb),
 			COALESCE($7, '[]'::jsonb),
 			COALESCE($8, false),
+			$9,
 			now()
 		)
 		ON CONFLICT (logto_sub) DO UPDATE SET
@@ -199,9 +203,7 @@ func HandleUpdatePreferences(c *fiber.Ctx) error {
 			disabled_sites          = COALESCE($7, user_preferences.disabled_sites),
 			default_widgets_applied = COALESCE($8, user_preferences.default_widgets_applied),
 			updated_at              = now()
-		RETURNING logto_sub, feed_mode, feed_position, feed_behavior, feed_enabled,
-		          enabled_sites, disabled_sites, default_widgets_applied, updated_at
-	`
+		RETURNING ` + preferenceColumns
 
 	var feedMode, feedPosition, feedBehavior *string
 	var feedEnabled, defaultWidgetsApplied *bool
@@ -231,17 +233,10 @@ func HandleUpdatePreferences(c *fiber.Ctx) error {
 		defaultWidgetsApplied = &v
 	}
 
-	var prefs platform.UserPreferences
-	var esBytes, dsBytes []byte
-	var updatedAt time.Time
-
-	err := platform.DBPool.QueryRow(context.Background(), query,
+	prefs, err := scanPreferences(platform.DBPool.QueryRow(c.UserContext(), query,
 		userID, feedMode, feedPosition, feedBehavior, feedEnabled,
-		enabledSitesJSON, disabledSitesJSON, defaultWidgetsApplied,
-	).Scan(
-		&prefs.LogtoSub, &prefs.FeedMode, &prefs.FeedPosition, &prefs.FeedBehavior,
-		&prefs.FeedEnabled, &esBytes, &dsBytes, &prefs.DefaultWidgetsApplied, &updatedAt,
-	)
+		enabledSitesJSON, disabledSitesJSON, defaultWidgetsApplied, platform.StandardFreeWidgetLimit(),
+	))
 	if err != nil {
 		log.Printf("[Preferences] Error updating preferences for %s: %v", userID, err)
 		return c.Status(fiber.StatusInternalServerError).JSON(platform.ErrorResponse{
@@ -249,14 +244,6 @@ func HandleUpdatePreferences(c *fiber.Ctx) error {
 			Error:  "Failed to update preferences",
 		})
 	}
-
-	if err := json.Unmarshal(esBytes, &prefs.EnabledSites); err != nil {
-		prefs.EnabledSites = []string{}
-	}
-	if err := json.Unmarshal(dsBytes, &prefs.DisabledSites); err != nil {
-		prefs.DisabledSites = []string{}
-	}
-	prefs.UpdatedAt = updatedAt.Format(time.RFC3339)
 
 	// Invalidate dashboard cache so next poll gets fresh preferences
 	platform.InvalidateDashboardCache(userID)

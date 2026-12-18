@@ -118,9 +118,13 @@ func (e *TierLimitError) UserFacingMessage() string {
 	// The widget-slot cap reads more naturally as a "running at once"
 	// message than the per-feature "you tried to save N" phrasing.
 	if e.Field == "widgets" {
+		noun := "widgets"
+		if e.Limit == 1 {
+			noun = "widget"
+		}
 		return fmt.Sprintf(
-			"Your %s plan runs %d widgets at once. Disable one to add another, or upgrade for more.",
-			TierDisplayName(e.Tier), e.Limit,
+			"Your %s plan runs %d %s at once. Disable one to add another, or upgrade for more.",
+			TierDisplayName(e.Tier), e.Limit, noun,
 		)
 	}
 	return fmt.Sprintf(

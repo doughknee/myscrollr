@@ -28,6 +28,7 @@ import (
 // Stripe webhook, widget CRUD handlers, and the GDPR request lifecycle
 // so user-visible state never lags more than one request.
 type OverviewResponse struct {
+	Entitlements platform.FoundingEntitlement   `json:"entitlements"`
 	Identity     OverviewIdentity               `json:"identity"`
 	Tier         OverviewTier                   `json:"tier"`
 	Subscription *platform.SubscriptionResponse `json:"subscription"`
@@ -65,9 +66,10 @@ type OverviewWidgets struct {
 }
 
 type OverviewWidgetRow struct {
-	Type          string `json:"type"`
-	Enabled       bool   `json:"enabled"`
-	TickerEnabled bool   `json:"ticker_enabled"`
+	Type              string `json:"type"`
+	Enabled           bool   `json:"enabled"`
+	TickerEnabled     bool   `json:"ticker_enabled"`
+	CountsTowardLimit bool   `json:"counts_toward_limit"`
 }
 
 // OverviewGDPR mirrors the deletion-request row in a typed shape. Status
@@ -171,11 +173,20 @@ func getWidgetSummary(ctx context.Context, userID string) (OverviewWidgets, erro
 		return OverviewWidgets{}, fmt.Errorf("getWidgetSummary query: %w", err)
 	}
 
+	return buildWidgetSummary(total, enabled, byTypeJSON)
+}
+
+func buildWidgetSummary(total, enabled int, byTypeJSON []byte) (OverviewWidgets, error) {
 	byType := []OverviewWidgetRow{}
 	if len(byTypeJSON) > 0 {
 		if err := json.Unmarshal(byTypeJSON, &byType); err != nil {
 			return OverviewWidgets{}, fmt.Errorf("getWidgetSummary unmarshal: %w", err)
 		}
+	}
+
+	for i := range byType {
+		row := &byType[i]
+		row.CountsTowardLimit = platform.IsKnownWidgetType(row.Type) && !platform.IsFreeSlotWidgetType(row.Type)
 	}
 
 	return OverviewWidgets{
@@ -278,38 +289,34 @@ func buildAccountLinks() OverviewLinks {
 
 // ─── Assemble ───────────────────────────────────────────────────────
 
-// assembleOverview is the slow path called from the cache-miss branch
-// of HandleGetOverview. Order:
-//
-//  1. Identity + tier — pure context reads, no I/O.
-//  2. Subscription — single DB query.
-//  3. Widgets — single DB query.
-//  4. GDPR — single DB query.
-//
-// Failures in optional sections (subscription, GDPR) degrade gracefully
-// to nil/none rather than failing the whole call. The widgets query is
-// the only one that can hard-fail — without it the summary is
-// meaningless.
+// Subscription and GDPR remain optional. A failed entitlement read must
+// not cache an incorrect limit for an existing account.
 func assembleOverview(ctx context.Context, c *fiber.Ctx, userID string) (*OverviewResponse, error) {
-	identity := buildIdentityFromContext(c)
-	tier := buildTierFromContext(c)
-	subscription := getSubscriptionForOverview(ctx, userID)
-
-	widgets, err := getWidgetSummary(ctx, userID)
+	entitlement, err := platform.UserEntitlementWith(ctx, platform.DBPool, userID)
+	if err != nil {
+		return nil, fmt.Errorf("assembleOverview: entitlements: %w", err)
+	}
+	out := &OverviewResponse{
+		Identity:     buildIdentityFromContext(c),
+		Tier:         buildTierFromContext(c),
+		Entitlements: entitlement,
+		Widgets:      OverviewWidgets{ByType: []OverviewWidgetRow{}},
+		GDPR:         OverviewGDPR{DeletionStatus: "none"},
+		Links:        buildAccountLinks(),
+	}
+	if out.Tier.Current == "free" {
+		out.Tier.Limits.MaxWidgets = &out.Entitlements.FreeWidgetLimit
+	}
+	if platform.DBPool == nil {
+		return out, nil
+	}
+	out.Subscription = getSubscriptionForOverview(ctx, userID)
+	out.Widgets, err = getWidgetSummary(ctx, userID)
 	if err != nil {
 		return nil, fmt.Errorf("assembleOverview: widgets: %w", err)
 	}
-
-	gdpr := getDeletionStatusForOverview(ctx, userID)
-
-	return &OverviewResponse{
-		Identity:     identity,
-		Tier:         tier,
-		Subscription: subscription,
-		Widgets:      widgets,
-		GDPR:         gdpr,
-		Links:        buildAccountLinks(),
-	}, nil
+	out.GDPR = getDeletionStatusForOverview(ctx, userID)
+	return out, nil
 }
 
 // ─── Handler ────────────────────────────────────────────────────────

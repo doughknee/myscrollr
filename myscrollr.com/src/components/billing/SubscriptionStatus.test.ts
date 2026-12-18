@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
-import { billedPrice, cardlessTrialEnd, planName } from './SubscriptionStatus'
+import {
+  billedPrice,
+  cardlessTrialEnd,
+  freeWidgetAllowance,
+  planName,
+} from './SubscriptionStatus'
 import type { SubscriptionStatus } from '@/api/client'
 
 const sub = (over: Partial<SubscriptionStatus>): SubscriptionStatus => ({
@@ -27,6 +32,21 @@ describe('billedPrice', () => {
 
   it('shows no price when the API sent none', () => {
     expect(billedPrice(sub({ plan: 'lifetime', lifetime: true }))).toBeNull()
+  })
+})
+
+describe('freeWidgetAllowance', () => {
+  it("names the account's own Free limit, singular or plural", () => {
+    expect(freeWidgetAllowance(1)).toBe('1 widget')
+    expect(freeWidgetAllowance(2)).toBe('2 widgets')
+    expect(freeWidgetAllowance(3)).toBe('3 widgets')
+  })
+
+  it('reads as 3 when no usable limit is known', () => {
+    expect(freeWidgetAllowance()).toBe('3 widgets')
+    expect(freeWidgetAllowance(undefined)).toBe('3 widgets')
+    expect(freeWidgetAllowance(0)).toBe('3 widgets')
+    expect(freeWidgetAllowance(Number.NaN)).toBe('3 widgets')
   })
 })
 

@@ -145,6 +145,7 @@ func TestPartitionWidgetsForCap(t *testing.T) {
 	}
 	// created_at ASC order, matching GetUserWidgets.
 	channels := []platform.Widget{
+		w("clock", true),
 		w("sports_nfl", true),
 		w("finance_stocks", true),
 		w("news_bbc", false), // user-disabled — passes through untouched
@@ -196,4 +197,13 @@ func equalStrings(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+func TestWidgetLimitMessage(t *testing.T) {
+	for limit, noun := range map[int]string{1: "1 widget", 3: "3 widgets"} {
+		e := TierLimitError{Tier: "free", Field: "widgets", Limit: limit}
+		if got := e.UserFacingMessage(); got != "Your Free plan runs "+noun+" at once. Disable one to add another, or upgrade for more." {
+			t.Errorf("limit %d: %q", limit, got)
+		}
+	}
 }

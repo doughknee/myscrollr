@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/brandon-relentnet/myscrollr/api/internal/ingestread"
 	"github.com/brandon-relentnet/myscrollr/api/internal/platform"
 	"github.com/gofiber/fiber/v2"
+	"github.com/jackc/pgx/v5"
 )
 
 // configOrDefault stores the catalog's DefaultConfig when a create carries no
@@ -40,7 +42,11 @@ func configOrDefault(widgetType string, cfg map[string]interface{}) map[string]i
 // (clock, weather — the catalog's FreeSlot flag) never count either
 // (SCROLLR-282).
 func CountEnabledWidgets(ctx context.Context, logtoSub string) (int, error) {
-	rows, err := platform.DBPool.Query(ctx,
+	return countEnabledWidgetsWith(ctx, platform.DBPool, logtoSub)
+}
+
+func countEnabledWidgetsWith(ctx context.Context, q platform.Querier, logtoSub string) (int, error) {
+	rows, err := q.Query(ctx,
 		`SELECT widget_type FROM user_widgets WHERE logto_sub = $1 AND enabled = true`,
 		logtoSub)
 	if err != nil {
@@ -140,13 +146,53 @@ func watchlistLimit(tier, widgetType string, config, current map[string]any) *Ti
 	return &TierLimitError{Tier: tier, WidgetType: widgetType, Field: "symbols", Limit: *limits.Symbols, Got: n}
 }
 
-type widgetUpdate struct {
-	tier      string
-	oldConfig map[string]any
+// Serialize slot changes even before the account has a preferences row.
+// Billing holds this same key while it prunes after a downgrade.
+func lockWidgetSlots(ctx context.Context, tx pgx.Tx, userID string) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('billing:' || $1, 0))`, userID)
+	return err
+}
+
+type widgetWrite struct {
+	tier         string
+	create       bool
+	enable       bool
+	localWidgets int
+	oldConfig    map[string]any
+}
+
+func (w *widgetWrite) checkSlots(ctx context.Context, tx pgx.Tx, userID, widgetType string) error {
+	if !w.create && !w.enable {
+		return nil
+	}
+	if MaxWidgetsForTier(w.tier) == nil || platform.IsFreeSlotWidgetType(widgetType) {
+		return nil
+	}
+	if !w.create {
+		// An idempotent enable must still succeed at or above the limit.
+		var enabled bool
+		err := tx.QueryRow(ctx, `SELECT enabled FROM user_widgets
+			WHERE logto_sub = $1 AND widget_type = $2 FOR UPDATE`, userID, widgetType).Scan(&enabled)
+		if err != nil || enabled {
+			return err
+		}
+	}
+	e, err := platform.UserEntitlementWith(ctx, tx, userID)
+	if err != nil {
+		return err
+	}
+	count, err := countEnabledWidgetsWith(ctx, tx, userID)
+	if err != nil {
+		return err
+	}
+	if w.localWidgets >= e.FreeWidgetLimit-count {
+		return &TierLimitError{Tier: w.tier, WidgetType: widgetType, Field: "widgets", Limit: e.FreeWidgetLimit, Got: count + w.localWidgets + 1}
+	}
+	return nil
 }
 
 // Save the widget and its polling targets atomically, including quota checks.
-func saveWidget(userID, widgetType string, config map[string]interface{}, update *widgetUpdate, query string, args ...interface{}) (platform.Widget, error) {
+func saveWidget(userID, widgetType string, config map[string]interface{}, write *widgetWrite, query string, args ...interface{}) (platform.Widget, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var widget platform.Widget
@@ -155,17 +201,26 @@ func saveWidget(userID, widgetType string, config map[string]interface{}, update
 		return widget, err
 	}
 	defer tx.Rollback(context.Background())
-	if update != nil && config != nil {
+	// Acquire the slot lock before any widget row or RSS polling locks.
+	if write.create || write.enable || (config != nil && platform.DataSourceForWidget(widgetType) == "rss") {
+		if err := lockWidgetSlots(ctx, tx, userID); err != nil {
+			return widget, err
+		}
+	}
+	if err := write.checkSlots(ctx, tx, userID, widgetType); err != nil {
+		return widget, err
+	}
+	if !write.create && config != nil {
 		// Compare against the latest committed config and hold the row through
 		// the write. A stale edit must not restore a concurrently reduced list.
 		readConfig := `SELECT config FROM user_widgets WHERE logto_sub = $1 AND widget_type = $2`
 		if isWatchlist(widgetType) {
 			readConfig += " FOR UPDATE"
 		}
-		if err := tx.QueryRow(ctx, readConfig, userID, widgetType).Scan(&update.oldConfig); err != nil {
+		if err := tx.QueryRow(ctx, readConfig, userID, widgetType).Scan(&write.oldConfig); err != nil {
 			return widget, err
 		}
-		if limited := watchlistLimit(update.tier, widgetType, config, update.oldConfig); limited != nil {
+		if limited := watchlistLimit(write.tier, widgetType, config, write.oldConfig); limited != nil {
 			return widget, limited
 		}
 	}
@@ -289,36 +344,19 @@ func CreateWidget(c *fiber.Ctx) error {
 		})
 	}
 
-	// Slot gate (widget/slot model, 2026-06-30): block adding a *new*
-	// widget once the user is at their tier's MaxWidgets cap. Existing
-	// over-cap users are grandfathered — we never disable what they
-	// already have, we only block new adds. nil cap = unlimited. A count
-	// error is logged but not fatal: failing open here is safer than
-	// blocking a legitimate add on a transient DB blip.
-	if max := MaxWidgetsForTier(tier); max != nil {
-		if count, err := CountEnabledWidgets(context.Background(), userID); err != nil {
-			log.Printf("[Widgets] slot count failed for %s: %v", userID, err)
-		} else {
-			// Every widget except the FreeSlot ones counts. Utility widgets live
-			// client-side (preferences), so add the client-reported count to
-			// the DB widget count.
-			used := count + req.LocalWidgets
-			if used >= *max {
-				tle := &TierLimitError{Tier: tier, WidgetType: req.WidgetType, Field: "widgets", Limit: *max, Got: used + 1}
-				log.Printf("[Widgets] slot limit reached for %s: %d/%d (incl %d local)", userID, used, *max, req.LocalWidgets)
-				return c.Status(fiber.StatusForbidden).JSON(tierLimitErrorResponse(tle))
-			}
-		}
-	}
-
+	write := widgetWrite{tier: tier, create: true, localWidgets: req.LocalWidgets}
 	configJSON, _ := json.Marshal(req.Config)
 
-	ch, err := saveWidget(userID, req.WidgetType, req.Config, nil, `
+	ch, err := saveWidget(userID, req.WidgetType, req.Config, &write, `
 		INSERT INTO user_widgets (logto_sub, widget_type, config)
 		VALUES ($1, $2, $3)
 		RETURNING id, logto_sub, widget_type, enabled, ticker_enabled, config, created_at, updated_at
 	`, userID, req.WidgetType, configJSON)
 	if err != nil {
+		var limit *TierLimitError
+		if errors.As(err, &limit) {
+			return c.Status(fiber.StatusForbidden).JSON(tierLimitErrorResponse(limit))
+		}
 		var limited *ingestread.RSSWriteError
 		if errors.As(err, &limited) {
 			return rssWriteFailure(c, userID, limited)
@@ -446,32 +484,6 @@ func UpdateWidget(c *fiber.Ctx) error {
 		}
 	}
 
-	// Gate RE-ENABLING against the widget-slot cap, exactly like
-	// CreateWidget gates new adds. Without this the cap is a one-way door:
-	// disable a widget, add a new one in the freed slot, re-enable the old
-	// one ungated — repeat past any tier limit (and past a Stripe-downgrade
-	// prune). Enabling an already-enabled widget stays a no-op passthrough.
-	tier := platform.TierFromRoles(platform.GetUserRoles(c))
-	if req.Enabled != nil && *req.Enabled {
-		if max := MaxWidgetsForTier(tier); max != nil {
-			var currentlyEnabled bool
-			err := platform.DBPool.QueryRow(context.Background(), `
-				SELECT enabled FROM user_widgets WHERE logto_sub = $1 AND widget_type = $2
-			`, userID, widgetType).Scan(&currentlyEnabled)
-			// Row-lookup errors fall through: a missing row 404s on the
-			// UPDATE below, and transient errors fail open like CreateWidget.
-			if err == nil && !currentlyEnabled {
-				if count, err := CountEnabledWidgets(context.Background(), userID); err != nil {
-					log.Printf("[Widgets] slot count failed for %s: %v", userID, err)
-				} else if used := count + req.LocalWidgets; used >= *max {
-					tle := &TierLimitError{Tier: tier, WidgetType: widgetType, Field: "widgets", Limit: *max, Got: used + 1}
-					log.Printf("[Widgets] slot limit blocks re-enable for %s: %d/%d (incl %d local)", userID, used, *max, req.LocalWidgets)
-					return c.Status(fiber.StatusForbidden).JSON(tierLimitErrorResponse(tle))
-				}
-			}
-		}
-	}
-
 	// Build dynamic UPDATE query
 	setClauses := []string{"updated_at = now()"}
 	args := []interface{}{userID, widgetType}
@@ -507,8 +519,12 @@ func UpdateWidget(c *fiber.Ctx) error {
 		RETURNING id, logto_sub, widget_type, enabled, ticker_enabled, config, created_at, updated_at
 	`, strings.Join(setClauses, ", "))
 
-	update := widgetUpdate{tier: tier}
-	ch, err := saveWidget(userID, widgetType, req.Config, &update, query, args...)
+	write := widgetWrite{
+		tier:         platform.TierFromRoles(platform.GetUserRoles(c)),
+		enable:       req.Enabled != nil && *req.Enabled,
+		localWidgets: req.LocalWidgets,
+	}
+	ch, err := saveWidget(userID, widgetType, req.Config, &write, query, args...)
 	if err != nil {
 		var limit *TierLimitError
 		if errors.As(err, &limit) {
@@ -539,7 +555,7 @@ func UpdateWidget(c *fiber.Ctx) error {
 	events.NotifyTopicSubscriptionChange(userID)
 
 	// Fire the "updated" lifecycle hook (in-process for local sources)
-	callWidgetLifecycle(ctx, widgetType, "updated", userID, ch.Config, update.oldConfig, nil)
+	callWidgetLifecycle(ctx, widgetType, "updated", userID, ch.Config, write.oldConfig, nil)
 
 	// Invalidate dashboard cache so next poll gets fresh data
 	platform.InvalidateDashboardCache(userID)
@@ -632,16 +648,19 @@ func PruneWidgetsForTier(ctx context.Context, logtoSub, tier string) error {
 // connection: a billing lock holder passes the connection holding the lock,
 // so it never waits on a second pooled one.
 func PruneWidgetsForTierWith(ctx context.Context, q platform.Querier, logtoSub, tier string) error {
-	max := MaxWidgetsForTier(tier)
-	if max == nil {
+	if MaxWidgetsForTier(tier) == nil {
 		return nil // unlimited slots — nothing to prune
+	}
+	e, err := platform.UserEntitlementWith(ctx, q, logtoSub)
+	if err != nil {
+		return fmt.Errorf("read widget limit: %w", err)
 	}
 	widgets, err := platform.GetUserWidgetsWith(ctx, q, logtoSub) // ordered created_at ASC
 	if err != nil {
 		log.Printf("[Prune] Failed to list widgets for %s: %v", logtoSub, err)
 		return fmt.Errorf("list widgets: %w", err)
 	}
-	_, pruned := partitionWidgetsForCap(widgets, *max)
+	_, pruned := partitionWidgetsForCap(widgets, e.FreeWidgetLimit)
 	if len(pruned) == 0 {
 		return nil
 	}
@@ -659,7 +678,7 @@ func PruneWidgetsForTierWith(ctx context.Context, q platform.Querier, logtoSub, 
 			}
 			continue
 		}
-		log.Printf("[Prune] Disabled %s/%s: tier %s allows %d widget slots", logtoSub, ch.WidgetType, tier, *max)
+		log.Printf("[Prune] Disabled %s/%s: tier %s allows %d widget slots", logtoSub, ch.WidgetType, tier, e.FreeWidgetLimit)
 	}
 
 	// Rebuild SSE topics on every replica holding a connection for this
@@ -677,7 +696,7 @@ func PruneWidgetsForTierWith(ctx context.Context, q platform.Querier, logtoSub, 
 // against the cap and is left alone — it is not a slot to reclaim.
 func partitionWidgetsForCap(widgets []platform.Widget, max int) (kept, pruned []platform.Widget) {
 	for _, ch := range widgets {
-		if !ch.Enabled || !platform.IsKnownWidgetType(ch.WidgetType) {
+		if !ch.Enabled || !platform.IsKnownWidgetType(ch.WidgetType) || platform.IsFreeSlotWidgetType(ch.WidgetType) {
 			continue
 		}
 		if len(kept) < max {
@@ -687,4 +706,126 @@ func partitionWidgetsForCap(widgets []platform.Widget, max int) (kept, pruned []
 		}
 	}
 	return kept, pruned
+}
+
+type keepWidgetsResponse struct {
+	platform.FoundingEntitlement
+	Kept     []string `json:"kept"`
+	Disabled []string `json:"disabled"`
+}
+
+var errMissingWidget = errors.New("One or more selected widgets are not on your account")
+
+// KeepWidgets applies the entire selection or leaves all rows unchanged.
+func KeepWidgets(c *fiber.Ctx) error {
+	userID := platform.GetUserID(c)
+	if userID == "" {
+		return c.Status(fiber.StatusUnauthorized).JSON(platform.ErrorResponse{Status: "unauthorized", Error: "Authentication required"})
+	}
+	var req struct {
+		Keep []string `json:"keep"`
+	}
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(platform.ErrorResponse{Status: "error", Error: "Invalid request body"})
+	}
+	var keep []string
+	seen := make(map[string]bool)
+	for _, raw := range req.Keep {
+		id := strings.TrimSpace(raw)
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		keep = append(keep, id)
+	}
+	if len(keep) == 0 || (len(keep) == 1 && keep[0] == "") {
+		return c.Status(fiber.StatusBadRequest).JSON(platform.ErrorResponse{Status: "error", Error: "Select at least 1 widget to keep active"})
+	}
+
+	for _, id := range keep {
+		if !platform.IsKnownWidgetType(id) || platform.IsUtilityWidgetType(id) {
+			return c.Status(fiber.StatusBadRequest).JSON(platform.ErrorResponse{Status: "error", Error: "Select a valid server-side widget"})
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(c.UserContext(), 10*time.Second)
+	defer cancel()
+	tier := platform.TierFromRoles(platform.GetUserRoles(c))
+	var result keepWidgetsResponse
+	err := pgx.BeginFunc(ctx, platform.DBPool, func(tx pgx.Tx) error {
+		var err error
+		result, err = keepWidgets(ctx, tx, userID, tier, keep)
+		return err
+	})
+	if err != nil {
+		var limit *TierLimitError
+		switch {
+		case errors.As(err, &limit):
+			return c.Status(fiber.StatusForbidden).JSON(tierLimitErrorResponse(limit))
+		case errors.Is(err, errMissingWidget):
+			return c.Status(fiber.StatusBadRequest).JSON(platform.ErrorResponse{Status: "error", Error: err.Error()})
+		default:
+			log.Printf("[Widgets] keep failed: %v", err)
+			return c.Status(fiber.StatusInternalServerError).JSON(platform.ErrorResponse{Status: "error", Error: "Failed to update widgets"})
+		}
+	}
+	if platform.Rdb != nil {
+		events.NotifyTopicSubscriptionChange(userID)
+		platform.InvalidateDashboardCache(userID)
+		platform.InvalidateOverviewCache(c.UserContext(), userID)
+	}
+	return c.JSON(result)
+}
+
+func keepWidgets(ctx context.Context, tx pgx.Tx, userID, tier string, keep []string) (keepWidgetsResponse, error) {
+	result := keepWidgetsResponse{Kept: keep, Disabled: []string{}}
+	if err := lockWidgetSlots(ctx, tx, userID); err != nil {
+		return result, err
+	}
+	e, err := platform.UserEntitlementWith(ctx, tx, userID)
+	if err != nil {
+		return result, err
+	}
+	result.FoundingEntitlement = e
+	count := 0
+	for _, id := range keep {
+		if !platform.IsFreeSlotWidgetType(id) {
+			count++
+		}
+	}
+	if MaxWidgetsForTier(tier) != nil && count > e.FreeWidgetLimit {
+		return result, &TierLimitError{Tier: tier, Field: "widgets", Limit: e.FreeWidgetLimit, Got: count}
+	}
+
+	// Every selected type is unique. A short update means at least one
+	// selection was missing, so roll back before disabling anything else.
+	tag, err := tx.Exec(ctx, `UPDATE user_widgets SET enabled = true, updated_at = now()
+		WHERE logto_sub = $1 AND widget_type = ANY($2::text[])`, userID, keep)
+	if err != nil {
+		return result, err
+	}
+	if tag.RowsAffected() != int64(len(keep)) {
+		return result, errMissingWidget
+	}
+	exempt := slices.Clone(keep)
+	for _, def := range platform.Catalog() {
+		if def.FreeSlot {
+			exempt = append(exempt, def.ID)
+		}
+	}
+	rows, err := tx.Query(ctx, `UPDATE user_widgets SET enabled = false, updated_at = now()
+		WHERE logto_sub = $1 AND enabled = true AND widget_type <> ALL($2::text[]) RETURNING widget_type`, userID, exempt)
+	if err != nil {
+		return result, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return result, err
+		}
+		result.Disabled = append(result.Disabled, id)
+	}
+	slices.Sort(result.Disabled)
+	return result, rows.Err()
 }
