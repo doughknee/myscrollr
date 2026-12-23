@@ -31,6 +31,26 @@ var errPostHogDeletionPending = errors.New("PostHog deletion is pending")
 var postHogLogtoUser = GetLogtoUser
 var postHogCaptureDesktopEvent = capturePostHogEvent
 
+// Cohort tagging is optional. A failed read must not label a founder as
+// standard or prevent an otherwise eligible event from reaching PostHog.
+func postHogEntitlement(ctx context.Context, userID string) *platform.FoundingEntitlement {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	entitlement, err := platform.UserEntitlementWith(ctx, platform.DBPool, userID)
+	if err != nil {
+		log.Printf("[PostHog Analytics] read entitlement: %v", err)
+		return nil
+	}
+	return &entitlement
+}
+
+func addPostHogEntitlement(properties map[string]any, entitlement *platform.FoundingEntitlement) {
+	if entitlement != nil {
+		properties["plan_cohort"] = entitlement.PlanCohort
+		properties["free_widget_limit"] = entitlement.FreeWidgetLimit
+	}
+}
+
 func HandleVerifyRecentWebsiteSignup(c *fiber.Ctx) error {
 	userID := platform.GetUserID(c)
 	if userID == "" {
@@ -40,18 +60,21 @@ func HandleVerifyRecentWebsiteSignup(c *fiber.Ctx) error {
 	if err != nil || user == nil || os.Getenv("POSTHOG_DISTINCT_ID_SALT") == "" {
 		return c.JSON(fiber.Map{"eligible": false, "verified": false})
 	}
-	staff, err := postHogStaff(context.Background(), userID, user.PrimaryEmail)
+	ctx := c.UserContext()
+	staff, err := postHogStaff(ctx, userID, user.PrimaryEmail)
 	if err != nil {
 		return c.JSON(fiber.Map{"eligible": false, "verified": false})
 	}
 	if staff || postHogActorExcluded(userID) {
 		return c.JSON(fiber.Map{"eligible": false, "verified": false})
 	}
-	return c.JSON(fiber.Map{
+	result := fiber.Map{
 		"eligible":              true,
 		"verified":              recentWebsiteSignup(*user, time.Now().UTC()),
 		"analytics_distinct_id": postHogDistinctID(userID),
-	})
+	}
+	addPostHogEntitlement(result, postHogEntitlement(ctx, userID))
+	return c.JSON(result)
 }
 
 func recentWebsiteSignup(user LogtoUser, now time.Time) bool {
@@ -100,11 +123,12 @@ func postHogDesktopStaff(ctx context.Context, userID, emailHint string) (bool, e
 type postHogDesktopEvent struct {
 	Event   string `json:"event"`
 	Feature string `json:"feature,omitempty"`
-	// Internal and AppVersion are server-derived, never taken from the body.
+	// These fields are server-derived, never taken from the body.
 	// AppVersion is the desktop build parsed out of the User-Agent, and stays
 	// empty when the request did not come from a recognised Scrollr client.
-	Internal   bool   `json:"-"`
-	AppVersion string `json:"-"`
+	Internal    bool                          `json:"-"`
+	AppVersion  string                        `json:"-"`
+	Entitlement *platform.FoundingEntitlement `json:"-"`
 }
 
 func loadPostHogAnalyticsExport(ctx context.Context, userID string) (map[string]any, error) {
@@ -343,6 +367,7 @@ func HandlePostHogDesktopEvent(c *fiber.Ctx) error {
 		// mirror sends at most one running event per account and UTC day.
 		event.Event = "desktop_app_running"
 	}
+	event.Entitlement = postHogEntitlement(ctx, userID)
 	if err := postHogCaptureDesktopEvent(userID, event); err != nil {
 		log.Printf("[PostHog Analytics] capture failed: %v", err)
 		return c.Status(fiber.StatusBadGateway).JSON(platform.ErrorResponse{Status: "error", Error: "Could not deliver analytics event"})
@@ -414,6 +439,7 @@ func capturePostHogEvent(userID string, event postHogDesktopEvent) error {
 	if event.Feature != "" {
 		properties["feature"] = event.Feature
 	}
+	addPostHogEntitlement(properties, event.Entitlement)
 	payload := map[string]any{
 		"api_key":    os.Getenv("POSTHOG_PROJECT_KEY"),
 		"event":      event.Event,

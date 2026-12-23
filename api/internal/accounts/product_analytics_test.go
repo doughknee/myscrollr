@@ -52,6 +52,9 @@ func TestPostHogDesktopEventAllowlist(t *testing.T) {
 		{"unknown event", `{"event":"clicked_everything"}`, false},
 		{"content", `{"event":"desktop_feature_configured","feature":"AAPL"}`, false},
 		{"expanded", `{"event":"desktop_app_opened","url":"https://private.example"}`, false},
+		{"client cohort", `{"event":"desktop_app_opened","plan_cohort":"founding_1000"}`, false},
+		{"client limit", `{"event":"desktop_app_opened","free_widget_limit":3}`, false},
+		{"client entitlement", `{"event":"desktop_app_opened","entitlement":{}}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := decodePostHogDesktopEvent([]byte(tc.body))
@@ -59,6 +62,19 @@ func TestPostHogDesktopEventAllowlist(t *testing.T) {
 				t.Fatalf("decode error = %v, ok=%v", err, tc.ok)
 			}
 		})
+	}
+}
+
+func TestPostHogEntitlementProperties(t *testing.T) {
+	properties := map[string]any{"surface": "desktop"}
+	addPostHogEntitlement(properties, nil)
+	if len(properties) != 1 {
+		t.Fatalf("missing entitlement added properties: %v", properties)
+	}
+	addPostHogEntitlement(properties, &platform.FoundingEntitlement{PlanCohort: "founding_1000", FreeWidgetLimit: 3})
+	want := map[string]any{"surface": "desktop", "plan_cohort": "founding_1000", "free_widget_limit": 3}
+	if !reflect.DeepEqual(properties, want) {
+		t.Fatalf("properties = %v, want %v", properties, want)
 	}
 }
 
@@ -188,7 +204,7 @@ func TestPostHogDesktopEventsMarkInternalUsersAndExcludeTheirPresence(t *testing
 	}
 }
 
-func TestPostHogDesktopEventCarriesTheClientVersion(t *testing.T) {
+func TestPostHogDesktopEventCarriesClientVersionAndEntitlement(t *testing.T) {
 	resetProductAnalytics(t)
 	t.Setenv("POSTHOG_CAPTURE_ENABLED", "true")
 	t.Setenv("POSTHOG_PROJECT_KEY", "project-key")
@@ -199,6 +215,9 @@ func TestPostHogDesktopEventCarriesTheClientVersion(t *testing.T) {
 	t.Setenv("POSTHOG_API_HOST", "https://example.test")
 	t.Setenv("POSTHOG_EXCLUDED_LOGTO_SUBS", "")
 	const sub = "posthog-version-user"
+	testsupport.MustExec(t, `INSERT INTO user_preferences (logto_sub, canonical_email, plan_cohort, free_widget_limit)
+		VALUES ($1, 'posthog-version-user@example.test', 'founding_1000', 3)`, sub)
+	t.Cleanup(func() { testsupport.MustExec(t, `DELETE FROM user_preferences WHERE logto_sub = $1`, sub) })
 	previousLogto := postHogLogtoUser
 	postHogLogtoUser = func(id string) (*LogtoUser, error) {
 		return &LogtoUser{ID: id, PrimaryEmail: id + "@example.test"}, nil
@@ -206,6 +225,9 @@ func TestPostHogDesktopEventCarriesTheClientVersion(t *testing.T) {
 	previousCapture := postHogCaptureDesktopEvent
 	captured := []string{}
 	postHogCaptureDesktopEvent = func(_ string, event postHogDesktopEvent) error {
+		if event.Entitlement == nil || event.Entitlement.PlanCohort != "founding_1000" || event.Entitlement.FreeWidgetLimit != 3 {
+			t.Errorf("desktop entitlement = %+v, want founding_1000 with 3", event.Entitlement)
+		}
 		captured = append(captured, event.AppVersion)
 		return nil
 	}
@@ -276,6 +298,7 @@ func TestRecentWebsiteSignupRequiresFreshMatchingLogtoAccount(t *testing.T) {
 
 func TestWebsiteAnalyticsContextReturnsOnlyEligiblePseudonym(t *testing.T) {
 	resetProductAnalytics(t)
+	t.Setenv("STANDARD_FREE_WIDGET_LIMIT", "2")
 	t.Setenv("LOGTO_WEB_APP_ID", "website-app")
 	t.Setenv("POSTHOG_DISTINCT_ID_SALT", "test-salt")
 	t.Setenv("POSTHOG_EXCLUDED_LOGTO_SUBS", "test-user")
@@ -296,6 +319,7 @@ func TestWebsiteAnalyticsContextReturnsOnlyEligiblePseudonym(t *testing.T) {
 	for _, sub := range []string{"staff-user", "test-user"} {
 		resp := analyticsRequest(t, app, http.MethodPost, "/verify-website-signup", sub, "")
 		var result struct {
+			*platform.FoundingEntitlement
 			Eligible   bool   `json:"eligible"`
 			Verified   bool   `json:"verified"`
 			DistinctID string `json:"analytics_distinct_id"`
@@ -303,12 +327,13 @@ func TestWebsiteAnalyticsContextReturnsOnlyEligiblePseudonym(t *testing.T) {
 		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 			t.Fatal(err)
 		}
-		if result.Eligible || result.Verified || result.DistinctID != "" {
+		if result.Eligible || result.Verified || result.DistinctID != "" || result.FoundingEntitlement != nil {
 			t.Fatalf("excluded actor %q received analytics context: %#v", sub, result)
 		}
 	}
 	resp := analyticsRequest(t, app, http.MethodPost, "/verify-website-signup", "customer-user", "")
 	var result struct {
+		platform.FoundingEntitlement
 		Eligible   bool   `json:"eligible"`
 		Verified   bool   `json:"verified"`
 		DistinctID string `json:"analytics_distinct_id"`
@@ -318,6 +343,9 @@ func TestWebsiteAnalyticsContextReturnsOnlyEligiblePseudonym(t *testing.T) {
 	}
 	if !result.Eligible || !result.Verified || result.DistinctID != postHogDistinctID("customer-user") {
 		t.Fatalf("customer analytics context = %#v", result)
+	}
+	if result.PlanCohort != "standard_v2" || result.FreeWidgetLimit != 2 {
+		t.Fatalf("new signup entitlement = %+v", result.FoundingEntitlement)
 	}
 }
 

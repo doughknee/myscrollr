@@ -12,7 +12,7 @@ import {
   useLocation,
   useNavigate,
 } from "@tanstack/react-router";
-import { useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { applyPinToggle } from "../hooks/usePinSubject";
@@ -37,6 +37,10 @@ import { AnimatePresence } from "motion/react";
 // Shell components
 import { IS_MACOS } from "../components/WindowControls";
 import Sidebar from "../components/Sidebar";
+import FoundingDowngradeModal from "../components/FoundingDowngradeModal";
+import { billableWidgets } from "../components/SlotMeter";
+import { resolveFreeWidgetLimit } from "../tierLimits";
+import { shouldRetryQuery } from "../query";
 import {
   BarChassisProvider,
   BarChassisSlot,
@@ -50,11 +54,13 @@ import AuthGate from "../components/onboarding/AuthGate";
 
 // Registries
 import { getAllDataWidgets } from "../datawidgets/registry";
-import { catalogItemById, widgetLogoUrl, isUtilityWidget } from "../marketplace";
+import {
+  canonicalOrder, catalogItemById, catalogWidgets, isFreeSlotWidget, isUtilityWidget,
+  slotWidgetCount, widgetLogoUrl,
+} from "../marketplace";
 import { API_BASE, DEMO } from "../config";
 import { getAllWidgets } from "../widgets/registry";
 import { useGitHubAutoPick } from "../widgets/github/useAutoPick";
-import { canonicalOrder } from "../marketplace";
 
 // Data
 import {
@@ -69,6 +75,7 @@ import {
   loadPref,
   savePref,
   loadPrefs,
+  disableWidget,
   savePrefs,
   reconcileSidebarOrder,
   resolveThemeMode,
@@ -82,7 +89,10 @@ import { applyPagesIntro } from "../lib/pagesIntro";
 import { hydrateProductAnalyticsConsent } from "../lib/productAnalyticsConsent";
 
 // Types
-import type { DataWidgetRow, SubscriptionInfo } from "../api/client";
+import type { DataWidgetRow, FoundingEntitlement, PlanCohort, SubscriptionInfo } from "../api/client";
+import type { SubscriptionTier } from "../auth";
+import type { DashboardResponse } from "../types";
+import type { UserPreferences } from "../types/api.generated";
 
 // Hooks
 import { useTheme } from "../hooks/useTheme";
@@ -97,6 +107,8 @@ import { useTauriListener } from "../hooks/useTauriListener";
 import { useNavHistory } from "../hooks/useNavHistory";
 import { useStartupUpdateCheck } from "../hooks/useStartupUpdateCheck";
 import {
+  claimFoundingSlot,
+  dataWidgetsApi,
   fetchSubscription,
   getPostHogAnalyticsConsent,
   ApiError,
@@ -203,7 +215,7 @@ function BillingBanner({
   tone: keyof typeof BANNER_TONES;
   cta: string;
   onCta: () => void;
-  onDismiss: () => void;
+  onDismiss?: () => void;
   children: React.ReactNode;
 }) {
   const t = BANNER_TONES[tone];
@@ -217,15 +229,205 @@ function BillingBanner({
         >
           {cta}
         </button>
-        <button
-          onClick={onDismiss}
-          className="text-xs text-fg-4 hover:text-fg-3 "
-          aria-label="Dismiss"
-        >
-          Dismiss
-        </button>
+        {onDismiss && (
+          <button
+            onClick={onDismiss}
+            className="text-xs text-fg-4 hover:text-fg-3 "
+            aria-label="Dismiss"
+          >
+            Dismiss
+          </button>
+        )}
       </div>
     </div>
+  );
+}
+
+// The legacy dashboard view omits these wire fields. Saved snapshots and
+// older servers may genuinely lack them.
+type PlanPreferences = DashboardResponse["preferences"] &
+  Partial<Pick<UserPreferences, "plan_cohort" | "free_widget_limit">>;
+
+type WidgetSelection = Awaited<ReturnType<typeof dataWidgetsApi.keep>>;
+
+function refreshPlanQueries(
+  client: QueryClient,
+  entitlement: FoundingEntitlement | WidgetSelection,
+) {
+  // Cancel pre-write requests before merging the confirmed changes. A
+  // claim doesn't refresh the widget list, especially on a cold start.
+  const keys = [queryKeys.dashboard, queryKeys.userOverview];
+  for (const queryKey of keys) void client.cancelQueries({ queryKey });
+  const updatedAt = client.getQueryState(queryKeys.dashboard)?.dataUpdatedAt;
+  const { plan_cohort, free_widget_limit } = entitlement;
+  client.setQueryData<DashboardResponse>(queryKeys.dashboard, (old) => {
+    if (!old) return undefined;
+    const preferences = old.preferences && { ...old.preferences, plan_cohort, free_widget_limit };
+    const widgets = "kept" in entitlement ? old.widgets?.map((row) => {
+      if (entitlement.disabled.includes(row.widget_type)) return { ...row, enabled: false };
+      if (entitlement.kept.includes(row.widget_type)) return { ...row, enabled: true };
+      return row;
+    }) : old.widgets;
+    return { ...old, preferences, widgets };
+  }, { updatedAt });
+  for (const queryKey of keys) void client.invalidateQueries({ queryKey });
+}
+
+/** Never hold up the shell. Only defer the picker so a newly claimed
+ *  Founding member isn't asked to switch off widgets they can keep. */
+export function useFoundingClaim(authenticated: boolean) {
+  const client = useQueryClient();
+  // undefined while pending, null when the best-effort claim failed.
+  const [claimedEntitlement, setClaimedEntitlement] = useState<FoundingEntitlement | null>();
+  useEffect(() => {
+    if (!authenticated) {
+      setClaimedEntitlement(undefined);
+      return;
+    }
+    let cancelled = false;
+    async function claim(attempt = 0) {
+      let result;
+      try {
+        result = await claimFoundingSlot();
+      } catch (error) {
+        if (cancelled) return;
+        const timedOut = error instanceof ApiError && error.status === 408;
+        if (attempt === 0 && (timedOut || shouldRetryQuery(attempt, error))) {
+          timer = window.setTimeout(() => void claim(1), 1000);
+          return;
+        }
+      }
+      if (cancelled) return;
+      const cached = client.getQueryData<{ preferences?: PlanPreferences }>(queryKeys.dashboard);
+      if (result && (cached?.preferences?.plan_cohort !== result.plan_cohort ||
+          cached?.preferences?.free_widget_limit !== result.free_widget_limit)) {
+        refreshPlanQueries(client, result);
+      }
+      setClaimedEntitlement(result ?? null);
+    }
+    // Defer the POST past StrictMode's setup/cleanup replay.
+    let timer = window.setTimeout(() => void claim(), 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [authenticated, client]);
+  return { claimedEntitlement, settled: claimedEntitlement !== undefined, setClaimedEntitlement };
+}
+
+export function useFoundingPlan(
+  authenticated: boolean,
+  tier: SubscriptionTier,
+  dashboardQuery: { data?: DashboardResponse; dataUpdatedAt: number },
+  enabledWidgets: string[],
+  catalogVersion: string,
+) {
+  const { claimedEntitlement, settled, setClaimedEntitlement } = useFoundingClaim(authenticated);
+  const { data, dataUpdatedAt } = dashboardQuery;
+  const accountPrefs: PlanPreferences | undefined = authenticated ? data?.preferences : undefined;
+  const entitlement = authenticated ? claimedEntitlement ?? accountPrefs : undefined;
+  const cohort = entitlement?.plan_cohort;
+  const planCohort: PlanCohort | undefined =
+    cohort === "founding_1000" || cohort === "standard_v2" ? cohort : undefined;
+  const freeWidgetLimit = resolveFreeWidgetLimit(planCohort, entitlement?.free_widget_limit);
+  // Require an explicit server-supplied plan_cohort before opening the
+  // downgrade picker so legacy servers (or fixtures without cohort fields)
+  // never trigger a modal against a server that lacks /users/me/widgets/keep.
+  const canChoose = authenticated && tier === "free" && settled && !!accountPrefs && !!planCohort && dataUpdatedAt > 0;
+  const activeWidgets = useMemo(() => {
+    if (!canChoose) return null;
+    const server = billableWidgets(data?.widgets ?? []);
+    if (server.length + slotWidgetCount(enabledWidgets) <= freeWidgetLimit) return null;
+    const local = enabledWidgets.filter((id) => !isFreeSlotWidget(id)).map((id) => ({
+      id,
+      name: catalogWidgets().find((entry) => entry.id === id)?.name || id,
+      category: "Utilities",
+    }));
+    return [...server, ...local];
+  }, [canChoose, data?.widgets, enabledWidgets, freeWidgetLimit, catalogVersion]);
+
+  return { planCohort, freeWidgetLimit, activeWidgets, setClaimedEntitlement };
+}
+
+/** Mounted only while the same set of enabled widgets is over budget. */
+export function DowngradePrompt({
+  activeWidgets, planCohort, freeWidgetLimit, prefs, onPrefsChange, onEntitlementChange, onResubscribe,
+}: {
+  activeWidgets: ReturnType<typeof billableWidgets>;
+  planCohort: PlanCohort;
+  freeWidgetLimit: number;
+  prefs: AppPreferences;
+  onPrefsChange: (next: AppPreferences) => void;
+  onEntitlementChange: (entitlement: FoundingEntitlement) => void;
+  onResubscribe: () => void;
+}) {
+  const client = useQueryClient();
+  const [open, setOpen] = useState(true);
+  const keep = useMutation({
+    mutationFn: async (ids: string[]): Promise<WidgetSelection> => {
+      const local = new Set(prefs.widgets.enabledWidgets);
+      const keptServerIds = ids.filter((id) => !local.has(id));
+      if (keptServerIds.length) return dataWidgetsApi.keep(keptServerIds);
+
+      // /keep requires a nonempty server selection. Local-only choices
+      // leave all counted server rows switched off, with their config intact.
+      const disabled = activeWidgets.map((w) => w.id).filter((id) => !local.has(id));
+      let mutated = false;
+      try {
+        for (const id of disabled) {
+          await dataWidgetsApi.update(id, { enabled: false });
+          mutated = true;
+        }
+      } catch (err) {
+        // Refresh cached dashboard state only if an earlier disable landed on
+        // the server before this failure.
+        if (mutated) void client.invalidateQueries({ queryKey: queryKeys.dashboard });
+        throw err;
+      }
+      return { kept: [], disabled, plan_cohort: planCohort, free_widget_limit: freeWidgetLimit };
+    },
+    // Even offline, surface a failed save so the dialog stays dismissible.
+    networkMode: "always",
+    onSuccess: (result, ids) => {
+      // Commit local changes only after the server accepted the selection.
+      const next = prefs.widgets.enabledWidgets.reduce(
+        (current, id) => ids.includes(id) || isFreeSlotWidget(id) ? current : disableWidget(current, id),
+        prefs,
+      );
+      if (next !== prefs) onPrefsChange(next);
+      onEntitlementChange({ plan_cohort: result.plan_cohort, free_widget_limit: result.free_widget_limit });
+      refreshPlanQueries(client, result);
+      toast.success("Your widget selection is saved.");
+    },
+  });
+
+  if (keep.isSuccess) return null;
+  if (!open) {
+    return (
+      <BillingBanner tone="warn" cta="Choose widgets" onCta={() => setOpen(true)}>
+        Free includes {freeWidgetLimit} active widget{freeWidgetLimit === 1 ? "" : "s"}. Choose which to keep.
+      </BillingBanner>
+    );
+  }
+  const dismiss = () => {
+    keep.reset();
+    setOpen(false);
+  };
+  return (
+    <FoundingDowngradeModal
+      open
+      activeWidgets={activeWidgets}
+      planCohort={planCohort}
+      freeWidgetLimit={freeWidgetLimit}
+      busy={keep.isPending}
+      error={keep.isError ? "Couldn’t save your selection. Please try again." : null}
+      onConfirmKeep={(ids) => keep.mutate(ids)}
+      onClose={dismiss}
+      onResubscribe={() => {
+        dismiss();
+        onResubscribe();
+      }}
+    />
   );
 }
 
@@ -274,6 +476,9 @@ function RootLayout() {
   // ── Dashboard data (TanStack Query) ─────────────────────────
   const dashboardQuery = useShellDashboard(auth.tier, prefs.ticker.showTicker);
   const dashboard = dashboardQuery.data;
+  const { planCohort, freeWidgetLimit, activeWidgets, setClaimedEntitlement } = useFoundingPlan(
+    auth.authenticated, auth.tier, dashboardQuery, enabledWidgets, catalogVersion,
+  );
   const dashState = dashboardState(dashboardQuery);
   // Data on screen, last refresh failed: the data stays (SCROLLR-448), and
   // the banner below says how old it is. Hidden by Dismiss until it recovers.
@@ -922,6 +1127,7 @@ function RootLayout() {
   // ── Keyboard shortcuts ──────────────────────────────────────
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
+      if (document.querySelector('dialog[data-blocks-shortcuts="true"]')) return;
       // Ctrl+, → open settings
       if ((e.ctrlKey || e.metaKey) && e.key === ",") {
         e.preventDefault();
@@ -1018,6 +1224,8 @@ function RootLayout() {
       analyticsStatus,
       onRetryAnalytics,
       tier: auth.tier,
+      planCohort,
+      freeWidgetLimit,
       subscriptionInfo,
       refreshEntitlement: refreshSubscription,
       onNavigateToUplink: handleNavigateToUplink,
@@ -1031,6 +1239,7 @@ function RootLayout() {
     }),
     [
       prefs, persistPrefs, auth.authenticated, auth.tier, subscriptionInfo,
+      planCohort, freeWidgetLimit,
       refreshSubscription, handleNavigateToUplink, auth.handleLogin, auth.handleLogout, autostartOn, handleAutostartChange,
       appVersion, allDataWidgetManifests, allWidgets,
       analyticsStatus, onRetryAnalytics,
@@ -1109,6 +1318,7 @@ function RootLayout() {
               isFeed={route.isFeed}
               activeItem={route.activeItem}
               tier={auth.tier}
+              freeWidgetLimit={freeWidgetLimit}
               trialEligible={subscriptionInfo?.trial_eligible === true}
               offerUplink={uplinkState(auth.tier, subscriptionInfo) !== "member"}
               deliveryMode={deliveryMode}
@@ -1222,6 +1432,19 @@ function RootLayout() {
                 }
                 return null;
               })()}
+
+              {activeWidgets && (
+                <DowngradePrompt
+                  key={JSON.stringify([planCohort, freeWidgetLimit, activeWidgets.map((w) => w.id).sort()])}
+                  activeWidgets={activeWidgets}
+                  planCohort={planCohort ?? "standard_v2"}
+                  freeWidgetLimit={freeWidgetLimit}
+                  prefs={prefs}
+                  onPrefsChange={persistPrefs}
+                  onEntitlementChange={setClaimedEntitlement}
+                  onResubscribe={handleNavigateToUplink}
+                />
+              )}
 
               {/* Persistent widget-bar chassis: the bar SHELL mounts here,
                   above the routed page, so source swaps can never animate

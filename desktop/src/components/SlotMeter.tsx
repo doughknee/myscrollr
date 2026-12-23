@@ -12,7 +12,10 @@ import { useMemo } from "react";
 import clsx from "clsx";
 import { useShell, useShellData } from "../shell-context";
 import { getMaxWidgets } from "../tierLimits";
-import { slotWidgetCount } from "../marketplace";
+import { catalogWidgets, CATEGORY_LABELS, isFreeSlotWidget, slotWidgetCount } from "../marketplace";
+import type { WidgetCategory } from "../marketplace";
+import { useCatalog } from "../hooks/useCatalog";
+import type { DataWidgetRow } from "../api/client";
 
 export interface SlotUsage {
   used: number;
@@ -36,17 +39,30 @@ export function computeSlotUsage(
   };
 }
 
+/** The server counts catalog membership even before this build has a renderer. */
+export function billableWidgets(widgets: DataWidgetRow[]) {
+  const catalog = catalogWidgets();
+  return widgets.flatMap((widget) => {
+    if (!widget.enabled) return [];
+    const item = catalog.find((entry) => entry.id === widget.widget_type);
+    if (!item || isFreeSlotWidget(item.id)) return [];
+    const category = CATEGORY_LABELS[item.category as WidgetCategory] ?? item.category;
+    return [{ id: item.id, name: item.name || item.id, category }];
+  });
+}
+
 export function useSlotUsage(): SlotUsage {
-  const { prefs, tier } = useShell();
+  const { prefs, tier, freeWidgetLimit } = useShell();
   const { widgets } = useShellData();
+  const catalogVersion = useCatalog();
   return useMemo(
     () =>
       computeSlotUsage(
-        widgets.filter((ch) => ch.enabled).length,
+        billableWidgets(widgets).length,
         slotWidgetCount(prefs.widgets.enabledWidgets),
-        getMaxWidgets(tier),
+        getMaxWidgets(tier, freeWidgetLimit),
       ),
-    [widgets, prefs.widgets.enabledWidgets, tier],
+    [widgets, prefs.widgets.enabledWidgets, tier, freeWidgetLimit, catalogVersion],
   );
 }
 
@@ -65,6 +81,8 @@ export function slotSubline(usage: SlotUsage): string {
 export function slotHeadline(usage: SlotUsage): string {
   if (!usage.finite)
     return `${usage.used} widget${usage.used === 1 ? "" : "s"} added`;
+  if (usage.max === 1)
+    return usage.atCapacity ? "Your 1 Free page is in use" : "0 of 1 page on your bar used";
   if (usage.atCapacity) return `All ${usage.max} pages on your bar in use`;
   return `${usage.used} of ${usage.max} pages on your bar used`;
 }

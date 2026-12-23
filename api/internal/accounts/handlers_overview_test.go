@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -155,6 +157,24 @@ func TestBuildTierFromContext_UplinkPro(t *testing.T) {
 
 // ─── Channel summary ────────────────────────────────────────────────
 
+func TestOverviewWidgetSlotEligibility(t *testing.T) {
+	got, err := buildWidgetSummary(4, 3, []byte(`[
+		{"type":"predictions","enabled":true},
+		{"type":"clock","enabled":true},
+		{"type":"news_npr","enabled":true},
+		{"type":"sports_nfl","enabled":false}
+	]`))
+	if err != nil || got.Total != 4 || got.Enabled != 3 || len(got.ByType) != 4 {
+		t.Fatalf("summary = %+v, err = %v", got, err)
+	}
+	// Slot eligibility is independent of the user's current toggle.
+	for i, want := range []bool{false, false, true, true} {
+		if row := got.ByType[i]; row.CountsTowardLimit != want {
+			t.Errorf("%s counts_toward_limit = %t, want %t", row.Type, row.CountsTowardLimit, want)
+		}
+	}
+}
+
 func TestGetChannelSummary_NoChannels(t *testing.T) {
 	if !testsupport.DBAvailable(t) {
 		return
@@ -293,4 +313,88 @@ func TestHandleGetOverview_CacheRoundtrip(t *testing.T) {
 
 	// Cleanup.
 	platform.Rdb.Del(context.Background(), platform.RedisOverviewCachePrefix+userID)
+}
+
+func TestOverviewEntitlementsNoPool(t *testing.T) {
+	old := platform.DBPool
+	platform.DBPool = nil
+	t.Cleanup(func() { platform.DBPool = old })
+	t.Setenv("STANDARD_FREE_WIDGET_LIMIT", "2")
+	checkOverviewEntitlement(t, makeTestUser(), PlanCohortStandardV2, 2)
+}
+
+func checkOverviewEntitlement(t *testing.T, user, cohort string, limit int) {
+	t.Helper()
+	for _, tier := range []string{"free", "uplink", "uplink_pro", "uplink_ultimate", "super_user"} {
+		got := runWithLocals(t, map[string]any{"user_id": user, "user_roles": []string{tier}}, func(c *fiber.Ctx) any {
+			out, err := assembleOverview(t.Context(), c, user)
+			if err != nil {
+				t.Errorf("assemble overview: %v", err)
+			}
+			return out
+		}).(*OverviewResponse)
+		if got == nil || got.Tier.Current != tier || got.Entitlements.PlanCohort != cohort || got.Entitlements.FreeWidgetLimit != limit {
+			t.Fatalf("overview for %s = %+v", tier, got)
+		}
+		max := got.Tier.Limits.MaxWidgets
+		if tier == "free" && (max == nil || *max != limit) || tier != "free" && max != nil {
+			t.Fatalf("unexpected %s limits: %+v", tier, got.Tier.Limits)
+		}
+	}
+}
+
+func TestPreferencesAndOverviewEntitlements(t *testing.T) {
+	testsupport.DBAvailable(t)
+	t.Setenv("STANDARD_FREE_WIDGET_LIMIT", "2")
+	for _, first := range []string{"GET", "PUT"} {
+		user := makeTestUser()
+		t.Cleanup(func() { testsupport.MustExec(t, `DELETE FROM user_preferences WHERE logto_sub=$1`, user) })
+		checkOverviewEntitlement(t, user, PlanCohortStandardV2, 2)
+		app := fiber.New()
+		app.Use(func(c *fiber.Ctx) error { c.Locals("user_id", user); return c.Next() })
+		app.Get("/", HandleGetPreferences)
+		app.Put("/", HandleUpdatePreferences)
+		check := func(method, cohort string, limit int) {
+			t.Helper()
+			req := httptest.NewRequest(method, "/", strings.NewReader(`{"feed_mode":"compact"}`))
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := app.Test(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			var out map[string]any
+			if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+				t.Fatal(err)
+			}
+			if resp.StatusCode != 200 || out["plan_cohort"] != cohort || out["free_widget_limit"] != float64(limit) || out["canonical_email"] != nil || (method == "PUT" && out["feed_mode"] != "compact") {
+				t.Fatalf("%s preferences: %d %v", method, resp.StatusCode, out)
+			}
+		}
+		check(first, PlanCohortStandardV2, 2)
+		testsupport.MustExec(t, `UPDATE user_preferences SET plan_cohort='founding_1000',free_widget_limit=3,canonical_email=$2 WHERE logto_sub=$1`, user, user+"@example.test")
+		check("PUT", PlanCohortFounding1000, 3)
+		check("GET", PlanCohortFounding1000, 3)
+		checkOverviewEntitlement(t, user, PlanCohortFounding1000, 3)
+	}
+}
+
+func TestPreferencesRejectServerOwnedFields(t *testing.T) {
+	app := fiber.New()
+	app.Put("/", func(c *fiber.Ctx) error {
+		c.Locals("user_id", "test-user")
+		return HandleUpdatePreferences(c)
+	})
+	for _, body := range []string{`{"plan_cohort":"founding_1000"}`, `{"free_widget_limit":99}`, `{"canonical_email":null}`} {
+		req := httptest.NewRequest("PUT", "/", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := app.Test(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 400 {
+			t.Errorf("body %s returned %d", body, resp.StatusCode)
+		}
+	}
 }

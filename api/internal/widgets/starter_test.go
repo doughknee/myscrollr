@@ -89,6 +89,7 @@ func flagState(t *testing.T, user string) string {
 }
 
 func TestStarterFreshAccountGetsNPRAndStocks(t *testing.T) {
+	t.Setenv("STANDARD_FREE_WIDGET_LIMIT", "2")
 	if !testsupport.DBAvailable(t) {
 		return
 	}
@@ -176,6 +177,7 @@ func TestStarterRespectsFlagSetByOldClient(t *testing.T) {
 // insert and the flag flip are rolled back with it, so the account is still
 // fresh and a retry can succeed.
 func TestStarterPartialFailureLeavesNoHalfState(t *testing.T) {
+	t.Setenv("STANDARD_FREE_WIDGET_LIMIT", "2")
 	if !testsupport.DBAvailable(t) {
 		return
 	}
@@ -183,7 +185,7 @@ func TestStarterPartialFailureLeavesNoHalfState(t *testing.T) {
 
 	// The duplicate type violates the (logto_sub, widget_type) unique key on
 	// the second insert, after the first one and the flag claim succeeded.
-	if _, err := applyStarter(context.Background(), user, []string{"news_npr", "news_npr"}); err == nil {
+	if _, err := applyStarter(context.Background(), user, "free", []string{"news_npr", "news_npr"}); err == nil {
 		t.Fatal("expected the duplicate insert to fail")
 	}
 	if got := widgetTypes(t, user); got != "" {
@@ -200,6 +202,7 @@ func TestStarterPartialFailureLeavesNoHalfState(t *testing.T) {
 
 // Two windows or two devices racing: exactly one set, no unique-key 500.
 func TestStarterConcurrentCallsApplyOnce(t *testing.T) {
+	t.Setenv("STANDARD_FREE_WIDGET_LIMIT", "2")
 	if !testsupport.DBAvailable(t) {
 		return
 	}
@@ -212,7 +215,7 @@ func TestStarterConcurrentCallsApplyOnce(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			w, err := applyStarter(context.Background(), user, starterWidgets)
+			w, err := applyStarter(context.Background(), user, "free", starterWidgets)
 			if err != nil {
 				errs <- err
 				return
@@ -249,5 +252,33 @@ func TestStarterSetFitsAFreePlan(t *testing.T) {
 	}
 	if max := MaxWidgetsForTier("free"); max != nil && len(starterWidgets) >= *max {
 		t.Errorf("starter set (%d) leaves no slot on a Free plan (%d)", len(starterWidgets), *max)
+	}
+}
+
+func TestStarterUsesPersistedFreeLimit(t *testing.T) {
+	testsupport.DBAvailable(t)
+	t.Setenv("STANDARD_FREE_WIDGET_LIMIT", "1")
+	user := starterUser(t)
+	if got := callStarter(t, user); !got.Applied || len(got.Widgets) != 1 || got.Widgets[0].WidgetType != "news_npr" {
+		t.Fatalf("standard starter = %+v", got)
+	}
+	if again := callStarter(t, user); again.Applied || len(again.Widgets) != 0 {
+		t.Fatalf("replay = %+v", again)
+	}
+	for _, tc := range []struct {
+		cohort, tier string
+		limit, want  int
+	}{
+		{"founding_1000", "free", 3, 2},
+		{"standard_v2", "free", 2, 2},
+		{"standard_v2", "free", 1, 1},
+		{"standard_v2", "uplink", 1, 2},
+	} {
+		user := starterUser(t)
+		testsupport.MustExec(t, `INSERT INTO user_preferences(logto_sub,canonical_email,plan_cohort,free_widget_limit) VALUES ($1,$2,$3,$4)`, user, user+"@example.test", tc.cohort, tc.limit)
+		got, err := applyStarter(t.Context(), user, tc.tier, starterWidgets)
+		if err != nil || len(got) != tc.want || got[0].WidgetType != "news_npr" || (tc.want == 2 && got[1].WidgetType != "finance_stocks") {
+			t.Fatalf("starter %+v = %v err=%v", tc, got, err)
+		}
 	}
 }

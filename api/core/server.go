@@ -136,6 +136,7 @@ func (s *Server) setupMiddleware() {
 		"/webhooks/github/release-published": true, // Announce Release workflow calls this when a desktop release publishes
 		"/catalog":                           true,
 		"/tier-limits":                       true,
+		"/founding-slots":                    true,
 		"/extension/token":                   true,
 		"/extension/token/refresh":           true,
 	}
@@ -218,6 +219,7 @@ func (s *Server) setupRoutes() {
 	// and query, count across users. Authenticated; IP-rate-limited.
 	s.App.Post("/catalog/requests", platform.LogtoAuth, widgets.HandleCatalogRequest)
 	s.App.Get("/tier-limits", widgets.HandleGetTierLimits)
+	s.App.Get("/founding-slots", accounts.HandleGetFoundingSlots)
 	s.App.Get("/app/min-version", HandleGetMinDesktopVersion)
 	s.App.Get("/", s.landingPage)
 
@@ -350,6 +352,7 @@ func (s *Server) setupRoutes() {
 	s.App.Get("/checkout/return", platform.LogtoAuth, billing.HandleCheckoutReturn)
 	s.App.Get("/users/me/subscription", platform.LogtoAuth, billing.HandleGetSubscription)
 	s.App.Get("/users/me/overview", platform.LogtoAuth, accounts.HandleGetOverview)
+	s.App.Post("/users/me/founding-claim", platform.LogtoAuth, accounts.HandleClaimFoundingSlot)
 	s.App.Get("/users/me/subscription/preview", platform.LogtoAuth, billing.HandlePreviewPlanChange)
 	s.App.Put("/users/me/subscription/plan", platform.LogtoAuth, billing.HandleChangePlan)
 	s.App.Post("/users/me/subscription/cancel", platform.LogtoAuth, billing.HandleCancelSubscription)
@@ -381,6 +384,7 @@ func (s *Server) setupRoutes() {
 	s.App.Get("/users/me/widgets", platform.LogtoAuth, widgets.GetWidgets)
 	s.App.Post("/users/me/widgets", platform.LogtoAuth, widgets.CreateWidget)
 	s.App.Post("/users/me/widgets/starter", platform.LogtoAuth, widgets.ApplyStarterWidgets)
+	s.App.Post("/users/me/widgets/keep", platform.LogtoAuth, widgets.KeepWidgets)
 	s.App.Put("/users/me/widgets/:type", platform.LogtoAuth, widgets.UpdateWidget)
 	s.App.Delete("/users/me/widgets/:type", platform.LogtoAuth, widgets.DeleteWidget)
 

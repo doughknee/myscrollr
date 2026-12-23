@@ -63,6 +63,8 @@ func GetUserWidgetsWith(ctx context.Context, q Querier, logtoSub string) ([]Widg
 
 // UserPreferences represents a user's extension display preferences.
 type UserPreferences struct {
+	PlanCohort       string   `json:"plan_cohort"`
+	FreeWidgetLimit  int      `json:"free_widget_limit"`
 	LogtoSub         string   `json:"-"`
 	FeedMode         string   `json:"feed_mode"`
 	FeedPosition     string   `json:"feed_position"`

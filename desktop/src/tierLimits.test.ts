@@ -4,6 +4,7 @@ import {
   TIER_LIMITS,
   getMaxWidgets,
   pagesRoomLine,
+  resolveFreeWidgetLimit,
 } from "./tierLimits";
 import type { SubscriptionTier } from "./auth";
 
@@ -18,9 +19,35 @@ describe("getMaxWidgets", () => {
     ["super_user", Infinity],
   ])("returns %s = %d", (tier, expected) => {
     expect(getMaxWidgets(tier)).toBe(expected);
+    expect(getMaxWidgets(tier, 1)).toBe(tier === "free" ? 1 : expected);
+  });
+
+  it.each([0, -1, 0.5, NaN, Infinity])("rejects an invalid override of %s", (limit) => {
+    expect(getMaxWidgets("free", limit)).toBe(3);
+  });
+
+  it("uses only whole pages", () => {
+    expect(getMaxWidgets("free", 1.9)).toBe(1);
   });
 });
 
+describe("resolveFreeWidgetLimit", () => {
+  it("preserves the legacy cap until the account reports an allowance", () => {
+    expect(resolveFreeWidgetLimit()).toBe(3);
+    expect(resolveFreeWidgetLimit(undefined, NaN)).toBe(3);
+    expect(resolveFreeWidgetLimit(undefined, 1)).toBe(1);
+  });
+
+  it.each([undefined, NaN, Infinity, -1, 0, 1])("protects cohort minimums for %s", (limit) => {
+    expect(resolveFreeWidgetLimit("standard_v2", limit)).toBe(1);
+    expect(resolveFreeWidgetLimit("founding_1000", limit)).toBe(3);
+  });
+
+  it("honors larger allowances on either cohort", () => {
+    expect(resolveFreeWidgetLimit("founding_1000", 4.7)).toBe(4);
+    expect(resolveFreeWidgetLimit("standard_v2", 2.5)).toBe(2);
+  });
+});
 
 // ── TIER_LIMITS sanity ─────────────────────────────────────────
 
@@ -105,6 +132,12 @@ describe("pagesRoomLine", () => {
     uplink_ultimate: "Uplink Ultimate",
     super_user: "Super User",
   };
+
+  it("uses singular copy for one page and leaves Uplink unlimited", () => {
+    expect(pagesRoomLine("free", labels, 1)).toBe("Your bar has room for 1 page on Free · Uplink fits unlimited");
+    expect(pagesRoomLine("free", labels, 3)).toContain("3 pages on Free");
+    expect(pagesRoomLine("uplink", labels, 1)).toBe("Your bar has no page limit on Uplink");
+  });
 
   it.each<[SubscriptionTier, string]>([
     ["free", "Your bar has room for 3 pages on Free · Uplink fits unlimited"],

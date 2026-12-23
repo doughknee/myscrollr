@@ -12,6 +12,7 @@ import {
 
 import type { ReactNode } from 'react'
 import type { SubscriptionStatus, TierLimitsResponse } from '@/api/client'
+import type { TokenGetter } from '@/hooks/useGetToken'
 import type { SubLookup, UplinkCta } from '@/lib/uplinkCta'
 import { seo } from '@/lib/seo'
 import { faqPage, organization, productOffers } from '@/lib/structured-data'
@@ -20,9 +21,11 @@ import { FALLBACK_LIMITS } from '@/lib/fallbackTierLimits'
 import { uplinkCta } from '@/lib/uplinkCta'
 import { useScrollrAuth } from '@/hooks/useScrollrAuth'
 import { useGetToken } from '@/hooks/useGetToken'
-import { billingApi, tierLimitsApi } from '@/api/client'
+import { billingApi, tierLimitsApi, userApi } from '@/api/client'
 import { reportCaught } from '@/lib/errorReport'
 import { Modal } from '@/components/Modal'
+import FoundingCounterPill from '@/components/FoundingCounterPill'
+import { keepLimit } from '@/components/FoundingDowngradeModal'
 import { UplinkCapabilityLab } from '@/components/billing/UplinkCapabilityLab'
 import {
   DeparturesRow,
@@ -77,12 +80,67 @@ function AnimatedPrice({ value }: { value: number }) {
   )
 }
 
+// ── What Free includes ─────────────────────────────────────────
+//
+// Free keeps 1 page. Founding 1,000 accounts keep 3 for life. /tier-limits
+// reports a single number for everyone, so the two are spelled out here.
+
+const STANDARD_FREE_PAGES = 1
+const FOUNDING_FREE_PAGES = 3
+
+/**
+ * Who the Free column is written for. `public` is a signed-out visitor, the
+ * prerender, and any account whose allowance could not be read.
+ */
+type FreeAllowance =
+  | { cohort: 'public' }
+  | { cohort: 'founding_1000' | 'standard_v2'; pages: number }
+
+const PUBLIC_ALLOWANCE: FreeAllowance = { cohort: 'public' }
+
+const pageCount = (pages: number) =>
+  `${pages} ${pages === 1 ? 'page' : 'pages'}`
+
+/**
+ * Read an account's Free allowance from the `entitlements` of its overview.
+ * Anything missing or unrecognized falls back to the public wording.
+ */
+export function freeAllowanceFor(entitlements: unknown): FreeAllowance {
+  if (typeof entitlements !== 'object' || entitlements === null) {
+    return PUBLIC_ALLOWANCE
+  }
+  const { plan_cohort, free_widget_limit } = entitlements as Record<
+    string,
+    unknown
+  >
+  if (plan_cohort !== 'founding_1000' && plan_cohort !== 'standard_v2') {
+    return PUBLIC_ALLOWANCE
+  }
+  const limit =
+    typeof free_widget_limit === 'number' ? free_widget_limit : Number.NaN
+  return { cohort: plan_cohort, pages: keepLimit(plan_cohort, limit) }
+}
+
+function freePagesLabel(allowance: FreeAllowance): string {
+  if (allowance.cohort === 'founding_1000') {
+    return `${pageCount(allowance.pages)} (Founding 1,000)`
+  }
+  if (allowance.cohort === 'standard_v2') return pageCount(allowance.pages)
+  return `${pageCount(STANDARD_FREE_PAGES)} (${FOUNDING_FREE_PAGES} for Founding 1,000)`
+}
+
 // ── Free vs Uplink ledger ──────────────────────────────────────
 
 interface ComparisonRow {
   label: string
   /** null = not on this plan. */
   free: string | null
+  /**
+   * Other wordings the Free cell can show for a different viewer. The cell
+   * keeps room for all of them at once, so the row is the same height at
+   * every width before and after a signed-in account's own number arrives.
+   */
+  freeHold?: Array<string>
   uplink: string
   /** Uplink gives more than Free on this row. */
   uplinkUp?: boolean
@@ -93,15 +151,23 @@ function symbolLimit(limits: TierLimitsResponse, tier: 'free' | 'uplink') {
   return limits.tiers[tier].symbols ?? FALLBACK_LIMITS.tiers[tier].symbols ?? 0
 }
 
-function freePageLimit(limits: TierLimitsResponse) {
-  return limits.tiers.free.max_widgets ?? 3
-}
-
-function buildComparison(limits: TierLimitsResponse): Array<ComparisonRow> {
+export function buildComparison(
+  limits: TierLimitsResponse,
+  allowance: FreeAllowance = PUBLIC_ALLOWANCE,
+): Array<ComparisonRow> {
+  const freePages = freePagesLabel(allowance)
+  // What a signed-out visitor reads, and what they may read a moment after
+  // signing in. Neither is always the taller: which one wraps onto more
+  // lines changes with the column's width.
+  const otherWordings = [
+    freePagesLabel(PUBLIC_ALLOWANCE),
+    freePagesLabel({ cohort: 'founding_1000', pages: FOUNDING_FREE_PAGES }),
+  ].filter((wording) => wording !== freePages)
   return [
     {
       label: 'Widget pages on your bar',
-      free: `${freePageLimit(limits)} pages`,
+      free: freePages,
+      freeHold: otherWordings,
       uplink: 'Unlimited',
       uplinkUp: true,
     },
@@ -144,13 +210,13 @@ function buildComparison(limits: TierLimitsResponse): Array<ComparisonRow> {
 
 // ── Questions (also the faqPage JSON-LD) ───────────────────────
 
-function buildUplinkFAQ(
+export function buildUplinkFAQ(
   limits: TierLimitsResponse,
 ): Array<{ question: string; answer: string }> {
   return [
     {
       question: 'What are widgets and pages, and how many do I get?',
-      answer: `Each widget, such as NFL scores or a Stocks watchlist, takes one page on your bar. Free includes ${freePageLimit(limits)} pages. Uplink gives you unlimited pages. Clock and Weather sit on the edge and use no pages.`,
+      answer: `Each widget, such as NFL scores or a Stocks watchlist, takes one page on your bar. Free includes ${pageCount(STANDARD_FREE_PAGES)} — or ${pageCount(FOUNDING_FREE_PAGES)} for life for Founding 1,000 accounts. Uplink gives you unlimited pages. Clock and Weather sit on the edge and use no pages.`,
     },
     {
       question: 'Can I run Scrollr on more than one monitor?',
@@ -208,6 +274,87 @@ function useTierLimits(): TierLimitsResponse {
   return limits
 }
 
+const FOUNDING_CLAIM_RETRY_MS = 2000
+
+/**
+ * Work out what a signed-in account keeps on Free, and hand each answer to
+ * `show`.
+ *
+ * The Founding 1,000 spot is claimed first, as the account page does:
+ * someone who has just signed up from this page must not be told 1 page a
+ * moment before their spot lands. Asking again is harmless. If the claim
+ * fails, the account is read anyway, the claim is tried once more a little
+ * later, and the account is read again once it goes through, so the page
+ * does not stay on the smaller allowance.
+ *
+ * An account that cannot be read gets the public wording. `stillWanted`
+ * turns false once the answer is no longer needed (signed out, page left).
+ */
+export async function loadFreeAllowance(
+  api: {
+    claim: () => Promise<unknown>
+    overview: () => Promise<{ entitlements?: unknown }>
+  },
+  show: (allowance: FreeAllowance) => void,
+  stillWanted: () => boolean,
+  wait: (ms: number) => Promise<void> = (ms) =>
+    new Promise((resolve) => setTimeout(resolve, ms)),
+): Promise<void> {
+  const claim = () =>
+    api.claim().then(
+      () => true,
+      () => false,
+    )
+  const read = () =>
+    api.overview().then(
+      (overview) => freeAllowanceFor(overview.entitlements),
+      () => null,
+    )
+
+  const claimed = await claim()
+  if (!stillWanted()) return
+  const first = await read()
+  if (!stillWanted()) return
+  show(first ?? PUBLIC_ALLOWANCE)
+  if (claimed) return
+
+  await wait(FOUNDING_CLAIM_RETRY_MS)
+  if (!stillWanted() || !(await claim()) || !stillWanted()) return
+  const second = await read()
+  // A failed second read keeps what the first one showed.
+  if (second && stillWanted()) show(second)
+}
+
+/**
+ * What the signed-in account keeps on Free. Public wording until the answer
+ * arrives, and again if it never does: the page does not wait on this.
+ */
+function useFreeAllowance(
+  isAuthenticated: boolean,
+  getToken: TokenGetter,
+): FreeAllowance {
+  const [allowance, setAllowance] = useState<FreeAllowance>(PUBLIC_ALLOWANCE)
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setAllowance(PUBLIC_ALLOWANCE)
+      return
+    }
+    let wanted = true
+    void loadFreeAllowance(
+      {
+        claim: () => userApi.claimFoundingSlot(getToken),
+        overview: () => userApi.overview(getToken),
+      },
+      setAllowance,
+      () => wanted,
+    )
+    return () => {
+      wanted = false
+    }
+  }, [isAuthenticated, getToken])
+  return allowance
+}
+
 // ── The page, as markup ────────────────────────────────────────
 //
 // One view for both renders. The prerender shows it in the signed-out
@@ -252,6 +399,8 @@ const PROOF_CARDS = [
 
 interface UplinkViewProps {
   limits: TierLimitsResponse
+  /** Omitted for a signed-out visitor and in the prerender. */
+  freeAllowance?: FreeAllowance
   billingPeriod: PlanKey
   onBillingPeriod: (plan: PlanKey) => void
   /** The per-month price digits, without the dollar sign. */
@@ -271,6 +420,7 @@ interface UplinkViewProps {
 
 function UplinkView({
   limits,
+  freeAllowance = PUBLIC_ALLOWANCE,
   billingPeriod,
   onBillingPeriod,
   price,
@@ -287,10 +437,13 @@ function UplinkView({
   const heroMotion = (step: number) =>
     staticRender ? { initial: false as const } : riseIn(step)
 
-  const freePages = freePageLimit(limits)
+  const freePages =
+    freeAllowance.cohort === 'public'
+      ? STANDARD_FREE_PAGES
+      : freeAllowance.pages
   const freeSymbols = symbolLimit(limits, 'free')
   const uplinkSymbols = symbolLimit(limits, 'uplink')
-  const comparisonRows = buildComparison(limits)
+  const comparisonRows = buildComparison(limits, freeAllowance)
   const faq = buildUplinkFAQ(limits)
   const periodLabel = billingPeriod === 'annual' ? ANNUAL_LABEL : MONTHLY_LABEL
 
@@ -328,9 +481,9 @@ function UplinkView({
               {...heroMotion(2)}
               className="mb-6 mt-4 max-w-[580px] text-base leading-relaxed text-base-content/75 [text-wrap:pretty]"
             >
-              Free gives you {freePages} widgets on one screen, forever. Uplink
-              unlocks unlimited pages, {uplinkSymbols}-symbol watchlists, every
-              monitor, and Fill This Display.
+              Free keeps your bar live on one screen, forever. Uplink unlocks
+              unlimited pages, {uplinkSymbols}-symbol watchlists, every monitor,
+              and Fill This Display.
             </motion.p>
             <motion.div {...heroMotion(3)}>
               <UplinkCapabilityLab
@@ -494,7 +647,7 @@ function UplinkView({
                   </>
                 ) : (
                   <>
-                    <span>Just want {freePages} widgets on 1 screen?</span>
+                    <span>Just want Free on 1 screen?</span>
                     <Link
                       to="/download"
                       className="flex min-h-9 shrink-0 items-center font-bold text-base-content transition-colors hover:text-primary-ink"
@@ -513,95 +666,131 @@ function UplinkView({
           PROOF — the ledger, and what upgrading actually does
           ================================================================ */}
       <section className="border-b border-hairline">
-        <TerminalContainer className="grid gap-8 py-10 lg:grid-cols-2">
-          <div className="flex min-w-0 flex-col gap-3">
-            <h2 className={LABEL}>Free vs Uplink · No hidden paywalls</h2>
-            <div className="flex-1 overflow-hidden rounded-[8px] border border-hairline bg-panel">
-              <table className="h-full w-full table-fixed border-collapse text-left">
-                <colgroup>
-                  <col className="w-[44%]" />
-                  <col className="w-[26%]" />
-                  <col className="w-[30%]" />
-                </colgroup>
-                <thead>
-                  <tr className="border-b border-hairline-minor bg-base-75 font-mono text-xs uppercase tracking-[0.1em] text-base-content/70">
-                    <th scope="col" className="px-2 py-3 font-normal sm:px-4">
-                      Capability
-                    </th>
-                    <th
-                      scope="col"
-                      className="px-1 py-3 text-center font-normal sm:px-4"
-                    >
-                      Free
-                    </th>
-                    <th
-                      scope="col"
-                      className="px-1 py-3 text-center font-normal text-primary-ink sm:px-4"
-                    >
-                      Uplink
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {comparisonRows.map((row) => (
-                    <tr
-                      key={row.label}
-                      className="border-b border-hairline-minor last:border-b-0"
-                    >
-                      <th
-                        scope="row"
-                        className="px-2 py-3 text-sm font-semibold leading-snug sm:px-4"
-                      >
-                        {row.label}
-                      </th>
-                      <td className="px-1 py-3 text-center font-mono text-xs text-base-content/70 sm:px-4">
-                        {row.free ?? (
-                          <>
-                            <span aria-hidden="true">—</span>
-                            <span className="sr-only">Not included</span>
-                          </>
-                        )}
-                      </td>
-                      <td
-                        className={`px-1 py-3 text-center font-mono text-xs sm:px-4 ${
-                          row.uplinkUp
-                            ? 'font-semibold text-primary-ink'
-                            : 'text-base-content/70'
-                        }`}
-                      >
-                        {row.uplinkUp && <span aria-hidden="true">✓ </span>}
-                        {row.uplink}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+        <TerminalContainer className="pb-10 pt-6">
+          {/* Live Founding 1,000 count, on a row of its own above both
+              columns so their headings stay level. The row keeps one height
+              whether the count is loading, showing, or absent (unavailable,
+              or every spot gone), so the ledger below never moves: 52px on
+              phones, where the pill can wrap to two lines, and 32px from sm
+              up, where it always fits on one. */}
+          <div
+            data-slot="founding-counter"
+            className="mb-4 flex min-h-13 max-w-full items-end sm:min-h-8"
+          >
+            <FoundingCounterPill hideWhenClosed />
           </div>
+          <div className="grid gap-8 lg:grid-cols-2">
+            <div className="flex min-w-0 flex-col gap-3">
+              <h2 className={LABEL}>Free vs Uplink · No hidden paywalls</h2>
+              <div className="flex-1 overflow-hidden rounded-[8px] border border-hairline bg-panel">
+                <table className="h-full w-full table-fixed border-collapse text-left">
+                  <colgroup>
+                    <col className="w-[44%]" />
+                    <col className="w-[26%]" />
+                    <col className="w-[30%]" />
+                  </colgroup>
+                  <thead>
+                    <tr className="border-b border-hairline-minor bg-base-75 font-mono text-xs uppercase tracking-[0.1em] text-base-content/70">
+                      <th scope="col" className="px-2 py-3 font-normal sm:px-4">
+                        Capability
+                      </th>
+                      <th
+                        scope="col"
+                        className="px-1 py-3 text-center font-normal sm:px-4"
+                      >
+                        Free
+                      </th>
+                      <th
+                        scope="col"
+                        className="px-1 py-3 text-center font-normal text-primary-ink sm:px-4"
+                      >
+                        Uplink
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {comparisonRows.map((row) => (
+                      <tr
+                        key={row.label}
+                        className="border-b border-hairline-minor last:border-b-0"
+                      >
+                        <th
+                          scope="row"
+                          className="px-2 py-3 text-sm font-semibold leading-snug sm:px-4"
+                        >
+                          {row.label}
+                        </th>
+                        <td className="px-1 py-3 text-center font-mono text-xs text-base-content/70 sm:px-4">
+                          {row.free === null ? (
+                            <>
+                              <span aria-hidden="true">—</span>
+                              <span className="sr-only">Not included</span>
+                            </>
+                          ) : row.freeHold ? (
+                            // Every wording shares one grid cell: the
+                            // hidden ones hold the height of the tallest.
+                            <span className="grid items-center">
+                              {row.freeHold.map((wording) => (
+                                <span
+                                  key={wording}
+                                  aria-hidden="true"
+                                  className="invisible col-start-1 row-start-1"
+                                >
+                                  {wording}
+                                </span>
+                              ))}
+                              <span
+                                data-free-allowance
+                                className="col-start-1 row-start-1"
+                              >
+                                {row.free}
+                              </span>
+                            </span>
+                          ) : (
+                            row.free
+                          )}
+                        </td>
+                        <td
+                          className={`px-1 py-3 text-center font-mono text-xs sm:px-4 ${
+                            row.uplinkUp
+                              ? 'font-semibold text-primary-ink'
+                              : 'text-base-content/70'
+                          }`}
+                        >
+                          {row.uplinkUp && <span aria-hidden="true">✓ </span>}
+                          {row.uplink}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
 
-          <div className="flex min-w-0 flex-col gap-3">
-            <h2 className={LABEL}>What happens when you upgrade</h2>
-            {PROOF_CARDS.map((card) => (
-              <article
-                key={card.title}
-                className="flex flex-1 flex-col justify-center rounded-[8px] border border-hairline bg-panel p-4"
-              >
-                <h3 className="m-0 text-sm font-bold leading-snug">
-                  {card.title}
-                </h3>
-                <p className="m-0 mt-1 text-sm leading-relaxed text-base-content/70">
-                  {card.body}
-                </p>
-                {card.business && (
-                  <Link
-                    to="/business"
-                    className="mt-1 flex min-h-6 items-center self-start text-sm font-bold text-primary-ink underline decoration-primary-ink/35 underline-offset-4 transition-colors hover:decoration-primary-ink"
-                  >
-                    See Scrollr for Business →
-                  </Link>
-                )}
-              </article>
-            ))}
+            <div className="flex min-w-0 flex-col gap-3">
+              <h2 className={LABEL}>What happens when you upgrade</h2>
+              {PROOF_CARDS.map((card) => (
+                <article
+                  key={card.title}
+                  className="flex flex-1 flex-col justify-center rounded-[8px] border border-hairline bg-panel p-4"
+                >
+                  <h3 className="m-0 text-sm font-bold leading-snug">
+                    {card.title}
+                  </h3>
+                  <p className="m-0 mt-1 text-sm leading-relaxed text-base-content/70">
+                    {card.body}
+                  </p>
+                  {card.business && (
+                    <Link
+                      to="/business"
+                      className="mt-1 flex min-h-6 items-center self-start text-sm font-bold text-primary-ink underline decoration-primary-ink/35 underline-offset-4 transition-colors hover:decoration-primary-ink"
+                    >
+                      See Scrollr for Business →
+                    </Link>
+                  )}
+                </article>
+              ))}
+            </div>
           </div>
         </TerminalContainer>
       </section>
@@ -679,7 +868,7 @@ function UplinkView({
           <DeparturesRow
             index="00"
             label="Not ready? The free tier isn't a trial."
-            meta={`${freePages} pages on your bar, forever. No card, no clock.`}
+            meta="Free stays free, forever. No card, no clock."
             action="DOWNLOAD FREE ↓"
             to="/download"
           />
@@ -722,7 +911,7 @@ export const Route = createFileRoute('/uplink')({
     seo({
       title: 'Scrollr Uplink: Pricing & Plans',
       description:
-        'Scrollr Uplink unlocks unlimited widget pages, Fill This Display, every monitor, and 50-symbol watchlists for $6.99/month or $59/year. Free keeps three widgets running forever.',
+        'Scrollr Uplink unlocks unlimited widget pages, Fill This Display, every monitor, and 50-symbol watchlists for $6.99/month or $59/year. Free stays free forever.',
       path: '/uplink',
       image: 'https://myscrollr.com/og/uplink.png',
       type: 'product',
@@ -743,6 +932,7 @@ function UplinkPage() {
   const getToken = useGetToken()
 
   const tierLimits = useTierLimits()
+  const freeAllowance = useFreeAllowance(isAuthenticated, getToken)
 
   const [checkoutPlan, setCheckoutPlan] = useState<{
     name: string
@@ -898,7 +1088,10 @@ function UplinkPage() {
             <div className="space-y-3 text-xs leading-relaxed text-base-content/50">
               <p>
                 If you cancel now, you&apos;ll lose unlimited widget access
-                immediately and return to the 3-widget free tier.
+                immediately and return to Free
+                {freeAllowance.cohort === 'public'
+                  ? '.'
+                  : `, which keeps ${pageCount(freeAllowance.pages)} on your bar.`}
               </p>
               <p className="font-semibold text-base-content/70">
                 This is the only free trial offered per account. Once canceled,
@@ -1009,6 +1202,7 @@ function UplinkPage() {
 
       <UplinkView
         limits={tierLimits}
+        freeAllowance={freeAllowance}
         billingPeriod={billingPeriod}
         onBillingPeriod={setBillingPeriod}
         price={<AnimatedPrice value={UPLINK_PRICING[billingPeriod].perMonth} />}

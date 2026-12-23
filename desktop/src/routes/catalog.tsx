@@ -15,7 +15,7 @@
  *   - + adds in place; ✓ removes with a toast undo; the row body opens
  *     the slide-over panel;
  *   - zero matches → request card + closest group;
- *   - at slot cap, + opens the panel (where the upgrade path lives) and
+ *   - at slot cap, + opens the upgrade prompt for signed-in users and
  *     the cap reads on the sidebar chip, the rail and the hub line.
  */
 import { useCallback, useMemo, useState } from "react";
@@ -40,7 +40,7 @@ import { useShell, useShellData } from "../shell-context";
 import { useCatalog } from "../hooks/useCatalog";
 import { useAddWidget } from "../hooks/useAddWidget";
 import { useRemoveWidget } from "../hooks/useRemoveWidget";
-import { getMaxWidgets, pagesRoomLine, tierMeets } from "../tierLimits";
+import { pagesRoomLine, tierMeets } from "../tierLimits";
 import { useSlotUsage } from "../components/SlotMeter";
 import WidgetPanel from "../components/marketplace/WidgetPanel";
 import UpgradeModal from "../components/marketplace/UpgradeModal";
@@ -91,7 +91,7 @@ export const Route = createFileRoute("/catalog")({
 function CatalogPage() {
   const navigate = useNavigate();
   const search = Route.useSearch();
-  const { prefs, authenticated, tier, onLogin, subscriptionInfo, refreshEntitlement } = useShell();
+  const { authenticated, onLogin } = useShell();
   const { widgets } = useShellData();
   const { error: dashboardError } = useQuery(dashboardQueryOptions());
   // The symbol list the Stocks / Crypto watchlists search; only fetched
@@ -101,7 +101,6 @@ function CatalogPage() {
     enabled: Boolean(search.q),
   });
 
-  const addWidget = useAddWidget();
   const removeWidget = useRemoveWidget();
 
   // The catalog is the one surface whose entire content IS the catalog,
@@ -188,25 +187,13 @@ function CatalogPage() {
     [go, search.kind, search.q, search.sort],
   );
 
-  // ── Upgrade (v1.9.0) ──────────────────────────────────────────
-  // Every Upgrade intent here opens one modal: the trial when the account
-  // may still take it, else one-click checkout. Signed out, Upgrade goes
-  // straight to the website (checkout needs an account).
-  const [upsell, setUpsell] = useState<{ item: CatalogItem | null } | null>(null);
-  const [trialRefused, setTrialRefused] = useState(false);
-  const trialEligible = subscriptionInfo?.trial_eligible === true && !trialRefused;
-
-  // The widget panel is a native <dialog> opened with showModal(): it sits
-  // in the top layer and makes everything else inert, whatever the
-  // z-index. So the panel closes before the upgrade modal opens, or the
-  // modal shows but cannot be clicked.
-  const openUpsell = useCallback(
-    (item: CatalogItem | null) => {
-      if (search.widget) setOpen(null);
-      setUpsell({ item });
-    },
-    [search.widget, setOpen],
-  );
+  // The widget panel is a native <dialog>. Close it before opening the
+  // upgrade modal, or the top layer makes the modal inert.
+  const closePanel = useCallback(() => {
+    if (search.widget) setOpen(null);
+  }, [search.widget, setOpen]);
+  const { addWidget, addedIds, lockedFor, openUpsell, planLine, slots, upgradeModal } =
+    useWidgetActions(closePanel);
 
   const onUpgrade = useCallback(() => {
     if (!authenticated) void openCheckout("annual", false);
@@ -215,41 +202,6 @@ function CatalogPage() {
   const onRequestWidget = useCallback(
     () => void navigate({ to: "/support" }),
     [navigate],
-  );
-
-  // ── Gating ────────────────────────────────────────────────────
-
-  // Deliberately two different sets. "Added" counts every row so a
-  // disabled widget still reads as added and can't be added twice; the
-  // slot meter counts enabled rows only, matching the server's gate.
-  const addedIds = useMemo(
-    () =>
-      new Set([
-        ...widgets.map((w) => w.widget_type),
-        ...prefs.widgets.enabledWidgets,
-      ]),
-    [widgets, prefs.widgets.enabledWidgets],
-  );
-
-  const slots = useSlotUsage();
-  const maxSlots = getMaxWidgets(tier);
-  const capped = slots.finite && slots.used >= maxSlots;
-
-  const lockedFor = useCallback(
-    (item: CatalogItem) => {
-      const added = addedIds.has(item.id);
-      const tierLocked =
-        authenticated &&
-        item.requiredTier !== "free" &&
-        !tierMeets(tier, item.requiredTier);
-      return {
-        added,
-        tierLocked,
-        // Free-slot widgets (Clock, Weather) never hit the cap.
-        slotLocked: capped && !added && !tierLocked && !item.freeSlot,
-      };
-    },
-    [addedIds, authenticated, tier, capped],
   );
 
   // At capacity (or gated) the + opens the upgrade modal, named for this
@@ -269,49 +221,6 @@ function CatalogPage() {
     },
     [addWidget, authenticated, lockedFor, setOpen, openUpsell],
   );
-
-  const onTrial = useCallback(async () => {
-    try {
-      await startTrial();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 409) {
-        setTrialRefused(true);
-        toast.error("Your free trial has already been used.");
-      } else {
-        toast.error("Couldn't start your trial. Try again in a moment.");
-      }
-      return;
-    }
-    // Pull the new tier into the token before adding: the server checks
-    // the page limit against it. If that failed, adding now would only hit
-    // the old limit; the shell's focus/poll checks catch up shortly.
-    const refreshed = (await refreshEntitlement?.().catch(() => false)) ?? false;
-    const item = upsell?.item;
-    setUpsell(null);
-    if (!refreshed) {
-      toast("Your trial has started. Scrollr Uplink turns on here in a moment — then add it again.");
-      return;
-    }
-    if (item && !addedIds.has(item.id)) await addWidget(item);
-  }, [refreshEntitlement, upsell, addedIds, addWidget]);
-
-  const onCheckout = useCallback(async (plan: CheckoutPlan) => {
-    const via = await openCheckout(plan, authenticated);
-    if (via === "failed") {
-      toast.error("Couldn't open your browser. Try again in a moment.");
-      return;
-    }
-    setUpsell(null);
-    toast(via === "checkout"
-      ? "Checkout opened in your browser. Scrollr Uplink turns on here as soon as you pay."
-      : "Plans opened in your browser.");
-  }, [authenticated]);
-
-  const onReplace = useCallback(() => {
-    setUpsell(null);
-    void navigate({ to: "/catalog", search: {} });
-    toast("Remove a widget under “In your ticker”, then add the new one.");
-  }, [navigate]);
 
   // Symbol rows ("Add AAPL to your Stocks"). Appending to a widget the user
   // already has needs no slot; only creating one goes through the usual gate.
@@ -370,13 +279,11 @@ function CatalogPage() {
       ? "All widgets"
       : CATEGORY_LABELS[kind];
 
-  const planLine = pagesRoomLine(tier, TIER_LABELS);
-
   const shared = {
     items: allItems,
     addedIds,
     slots,
-    capped,
+    capped: slots.atCapacity,
     planLine,
     onOpen: setOpen,
     onAdd: handleAdd,
@@ -452,24 +359,132 @@ function CatalogPage() {
         onPick={setOpen}
       />
 
-      <AnimatePresence>
-        {upsell && (
-          <UpgradeModal
-            key="upgrade"
-            item={upsell.item}
-            trialEligible={trialEligible}
-            planLine={planLine}
-            onClose={() => setUpsell(null)}
-            onTrial={onTrial}
-            onCheckout={onCheckout}
-            onReplace={onReplace}
-            onComparePlans={() => {
-              setUpsell(null);
-              void navigate({ to: "/uplink" });
-            }}
-          />
-        )}
-      </AnimatePresence>
+      {upgradeModal}
     </PageLayout>
   );
+}
+
+/** The catalog and widget info page share the gate, upgrade prompt and
+ *  post-trial add so neither surface can skip the cardless trial. */
+export function useWidgetActions(closePanel?: () => void) {
+  const navigate = useNavigate();
+  const { prefs, authenticated, tier, freeWidgetLimit, subscriptionInfo, refreshEntitlement } = useShell();
+  const { widgets } = useShellData();
+  const addWidget = useAddWidget();
+
+  // Every Upgrade intent here opens one modal: the trial when the account
+  // may still take it, else one-click checkout. Signed out, Upgrade goes
+  // straight to the website (checkout needs an account).
+  const [upsell, setUpsell] = useState<{ item: CatalogItem | null } | null>(null);
+  const [trialRefused, setTrialRefused] = useState(false);
+  const trialEligible = subscriptionInfo?.trial_eligible === true && !trialRefused;
+
+  const openUpsell = useCallback(
+    (item: CatalogItem | null) => {
+      closePanel?.();
+      setUpsell({ item });
+    },
+    [closePanel],
+  );
+
+  // ── Gating ────────────────────────────────────────────────────
+
+  // Deliberately two different sets. "Added" counts every row so a
+  // disabled widget still reads as added and can't be added twice; the
+  // slot meter counts enabled rows only, matching the server's gate.
+  const addedIds = useMemo(
+    () =>
+      new Set([
+        ...widgets.map((w) => w.widget_type),
+        ...prefs.widgets.enabledWidgets,
+      ]),
+    [widgets, prefs.widgets.enabledWidgets],
+  );
+
+  const slots = useSlotUsage();
+  const capped = slots.atCapacity;
+  const planLine = pagesRoomLine(tier, TIER_LABELS, freeWidgetLimit);
+
+  const lockedFor = useCallback(
+    (item: CatalogItem) => {
+      const added = addedIds.has(item.id);
+      const tierLocked =
+        authenticated &&
+        item.requiredTier !== "free" &&
+        !tierMeets(tier, item.requiredTier);
+      return {
+        added,
+        tierLocked,
+        // Free-slot widgets (Clock, Weather) never hit the cap.
+        slotLocked: capped && !added && !tierLocked && !item.freeSlot,
+      };
+    },
+    [addedIds, authenticated, tier, capped],
+  );
+
+  const onTrial = useCallback(async () => {
+    try {
+      await startTrial();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        setTrialRefused(true);
+        toast.error("Your free trial has already been used.");
+      } else {
+        toast.error("Couldn't start your trial. Try again in a moment.");
+      }
+      return;
+    }
+    // Pull the new tier into the token before adding: the server checks
+    // the page limit against it. If that failed, adding now would only hit
+    // the old limit; the shell's focus/poll checks catch up shortly.
+    const refreshed = (await refreshEntitlement?.().catch(() => false)) ?? false;
+    const item = upsell?.item;
+    setUpsell(null);
+    if (!refreshed) {
+      toast("Your trial has started. Scrollr Uplink turns on here in a moment — then add it again.");
+      return;
+    }
+    if (item && !addedIds.has(item.id)) await addWidget(item);
+  }, [refreshEntitlement, upsell, addedIds, addWidget]);
+
+  const onCheckout = useCallback(async (plan: CheckoutPlan) => {
+    const via = await openCheckout(plan, authenticated);
+    if (via === "failed") {
+      toast.error("Couldn't open your browser. Try again in a moment.");
+      return;
+    }
+    setUpsell(null);
+    toast(via === "checkout"
+      ? "Checkout opened in your browser. Scrollr Uplink turns on here as soon as you pay."
+      : "Plans opened in your browser.");
+  }, [authenticated]);
+
+  const onReplace = useCallback(() => {
+    setUpsell(null);
+    void navigate({ to: "/catalog", search: {} });
+    toast("Remove a widget under “In your ticker”, then add the new one.");
+  }, [navigate]);
+
+  const upgradeModal = (
+    <AnimatePresence>
+      {upsell && (
+        <UpgradeModal
+          key="upgrade"
+          item={upsell.item}
+          trialEligible={trialEligible}
+          planLine={planLine}
+          onClose={() => setUpsell(null)}
+          onTrial={onTrial}
+          onCheckout={onCheckout}
+          onReplace={onReplace}
+          onComparePlans={() => {
+            setUpsell(null);
+            void navigate({ to: "/uplink" });
+          }}
+        />
+      )}
+    </AnimatePresence>
+  );
+
+  return { addWidget, addedIds, lockedFor, openUpsell, planLine, slots, upgradeModal };
 }

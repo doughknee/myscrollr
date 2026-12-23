@@ -17,6 +17,8 @@ func TestRSSWriteBudgetPreservesWidgetAndAllowsToggles(t *testing.T) {
 	if !testsupport.DBAvailable(t) {
 		return
 	}
+	// Leave room for both the custom and curated feeds under test.
+	t.Setenv("STANDARD_FREE_WIDGET_LIMIT", "2")
 	mr, cleanup := testsupport.MiniRedis(t)
 	defer cleanup()
 	ctx := context.Background()

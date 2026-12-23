@@ -240,6 +240,8 @@ func TestIntegrationSubscriptionDeletedResetsAndPrunes(t *testing.T) {
 	setupIntegrationDB(t)
 	stub := newLogtoStub(t)
 	const sub = "user_hook_del"
+	testsupport.MustExec(t, `INSERT INTO user_preferences (logto_sub, canonical_email, plan_cohort, free_widget_limit)
+		VALUES ($1, $2, 'founding_1000', 3)`, sub, sub+"@example.test")
 	seedStripeCustomer(t, sub, "cus_del_1", "ultimate_monthly", "active", false)
 	// Five widgets on Ultimate (unlimited slots) — two over the free
 	// slot cap of three. Staggered created_at pins the prune order.

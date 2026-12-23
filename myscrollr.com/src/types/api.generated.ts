@@ -46,6 +46,11 @@ export interface ErrorResponse {
   error: string;
 }
 
+export interface FoundingEntitlement {
+  plan_cohort: string;
+  free_widget_limit: number;
+}
+
 export interface GitHubHealth {
   connections: number;
   broken: number;
@@ -79,6 +84,7 @@ export interface OverviewLinks {
 }
 
 export interface OverviewResponse {
+  entitlements: FoundingEntitlement;
   identity: OverviewIdentity;
   tier: OverviewTier;
   subscription: SubscriptionResponse | null;
@@ -98,6 +104,7 @@ export interface OverviewWidgetRow {
   type: string;
   enabled: boolean;
   ticker_enabled: boolean;
+  counts_toward_limit: boolean;
 }
 
 export interface OverviewWidgets {
@@ -162,6 +169,8 @@ export interface TierLimitsResponse {
 }
 
 export interface UserPreferences {
+  plan_cohort: string;
+  free_widget_limit: number;
   feed_mode: string;
   feed_position: string;
   feed_behavior: string;

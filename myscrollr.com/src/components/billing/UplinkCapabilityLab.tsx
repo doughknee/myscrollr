@@ -109,11 +109,17 @@ const PAGES: ReadonlyArray<PageSample> = [
   },
 ]
 
+const pageCount = (pages: number) =>
+  `${pages} ${pages === 1 ? 'page' : 'pages'}`
+
 function PagesPane({ freePages }: { freePages: number }) {
   const [plan, setPlan] = useState<'free' | 'uplink'>('uplink')
   const [activePage, setActivePage] = useState(1) // NFL default
   const isFree = plan === 'free'
-  const visibleIndex = isFree && activePage >= freePages ? 1 : activePage
+  // A page Free locks is never the one on show: the preview falls back to
+  // the first page, which every Free allowance includes. The choice itself
+  // is kept, so it comes back with Uplink or a larger allowance.
+  const visibleIndex = isFree && activePage >= freePages ? 0 : activePage
   const current = PAGES[visibleIndex] ?? PAGES[0]
 
   return (
@@ -137,7 +143,9 @@ function PagesPane({ freePages }: { freePages: number }) {
                   : 'text-base-content/70 hover:text-base-content'
               }`}
             >
-              {id === 'free' ? `Free (${freePages} pages)` : 'Uplink (∞ pages)'}
+              {id === 'free'
+                ? `Free (${pageCount(freePages)})`
+                : 'Uplink (∞ pages)'}
             </button>
           ))}
         </div>
@@ -252,7 +260,8 @@ function PagesPane({ freePages }: { freePages: number }) {
           aria-hidden={!isFree}
           className={`${CAPTION} col-start-1 row-start-1 transition-opacity duration-150 ${isFree ? '' : 'opacity-0'}`}
         >
-          Free: {freePages} pages on your bar · swap one out to add another
+          Free: {pageCount(freePages)} on your bar · swap{' '}
+          {freePages === 1 ? 'it' : 'one'} out to add another
         </p>
         <p
           aria-hidden={isFree}
@@ -539,14 +548,22 @@ function WatchlistPane({
 // ── The lab ────────────────────────────────────────────────────
 
 export function UplinkCapabilityLab({
-  freePages,
+  freePages: freePagesProp = 1,
   freeSymbols,
   uplinkSymbols,
 }: {
-  freePages: number
+  /**
+   * Widget pages the viewer keeps on Free: 1, or their own number when it
+   * is known (3 for a Founding 1,000 account).
+   */
+  freePages?: number
   freeSymbols: number
   uplinkSymbols: number
 }) {
+  // Always a whole number of at least 1, so the preview has a page to show.
+  const freePages = Number.isFinite(freePagesProp)
+    ? Math.max(1, Math.floor(freePagesProp))
+    : 1
   const id = useId()
   const [selected, setSelected] = useState<TabId>('pages')
   const buttons = useRef<Array<HTMLButtonElement | null>>([])

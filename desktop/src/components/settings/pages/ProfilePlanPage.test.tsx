@@ -4,6 +4,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 const overview = vi.fn();
 const navigate = vi.hoisted(() => vi.fn());
+const shell = vi.hoisted(() => vi.fn());
+vi.mock("../../../shell-context", () => ({ useShell: shell }));
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigate }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock("../../SlotMeter", () => ({ slotHeadline: () => "", slotSubline: () => "", useSlotUsage: () => ({ used: 0 }) }));
@@ -33,6 +35,45 @@ const page = (
 beforeEach(() => {
   overview.mockReset();
   navigate.mockReset();
+  shell.mockReturnValue({});
+});
+
+describe("ProfilePlanPage free allowance", () => {
+  it.each(["free", "uplink_ultimate"] as const)("keeps the Founding minimum visible on %s", async (tier) => {
+    shell.mockReturnValue({ planCohort: "standard_v2", freeWidgetLimit: 1 });
+    overview.mockResolvedValue({
+      identity: {},
+      entitlements: { plan_cohort: "founding_1000", free_widget_limit: 1 },
+    });
+    page(tier);
+    expect(await screen.findByText("Founding 1,000 · 3 free widgets")).toBeInTheDocument();
+    expect(screen.queryByText(/Standard Free/)).toBeNull();
+  });
+
+  it("prefers the overview allowance to a stale dashboard", async () => {
+    shell.mockReturnValue({ planCohort: "founding_1000", freeWidgetLimit: 3 });
+    overview.mockResolvedValue({
+      identity: {},
+      entitlements: { plan_cohort: "standard_v2", free_widget_limit: 1 },
+    });
+    page();
+    expect(await screen.findByText("Standard Free · 1 free widget")).toBeInTheDocument();
+    expect(screen.queryByText(/Founding 1,000/)).toBeNull();
+  });
+
+  it("uses the dashboard while the overview is loading", () => {
+    shell.mockReturnValue({ planCohort: "standard_v2", freeWidgetLimit: 2 });
+    overview.mockReturnValue(new Promise(() => {}));
+    page();
+    expect(screen.getByText("Standard Free · 2 free widgets")).toBeInTheDocument();
+  });
+
+  it("does not label a standard Uplink account as Free", () => {
+    shell.mockReturnValue({ planCohort: "standard_v2", freeWidgetLimit: 1 });
+    overview.mockReturnValue(new Promise(() => {}));
+    page("uplink_ultimate");
+    expect(screen.queryByText(/Standard Free/)).toBeNull();
+  });
 });
 
 // UD-10: a failed profile load used to leave empty editable fields with example placeholders.
