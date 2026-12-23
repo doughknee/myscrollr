@@ -235,7 +235,14 @@ func HandleClaimFoundingSlot(c *fiber.Ctx) error {
 			return unavailable()
 		}
 		if !status.Open {
-			return c.JSON(current)
+			// Re-read after observing !status.Open so a concurrent claim (or
+			// backfill) that just filled the final slot for this account cannot
+			// return a stale standard_v2 entitlement.
+			latest, err := platform.UserEntitlementWith(ctx, platform.DBPool, userID)
+			if err != nil {
+				return unavailable()
+			}
+			return c.JSON(latest)
 		}
 	}
 
