@@ -94,4 +94,11 @@ func TestFoundingBackfillVerifiedUsersAndReplay(t *testing.T) {
 			t.Fatalf("pass %d: winners=%q claimed=%d founders=%d hashes=%d matched=%d", pass, winners, claimed, founders, hashes, matched)
 		}
 	}
+
+	// Running the script without loading any rows into _founding_verified_users
+	// must abort instead of committing zero founders.
+	emptyBackfill := before + strings.Replace(after, "\nCOMMIT;\n", "\nDROP TABLE _founding_verified_users;\n", 1)
+	if _, err := tx.Exec(ctx, emptyBackfill); err == nil || !strings.Contains(err.Error(), "No verified users loaded") {
+		t.Fatalf("expected empty-import guard error, got %v", err)
+	}
 }

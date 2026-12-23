@@ -63,7 +63,7 @@ type FoundingSlotStore interface {
 }
 
 type FoundingSlotTx interface {
-	FoundingOwners(ctx context.Context, userID, canonicalEmail string) (userFounding, emailTaken bool, err error)
+	FoundingOwners(ctx context.Context, userID, canonicalEmail string) (userFounding, emailTaken, excluded bool, err error)
 	TryRecordClaim(ctx context.Context, emailHash string) (inserted bool, err error)
 	SaveEntitlement(ctx context.Context, userID, canonicalEmail string, entitlement FoundingEntitlement) (FoundingEntitlement, error)
 	IncrementClaimed(ctx context.Context) error
@@ -79,12 +79,15 @@ func ClaimFoundingSlot(ctx context.Context, store FoundingSlotStore, userID, ema
 	founder := FoundingEntitlement{PlanCohort: PlanCohortFounding1000, FreeWidgetLimit: FoundingFreeWidgetLimit}
 	result := FoundingEntitlement{PlanCohort: PlanCohortStandardV2, FreeWidgetLimit: platform.StandardFreeWidgetLimit()}
 	err := store.WithLockedSlots(ctx, now, func(status FoundingStatus, tx FoundingSlotTx) error {
-		alreadyFounding, emailTaken, err := tx.FoundingOwners(ctx, userID, canonical)
+		alreadyFounding, emailTaken, excluded, err := tx.FoundingOwners(ctx, userID, canonical)
 		if err != nil {
 			return err
 		}
 		if alreadyFounding {
 			result = founder
+			return nil
+		}
+		if excluded {
 			return nil
 		}
 		if status.Open && canonical != "" && !emailTaken {
@@ -141,13 +144,19 @@ func (PostgresFoundingSlotStore) WithLockedSlots(ctx context.Context, now time.T
 	})
 }
 
-func (tx postgresFoundingSlotTx) FoundingOwners(ctx context.Context, userID, canonicalEmail string) (bool, bool, error) {
-	var userFounding, emailTaken bool
+func (tx postgresFoundingSlotTx) FoundingOwners(ctx context.Context, userID, canonicalEmail string) (bool, bool, bool, error) {
+	var userFounding, emailTaken, excluded bool
 	err := tx.QueryRow(ctx, `
 		SELECT EXISTS (SELECT 1 FROM user_preferences WHERE plan_cohort = 'founding_1000' AND logto_sub = $1),
-		       EXISTS (SELECT 1 FROM user_preferences WHERE plan_cohort = 'founding_1000' AND canonical_email = $2)`,
-		userID, canonicalEmail).Scan(&userFounding, &emailTaken)
-	return userFounding, emailTaken, err
+		       EXISTS (SELECT 1 FROM user_preferences WHERE plan_cohort = 'founding_1000' AND canonical_email = $2),
+		       EXISTS (SELECT 1 FROM admin_users
+		               WHERE logto_sub = $1 OR regexp_replace(lower(btrim(email)), '[+][^@]*@', '@') = $2)
+		    OR EXISTS (SELECT 1 FROM product_analytics_enrollments
+		               WHERE logto_sub = $1 AND internal = true)
+		    OR EXISTS (SELECT 1 FROM user_deletion_requests
+		               WHERE logto_sub = $1 AND status IS DISTINCT FROM 'canceled')`,
+		userID, canonicalEmail).Scan(&userFounding, &emailTaken, &excluded)
+	return userFounding, emailTaken, excluded, err
 }
 
 func (tx postgresFoundingSlotTx) TryRecordClaim(ctx context.Context, emailHash string) (bool, error) {
@@ -218,6 +227,17 @@ func HandleClaimFoundingSlot(c *fiber.Ctx) error {
 	if current.PlanCohort == PlanCohortFounding1000 {
 		return c.JSON(current)
 	}
+	// Fast-path when the offer is closed so non-founders never trigger Logto
+	// lookups or queue on the global founding_slots row lock.
+	if platform.DBPool != nil {
+		status, err := scanFoundingStatus(platform.DBPool.QueryRow(ctx, foundingSlotsQuery), time.Now().UTC())
+		if err != nil {
+			return unavailable()
+		}
+		if !status.Open {
+			return c.JSON(current)
+		}
+	}
 
 	email, err := foundingPrimaryEmail(userID)
 	if err != nil {
@@ -230,23 +250,13 @@ func HandleClaimFoundingSlot(c *fiber.Ctx) error {
 	if platform.DBPool == nil {
 		return unavailable()
 	}
-	// Match the backfill's staff and deletion exclusions before any writes.
-	var excluded bool
-	err = platform.DBPool.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM admin_users
-		               WHERE logto_sub = $1 OR regexp_replace(lower(btrim(email)), '[+][^@]*@', '@') = $2)
-		    OR EXISTS (SELECT 1 FROM user_deletion_requests
-		               WHERE logto_sub = $1 AND status IS DISTINCT FROM 'canceled')`, userID, canonical).Scan(&excluded)
-	if err != nil {
-		return unavailable()
-	}
-	if excluded {
-		return c.JSON(current)
-	}
 
 	entitlement, err := ClaimFoundingSlot(ctx, PostgresFoundingSlotStore{}, userID, email, time.Now().UTC())
 	if err != nil {
 		return unavailable()
+	}
+	if entitlement.PlanCohort != PlanCohortFounding1000 {
+		return c.JSON(current)
 	}
 	if platform.Rdb != nil {
 		platform.InvalidateDashboardCache(userID)

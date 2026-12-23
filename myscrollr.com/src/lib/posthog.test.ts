@@ -969,6 +969,7 @@ describe('website PostHog privacy boundary', () => {
       fresh.resetWebsiteAnalyticsIdentity()
       await vi.dynamicImportSettled()
 
+      expect(fresh.hasPendingWebsiteSignupFlow()).toBe(false)
       expect(sdk.capture).not.toHaveBeenCalled()
       expect(sdk.identify).not.toHaveBeenCalled()
       // Signing out is not declining: the next page is counted again.
@@ -1028,6 +1029,24 @@ describe('website PostHog privacy boundary', () => {
       } finally {
         for (const spy of spies) spy.mockRestore()
         // A choice that saves replaces the one held for the open page.
+        setWebsiteAnalyticsDecision('declined')
+      }
+    })
+
+    it('honors a decline even when localStorage still holds an earlier enabled choice and setItem throws', async () => {
+      setWebsiteAnalyticsDecision('enabled')
+      await vi.dynamicImportSettled()
+      const setSpy = vi
+        .spyOn(localStorage, 'setItem')
+        .mockImplementation(blocked)
+      try {
+        expect(() => setWebsiteAnalyticsDecision('declined')).not.toThrow()
+        expect(getWebsiteAnalyticsDecision()).toBe('declined')
+        sdk.capture.mockClear()
+        captureWebsitePageview('/download')
+        expect(sdk.capture).not.toHaveBeenCalled()
+      } finally {
+        setSpy.mockRestore()
         setWebsiteAnalyticsDecision('declined')
       }
     })

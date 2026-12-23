@@ -65,19 +65,21 @@ func TestComputeFoundingStatus(t *testing.T) {
 }
 
 type memoryFoundingStore struct {
-	mu      sync.Mutex
-	claimed int
-	users   map[string]FoundingEntitlement
-	emails  map[string]bool
-	claims  map[string]bool
+	mu       sync.Mutex
+	claimed  int
+	users    map[string]FoundingEntitlement
+	emails   map[string]bool
+	claims   map[string]bool
+	excluded map[string]bool
 }
 
 func newMemoryFoundingStore(claimed int) *memoryFoundingStore {
 	return &memoryFoundingStore{
-		claimed: claimed,
-		users:   make(map[string]FoundingEntitlement),
-		emails:  make(map[string]bool),
-		claims:  make(map[string]bool),
+		claimed:  claimed,
+		users:    make(map[string]FoundingEntitlement),
+		emails:   make(map[string]bool),
+		claims:   make(map[string]bool),
+		excluded: make(map[string]bool),
 	}
 }
 
@@ -87,8 +89,8 @@ func (s *memoryFoundingStore) WithLockedSlots(_ context.Context, now time.Time, 
 	return fn(ComputeFoundingStatus(s.claimed, 1000, foundingCutoff, now), s)
 }
 
-func (s *memoryFoundingStore) FoundingOwners(_ context.Context, userID, email string) (bool, bool, error) {
-	return s.users[userID].PlanCohort == PlanCohortFounding1000, s.emails[email], nil
+func (s *memoryFoundingStore) FoundingOwners(_ context.Context, userID, email string) (bool, bool, bool, error) {
+	return s.users[userID].PlanCohort == PlanCohortFounding1000, s.emails[email], s.excluded[userID], nil
 }
 
 func (s *memoryFoundingStore) SaveEntitlement(_ context.Context, userID, email string, entitlement FoundingEntitlement) (FoundingEntitlement, error) {
@@ -137,6 +139,20 @@ func TestClaimFoundingSlot(t *testing.T) {
 		if err != nil || got != tc.want || store.users[tc.userID] != tc.want || store.claimed != 701 {
 			t.Fatalf("%s: got %+v, stored %+v, claimed %d, err %v", tc.email, got, store.users[tc.userID], store.claimed, err)
 		}
+	}
+}
+
+func TestClaimFoundingSlotSkipsExcludedAccounts(t *testing.T) {
+	t.Setenv("STANDARD_FREE_WIDGET_LIMIT", "2")
+	store := newMemoryFoundingStore(700)
+	store.excluded["internal-user"] = true
+	got, err := ClaimFoundingSlot(t.Context(), store, "internal-user", "internal@example.com", foundingCutoff.Add(-time.Hour))
+	want := FoundingEntitlement{PlanCohort: PlanCohortStandardV2, FreeWidgetLimit: 2}
+	if err != nil || got != want || store.claimed != 700 || len(store.claims) != 0 {
+		t.Fatalf("excluded claim = %+v, claimed=%d claims=%d err=%v", got, store.claimed, len(store.claims), err)
+	}
+	if _, written := store.users["internal-user"]; written {
+		t.Fatalf("excluded account unexpectedly persisted: %+v", store.users["internal-user"])
 	}
 }
 
@@ -472,12 +488,15 @@ func TestClaimEndpointExcludedAccounts(t *testing.T) {
 	t.Cleanup(func() {
 		foundingPrimaryEmail = old
 		testsupport.MustExec(t, `DELETE FROM admin_users WHERE email IN ('slot-staff@example.test', 'Slot-Admin+staff@example.test')`)
+		testsupport.MustExec(t, `DELETE FROM product_analytics_enrollments WHERE logto_sub LIKE 'founding-racer-%'`)
 		testsupport.MustExec(t, `DELETE FROM user_deletion_requests WHERE logto_sub LIKE 'founding-racer-%'`)
 		testsupport.MustExec(t, `UPDATE founding_slots SET cutoff_at = $1 WHERE id=1`, foundingCutoff)
 	})
 	testsupport.MustExec(t, `UPDATE founding_slots SET cutoff_at = now() + interval '1 day' WHERE id=1`)
 	testsupport.MustExec(t, `INSERT INTO admin_users (logto_sub, email) VALUES
 		('founding-racer-admin','slot-staff@example.test'), (NULL,'Slot-Admin+staff@example.test')`)
+	testsupport.MustExec(t, `INSERT INTO product_analytics_enrollments (logto_sub, internal) VALUES
+		('founding-racer-internal', true)`)
 	testsupport.MustExec(t, `INSERT INTO user_deletion_requests (logto_sub, status, purge_at) VALUES
 		('founding-racer-pending', 'pending', now()), ('founding-racer-purged', 'purged', now()),
 		('founding-racer-canceled', 'canceled', now())`)
@@ -487,6 +506,7 @@ func TestClaimEndpointExcludedAccounts(t *testing.T) {
 	}{
 		{"admin", "changed@example.test", false},
 		{"by-email", "slot-admin+other@example.test", false},
+		{"internal", "internal-only@example.test", false},
 		{"pending", "pending@example.test", false},
 		{"purged", "purged@example.test", false},
 		{"canceled", "canceled@example.test", true},
@@ -515,6 +535,32 @@ func TestClaimEndpointExcludedAccounts(t *testing.T) {
 			}
 			assertFoundingClaim(t, CanonicalEmail(tc.email), claimed, tc.eligible)
 		})
+	}
+}
+
+func TestClaimEndpointClosedOfferSkipsLogtoAndLock(t *testing.T) {
+	setupFoundingPostgres(t, 1000)
+	t.Setenv("STANDARD_FREE_WIDGET_LIMIT", "2")
+	old := foundingPrimaryEmail
+	t.Cleanup(func() { foundingPrimaryEmail = old })
+	foundingPrimaryEmail = func(string) (string, error) {
+		t.Error("closed offer unexpectedly called Logto")
+		return "", errors.New("Logto should not be called")
+	}
+	app := fiber.New()
+	app.Post("/", func(c *fiber.Ctx) error {
+		c.Locals("user_id", "founding-racer-closed")
+		return HandleClaimFoundingSlot(c)
+	})
+	resp, err := app.Test(httptest.NewRequest(http.MethodPost, "/", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var got FoundingEntitlement
+	want := FoundingEntitlement{PlanCohort: PlanCohortStandardV2, FreeWidgetLimit: 2}
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil || resp.StatusCode != 200 || got != want {
+		t.Fatalf("status=%d got=%+v want=%+v err=%v", resp.StatusCode, got, want, err)
 	}
 }
 

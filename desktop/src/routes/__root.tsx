@@ -372,7 +372,18 @@ export function DowngradePrompt({
       // /keep requires a nonempty server selection. Local-only choices
       // leave all counted server rows switched off, with their config intact.
       const disabled = activeWidgets.map((w) => w.id).filter((id) => !local.has(id));
-      for (const id of disabled) await dataWidgetsApi.update(id, { enabled: false });
+      let mutated = false;
+      try {
+        for (const id of disabled) {
+          await dataWidgetsApi.update(id, { enabled: false });
+          mutated = true;
+        }
+      } catch (err) {
+        // Refresh cached dashboard state only if an earlier disable landed on
+        // the server before this failure.
+        if (mutated) void client.invalidateQueries({ queryKey: queryKeys.dashboard });
+        throw err;
+      }
       return { kept: [], disabled, plan_cohort: planCohort, free_widget_limit: freeWidgetLimit };
     },
     // Even offline, surface a failed save so the dialog stays dismissible.

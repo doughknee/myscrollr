@@ -18,6 +18,14 @@ CREATE TEMP TABLE _founding_verified_users (
 ) ON COMMIT DROP;
 -- \copy _founding_verified_users (logto_sub, canonical_email) FROM 'verified-founding-emails.csv' WITH (FORMAT csv, HEADER true)
 
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM _founding_verified_users) THEN
+        RAISE EXCEPTION 'No verified users loaded into _founding_verified_users';
+    END IF;
+END;
+$$;
+
 -- Take the same lock as ClaimFoundingSlot, then keep the population stable
 -- through selection and recount. Load the CSV first to minimize lock time.
 SELECT claimed, cap FROM founding_slots WHERE id = 1 FOR UPDATE;

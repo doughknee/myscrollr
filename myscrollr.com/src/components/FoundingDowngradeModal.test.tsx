@@ -554,4 +554,22 @@ describe('FoundingDowngradeModal', () => {
     await view.render({ ...base, open: false })
     expect(document.activeElement).toBe(elsewhere)
   })
+
+  it('blocks Close, Escape, and Re-subscribe while a save is in flight', async () => {
+    const onClose = vi.fn()
+    const onResubscribe = vi.fn()
+    const view = await mount(props({ onClose, onResubscribe, busy: true }))
+
+    expect(view.closeButton().disabled).toBe(true)
+    expect(view.resubscribe().disabled).toBe(true)
+    act(() => {
+      view.closeButton().click()
+      view.resubscribe().click()
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      )
+    })
+    expect(onClose).not.toHaveBeenCalled()
+    expect(onResubscribe).not.toHaveBeenCalled()
+  })
 })

@@ -297,14 +297,14 @@ function initialize(): boolean {
 
 export function getWebsiteAnalyticsDecision(): WebsiteAnalyticsDecision {
   if (typeof window === 'undefined') return 'unknown'
+  if (unsavedChoice) return unsavedChoice
   let value: string | null = null
   try {
     value = localStorage.getItem(STORAGE_KEY)
   } catch {
-    // Storage is blocked: fall through to a choice made on this page.
+    // Storage is blocked: fall through to the regional policy.
   }
   if (value === 'enabled' || value === 'declined') return value
-  if (unsavedChoice) return unsavedChoice
   return analyticsPolicy === 'default-on' ? 'enabled' : 'unknown'
 }
 
@@ -532,8 +532,9 @@ export function clearWebsiteAnalyticsCohort(): void {
 
 export function resetWebsiteAnalyticsIdentity(): void {
   // Signing out ends the visit: anything still waiting on the SDK is
-  // dropped and the campaign tags go, whether or not the SDK ever loaded.
+  // dropped and pending signup/campaign tags go, whether or not the SDK ever loaded.
   consentEpoch += 1
+  removeSession(SIGNUP_FLOW_KEY)
   removeSession(UTM_KEY)
   if (!initialized) return
   withSdk((posthog) => {

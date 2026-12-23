@@ -438,6 +438,22 @@ describe("root downgrade gating with the dashboard cache", () => {
     await waitFor(expectNoPrompt);
   });
 
+  it("refreshes dashboard state if a local-only disable fails partway through", async () => {
+    const { client, update, changed } = mountPlan({
+      rows: [row("sports_nfl"), row("sports_nba")],
+      local: ["timer", "weather"],
+    });
+    const invalidateSpy = vi.spyOn(client, "invalidateQueries");
+    update
+      .mockResolvedValueOnce({ ...row("sports_nfl"), enabled: false })
+      .mockRejectedValueOnce(new Error("network timeout"));
+    fireEvent.click(await screen.findByRole("checkbox", { name: /Timer/ }));
+    fireEvent.click(keep());
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn’t save your selection");
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.dashboard });
+    expect(changed).not.toHaveBeenCalled();
+  });
+
   it("splits mixed choices and merges the server response even if the refresh fails", async () => {
     const { save, cached, changed, refreshFailed } = mountPlan({
       rows: [row("sports_nfl"), row("sports_nba"), row("sports_nhl")],
