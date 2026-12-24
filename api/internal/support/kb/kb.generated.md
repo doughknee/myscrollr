@@ -4,9 +4,9 @@
 
 This is the authoritative product reference for support replies. Anything stated here is ground truth; the Policies section says what may and may not be repeated to a user.
 
-Current desktop version: **1.9.1**.
+Current desktop version: **1.9.2**.
 
-<!-- source: github.com/doughknee/myscrollr/releases (newest published desktop release per channel) @ desktop-v1.9.1 -->
+<!-- source: github.com/doughknee/myscrollr/releases (newest published desktop release per channel) @ desktop-v1.9.2 -->
 
 ## Policies
 
@@ -785,8 +785,18 @@ Order matters here. Today the page opens with *Scroll mode*, which is the fourth
 
 ## Recent release notes
 
-<!-- source: github.com/doughknee/myscrollr/releases @ desktop-v1.9.1 -->
+<!-- source: github.com/doughknee/myscrollr/releases @ desktop-v1.9.2 -->
 The last 8 published releases, newest first, as users read them.
+
+### Scrollr 1.9.2 — Founding 1,000 & Per-Account Widget Limits (`desktop-v1.9.2`, 2026-12-24)
+
+#### ✨ New
+- **Founding 1,000 auto-claim & badge.** Eligible accounts automatically claim a Founding 1,000 spot on sign-in (keeping 3 free widgets permanently) and display their Founding 1,000 badge under **Settings → Profile & Plan**. (#614)
+- **In-app downgrade picker.** When an Uplink trial or subscription ends with more widgets than your free allowance, choose which widget(s) to keep active directly inside the app while the rest stay paused. (#614)
+
+#### 💄 Improvements
+- **Per-account free slot meter.** The sidebar, catalog, widget info, and in-app Uplink screens now reflect your account's exact free widget allowance (3 for Founding 1,000, 1 for new Standard accounts) and offer the 14-day cardless Uplink trial right when you hit your limit. (#614)
+- **Better crash & error diagnostics.** Handled desktop and Rust runtime failures now report cleanly with release source maps for faster fixes. (#611, #612)
 
 ### Scrollr 1.9.1 — New in-app Uplink experience (`desktop-v1.9.1`, 2026-12-15)
 
@@ -873,16 +883,3 @@ PNG, JPEG, GIF and WebP uploads remain supported. The request limit accommodates
 Support security records now help investigate suspicious requests while keeping message text, screenshot contents, and sign-in tokens out of those records.
 
 Normal support requests and screenshot uploads continue to work as before. No desktop update is required.
-
-### Server update - Safer support and security records (`server-2026.10.26.1`, 2026-10-26)
-
-Support security and privacy improvements are now live.
-
-- Security reports receive staff review, and automatic closure requires a clear resolved follow-up.
-- Automated replies use less private context and filter unsafe formatting and links.
-- Support image uploads validate actual image contents while retaining PNG, JPEG, GIF, and WebP support.
-- Added limited, privacy-conscious security records to help investigate abuse.
-
-Signup configuration and feed ownership are unchanged. No desktop update is required.
-
-Changes: https://github.com/doughknee/myscrollr/pull/521
