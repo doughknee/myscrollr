@@ -2,6 +2,14 @@
 
 Non-obvious calls, newest first. Date, decision, why.
 
+## 2026-12-24 — Legal reader contrast (SCROLLR-509)
+
+- Text on `/legal` uses two inks only: `text-base-content` at /70 or stronger, and `text-primary-ink` for accents (section headings, badges, document codes, links). The raw brand green is 1.92:1 on the light panel and `text-base-content/60` is 4.48:1, so neither can carry text. These match what `components/terminal.tsx` and the footer already use.
+- Callout copy is neutral ink in both themes. The warning or info colour stays on the icon, the border and the tint. Amber text is 1.8:1 on its own light tint, and a neutral rule holds in every theme family without a per-theme exception.
+- Links in the reader footer are underlined. Colour alone no longer separates them from the sentence around them now that both are dark.
+- "READ →" on an unread ledger row is no longer dimmed to 80%. The ink at 80% is 3.75:1 on white; "READING" against "READ →" already tells the rows apart.
+- `components/legal/readerContrast.test.ts` does the WCAG arithmetic from the route's classes and the stylesheet's tokens, so a later tint change fails CI without a browser. axe in a real browser stays the acceptance check.
+
 ## 2026-12-24 — Shortcut hints (SCROLLR-486)
 
 - The frontend reads the platform from one place, `desktop/src/lib/platform.ts`. The window chrome (`IS_MACOS`, `IS_WINDOWS`) and the client User-Agent used to sniff it separately; they now call the same helper, so a shortcut hint cannot disagree with the chrome about which OS it is on.

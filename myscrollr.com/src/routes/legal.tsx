@@ -108,7 +108,7 @@ function LegalPage() {
                 key={group.category}
                 className="border-t border-hairline first:border-t-0"
               >
-                <div className="px-3 pb-1 pt-5 font-mono text-[10px] uppercase tracking-[0.16em] text-base-content/35">
+                <div className="px-3 pb-1 pt-5 font-mono text-[10px] uppercase tracking-[0.16em] text-base-content/70">
                   {group.label}
                 </div>
                 {group.docs.map((doc) => {
@@ -138,7 +138,7 @@ function LegalPage() {
                       )}
                       <span
                         className={`font-mono text-xs ${
-                          isActive ? 'text-primary' : 'text-base-content/40'
+                          isActive ? 'text-primary-ink' : 'text-base-content/70'
                         }`}
                       >
                         {docCodes.get(doc.slug)}
@@ -149,21 +149,17 @@ function LegalPage() {
                             {doc.title}
                           </span>
                           {doc.badge && (
-                            <span className="rounded-[3px] border border-primary/40 px-2 py-[3px] font-mono text-[10px] tracking-[0.12em] text-primary">
+                            <span className="rounded-[3px] border border-primary-ink/40 px-2 py-[3px] font-mono text-[10px] tracking-[0.12em] text-primary-ink">
                               {doc.badge}
                             </span>
                           )}
                         </span>
-                        <span className="mt-1 block text-sm text-base-content/55">
+                        <span className="mt-1 block text-sm text-base-content/70">
                           Last updated {doc.lastUpdated} · Effective{' '}
                           {doc.effectiveDate}
                         </span>
                       </span>
-                      <span
-                        className={`hidden whitespace-nowrap font-mono text-sm text-primary sm:block ${
-                          isActive ? '' : 'opacity-80'
-                        }`}
-                      >
+                      <span className="hidden whitespace-nowrap font-mono text-sm text-primary-ink sm:block">
                         {isActive ? 'READING' : 'READ →'}
                       </span>
                     </button>
@@ -203,6 +199,15 @@ function LegalPage() {
 
 // ── Document Content ────────────────────────────────────────────
 
+// Contrast (SCROLLR-509): every text colour in this file has to clear WCAG AA
+// (4.5:1) on the panel in both themes. That rules out the raw brand colours
+// (`text-primary` is 1.92:1 on the light panel; `text-warning` 1.8:1) and any
+// `text-base-content` tint under /62 (/60 is 4.48:1 on white). Use
+// `text-primary-ink` for accent text and /70 or stronger for everything else;
+// `components/legal/readerContrast.test.ts` holds the line.
+const DOC_LINK =
+  'text-primary-ink underline decoration-primary-ink/40 underline-offset-2 transition-colors hover:decoration-primary-ink'
+
 function DocumentContent({ doc }: { doc: LegalDocument }) {
   return (
     <article className="rounded-[8px] border border-hairline bg-panel px-6 py-10 sm:px-12 sm:py-12">
@@ -211,12 +216,12 @@ function DocumentContent({ doc }: { doc: LegalDocument }) {
         <h2 className="type-display m-0 text-[clamp(28px,3.5vw,44px)]">
           {doc.title}
         </h2>
-        <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-hairline-minor pb-8 font-mono text-[11px] uppercase tracking-[0.1em] text-base-content/40">
+        <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-hairline-minor pb-8 font-mono text-[11px] uppercase tracking-[0.1em] text-base-content/70">
           <span>Last updated {doc.lastUpdated}</span>
-          <span className="text-base-content/20">·</span>
+          <span aria-hidden="true">·</span>
           <span>Effective {doc.effectiveDate}</span>
           {doc.badge && (
-            <span className="rounded-[3px] border border-primary/40 px-2 py-[3px] text-[10px] tracking-[0.12em] text-primary">
+            <span className="rounded-[3px] border border-primary-ink/40 px-2 py-[3px] text-[10px] tracking-[0.12em] text-primary-ink">
               {doc.badge}
             </span>
           )}
@@ -232,10 +237,10 @@ function DocumentContent({ doc }: { doc: LegalDocument }) {
             >
               {/* Section header */}
               <div className="mb-4 flex items-center gap-3">
-                <span className="w-6 text-right font-mono text-[10px] tabular-nums text-base-content/30">
+                <span className="w-6 text-right font-mono text-[10px] tabular-nums text-base-content/70">
                   {String(i + 1).padStart(2, '0')}
                 </span>
-                <h3 className="m-0 text-sm font-bold text-primary">
+                <h3 className="m-0 text-sm font-bold text-primary-ink">
                   {section.heading}
                 </h3>
               </div>
@@ -248,7 +253,7 @@ function DocumentContent({ doc }: { doc: LegalDocument }) {
                 {section.content.map((paragraph, j) => (
                   <p
                     key={j}
-                    className="m-0 text-sm leading-relaxed text-base-content/60"
+                    className="m-0 text-sm leading-relaxed text-base-content/75"
                   >
                     {paragraph}
                   </p>
@@ -265,19 +270,16 @@ function DocumentContent({ doc }: { doc: LegalDocument }) {
 
         {/* Document footer */}
         <div className="mt-16 border-t border-hairline pt-8">
-          <div className="flex flex-wrap items-center gap-4 font-mono text-[10px] uppercase tracking-[0.1em] text-base-content/35">
+          <div className="flex flex-wrap items-center gap-4 font-mono text-[10px] uppercase tracking-[0.1em] text-base-content/70">
             <span>{doc.title}</span>
-            <span className="text-base-content/15">·</span>
+            <span aria-hidden="true">·</span>
             <span>Last updated {doc.lastUpdated}</span>
-            <span className="text-base-content/15">·</span>
+            <span aria-hidden="true">·</span>
             <span>Effective {doc.effectiveDate}</span>
           </div>
-          <p className="mt-3 max-w-2xl text-xs leading-relaxed text-base-content/40">
+          <p className="mt-3 max-w-2xl text-xs leading-relaxed text-base-content/70">
             Questions about this document? Reach out via{' '}
-            <Link
-              to="/support"
-              className="text-primary/70 transition-colors hover:text-primary"
-            >
+            <Link to="/support" className={DOC_LINK}>
               Support
             </Link>{' '}
             or{' '}
@@ -285,7 +287,7 @@ function DocumentContent({ doc }: { doc: LegalDocument }) {
               href="https://discord.gg/85b49TcGJa"
               target="_blank"
               rel="noopener noreferrer"
-              className="text-primary/70 transition-colors hover:text-primary"
+              className={DOC_LINK}
             >
               Discord
             </a>
@@ -320,11 +322,7 @@ function Callout({
         >
           {isWarning ? <AlertTriangle size={16} /> : <Info size={16} />}
         </div>
-        <p
-          className={`m-0 text-xs font-medium leading-relaxed ${
-            isWarning ? 'text-warning/80' : 'text-info/80'
-          }`}
-        >
+        <p className="m-0 text-xs font-medium leading-relaxed text-base-content/80">
           {callout.text}
         </p>
       </div>
