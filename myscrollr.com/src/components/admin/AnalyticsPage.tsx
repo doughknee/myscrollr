@@ -1,19 +1,12 @@
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useId,
-  useRef,
-  useState,
-} from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { SignupTrend } from './SignupTrend'
 import { AnalyticsTrend } from './AnalyticsTrend'
 import { ReportBoundary } from './ReportBoundary'
 import { AnalyticsDetails } from './AnalyticsDetails'
 import { AnalyticsStage } from './AnalyticsStage'
 import { AnalyticsPanels } from './AnalyticsPanels'
+import { AnalyticsRefreshStatus } from './AnalyticsRefreshStatus'
 import { AnalyticsWidgetTable } from './AnalyticsWidgetTable'
 import './analytics.css'
 import {
@@ -117,12 +110,6 @@ const APPLICATIONS = [
   { value: 'desktop', label: 'Desktop app' },
 ] as const
 
-const RefreshStatusContext = createContext<{
-  view: AnalyticsView
-  message: string
-  retry: () => void
-} | null>(null)
-
 const STAGES = [
   { key: 'started', label: 'Registration started', path: 'Entry' },
   { key: 'identifier_submitted', label: 'Identifier submitted', path: 'Entry' },
@@ -164,6 +151,7 @@ function AnalyticsWorkspace() {
   const search = useSearch({ from: '/admin/analytics' })
   const navigate = useNavigate({ from: '/admin/analytics' })
   const [refresh, setRefresh] = useState(0)
+  const commandBar = useRef<HTMLDivElement>(null)
   const { os, period, plan, version, view } = search
   const populationKey = `${period}:${os ?? ''}:${version ?? ''}:${plan ?? ''}`
   const filtered = Boolean(os || version || plan)
@@ -250,6 +238,9 @@ function AnalyticsWorkspace() {
     true,
   )
 
+  // What the visible view draws from. The refresh status under the command
+  // bar speaks for these and no others: a hidden view's failure is said when
+  // that view is opened.
   const visibleReports =
     view === 'growth'
       ? [
@@ -267,9 +258,6 @@ function AnalyticsWorkspace() {
             report: { desktop, revenue, support }[view],
           },
         ]
-  const retainedReports = visibleReports.filter(
-    ({ report }) => report.data && report.error,
-  )
 
   const sectionVerdicts: Record<AnalyticsView, Verdict> = {
     growth: reportVerdict(() => growthVerdict(audience.data)),
@@ -287,7 +275,7 @@ function AnalyticsWorkspace() {
             <p>How Scrollr is growing, and how people use it.</p>
           </div>
         </header>
-        <div className="analytics-command-bar">
+        <div className="analytics-command-bar" ref={commandBar}>
           <SectionNav
             view={view}
             period={period}
@@ -344,120 +332,128 @@ function AnalyticsWorkspace() {
               else support.retry()
             }}
           />
+          <AnalyticsRefreshStatus
+            reports={visibleReports}
+            restoreFocus={() => {
+              // Retry and Cancel leave with the state they end; focus goes to
+              // the report they acted on rather than falling to the page.
+              // Scrolled down, that heading is above the window or under this
+              // sticky bar, so focus stays on screen: the bar's own Refresh.
+              const heading = document.getElementById(`${view}-heading`)
+              const bar = commandBar.current
+              const stickyRefresh = bar?.querySelector<HTMLElement>(
+                '.analytics-nav-controls > button',
+              )
+              const headingHidden =
+                heading && bar
+                  ? heading.getBoundingClientRect().top <
+                    bar.getBoundingClientRect().bottom
+                  : false
+              const target = (headingHidden && stickyRefresh) || heading
+              target?.focus({ preventScroll: true })
+            }}
+          />
         </div>
-        <RefreshStatusContext.Provider
-          value={
-            retainedReports.length
-              ? {
-                  view,
-                  message: `Showing saved results. ${retainedReports.map(({ label }) => label).join(', ')} couldn't refresh.`,
-                  retry: () =>
-                    retainedReports.forEach(({ report }) => report.retry()),
-                }
-              : null
-          }
+        <AnalyticsStage
+          transitionKey={`${view}:${period}:${os}:${version}:${plan}`}
         >
-          <AnalyticsStage
-            transitionKey={`${view}:${period}:${os}:${version}:${plan}`}
+          <div
+            hidden={view !== 'growth'}
+            inert={view !== 'growth'}
+            aria-hidden={view !== 'growth'}
           >
-            <div
-              hidden={view !== 'growth'}
-              inert={view !== 'growth'}
-              aria-hidden={view !== 'growth'}
+            <ReportBoundary
+              label="Growth"
+              resetKeys={[audience.data, website.data, desktop.data]}
+              onRetry={() => {
+                audience.retry()
+                website.retry()
+                desktop.retry()
+              }}
             >
-              <ReportBoundary
-                label="Growth"
-                resetKeys={[audience.data, website.data, desktop.data]}
-                onRetry={() => {
-                  audience.retry()
-                  website.retry()
-                  desktop.retry()
-                }}
-              >
-                <GrowthContent
-                  period={period}
-                  verdict={sectionVerdicts.growth}
-                  audience={audience}
-                  website={website}
-                  populationFiltered={filtered}
-                  desktop={desktop}
-                  investigations={
-                    <>
-                      <ReportBoundary
-                        label="Week-1 return"
-                        resetKeys={[week1Return.data]}
-                        onRetry={week1Return.retry}
-                      >
-                        <Week1ReturnContent report={week1Return} />
-                      </ReportBoundary>
-                    </>
-                  }
-                  diagnostics={
-                    <SignupDiagnosticsSection
-                      period={period}
-                      refresh={refresh}
-                      expanded
-                    />
-                  }
-                />
-              </ReportBoundary>
-            </div>
-            <div
-              hidden={view !== 'desktop'}
-              inert={view !== 'desktop'}
-              aria-hidden={view !== 'desktop'}
+              <GrowthContent
+                period={period}
+                verdict={sectionVerdicts.growth}
+                audience={audience}
+                website={website}
+                populationFiltered={filtered}
+                desktop={desktop}
+                investigations={
+                  <>
+                    <ReportBoundary
+                      label="Week-1 return"
+                      resetKeys={[week1Return.data]}
+                      onRetry={week1Return.retry}
+                    >
+                      <Week1ReturnContent report={week1Return} />
+                    </ReportBoundary>
+                  </>
+                }
+                diagnostics={
+                  <SignupDiagnosticsSection
+                    period={period}
+                    refresh={refresh}
+                    expanded
+                  />
+                }
+              />
+            </ReportBoundary>
+          </div>
+          <div
+            hidden={view !== 'desktop'}
+            inert={view !== 'desktop'}
+            aria-hidden={view !== 'desktop'}
+          >
+            <ReportBoundary
+              label="Desktop usage"
+              resetKeys={[desktop.data]}
+              onRetry={desktop.retry}
             >
-              <ReportBoundary
-                label="Desktop usage"
-                resetKeys={[desktop.data]}
-                onRetry={desktop.retry}
-              >
-                <DesktopContent
-                  period={period}
-                  verdict={sectionVerdicts.desktop}
-                  desktop={desktop}
-                  filters={{ os, version, plan }}
-                  onFilterChange={(next) => setSearch(next)}
-                  showFilters={false}
-                />
-              </ReportBoundary>
-            </div>
-            <div
-              hidden={view !== 'revenue'}
-              inert={view !== 'revenue'}
-              aria-hidden={view !== 'revenue'}
+              <DesktopContent
+                period={period}
+                verdict={sectionVerdicts.desktop}
+                desktop={desktop}
+                filters={{ os, version, plan }}
+                onFilterChange={(next) => setSearch(next)}
+                showFilters={false}
+              />
+            </ReportBoundary>
+          </div>
+          <div
+            hidden={view !== 'revenue'}
+            inert={view !== 'revenue'}
+            aria-hidden={view !== 'revenue'}
+          >
+            <ReportBoundary
+              label="Revenue"
+              resetKeys={[revenue.data]}
+              onRetry={revenue.retry}
             >
-              <ReportBoundary
-                label="Revenue"
-                resetKeys={[revenue.data]}
-                onRetry={revenue.retry}
-              >
-                <RevenueContent
-                  period={period}
-                  verdict={sectionVerdicts.revenue}
-                  revenue={revenue}
-                />
-              </ReportBoundary>
-            </div>
-            <div
-              hidden={view !== 'support'}
-              inert={view !== 'support'}
-              aria-hidden={view !== 'support'}
+              <RevenueContent
+                period={period}
+                verdict={sectionVerdicts.revenue}
+                revenue={revenue}
+              />
+            </ReportBoundary>
+          </div>
+          <div
+            hidden={view !== 'support'}
+            inert={view !== 'support'}
+            aria-hidden={view !== 'support'}
+          >
+            <ReportBoundary
+              label="Support"
+              resetKeys={[support.data]}
+              onRetry={support.retry}
             >
-              <ReportBoundary
-                label="Support"
-                resetKeys={[support.data]}
-                onRetry={support.retry}
-              >
-                <SupportContent
-                  period={period}
-                  verdict={sectionVerdicts.support}
-                  support={support}
-                />
-              </ReportBoundary>
-            </div>
-          </AnalyticsStage>
-        </RefreshStatusContext.Provider>
+              <SupportContent
+                period={period}
+                verdict={sectionVerdicts.support}
+                support={support}
+              />
+            </ReportBoundary>
+          </div>
+        </AnalyticsStage>
       </div>
     </PageFrame>
   )
@@ -694,6 +690,9 @@ export function SectionNav({
             onClick={onRefresh}
             loading={refreshing}
             label="Refresh"
+            // The refresh status hands focus here when the report heading
+            // is scrolled out of view, and a refresh may start right after.
+            focusableWhileLoading
           />
         )}
       </div>
@@ -889,9 +888,6 @@ function QuestionShell({
   info?: ReactNode
   children: ReactNode
 }) {
-  const refreshStatus = useContext(RefreshStatusContext)
-  const saved = refreshStatus?.view === id ? refreshStatus : null
-  const heading = useRef<HTMLHeadingElement>(null)
   return (
     <section
       id={id}
@@ -900,7 +896,6 @@ function QuestionShell({
     >
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2">
         <h2
-          ref={heading}
           tabIndex={-1}
           id={`${id}-heading`}
           className="analytics-question-heading"
@@ -912,23 +907,7 @@ function QuestionShell({
           {id === 'desktop' && (
             <span className="analytics-verdict-context">App hours</span>
           )}
-          {saved ? (
-            <span role="status" className="analytics-refresh-notice">
-              <button
-                type="button"
-                onClick={() => {
-                  heading.current?.focus({ preventScroll: true })
-                  saved.retry()
-                }}
-                title={saved.message}
-                aria-label={`${saved.message} Retry`}
-              >
-                Saved results · Retry
-              </button>
-            </span>
-          ) : (
-            <VerdictPill verdict={verdict} />
-          )}
+          <VerdictPill verdict={verdict} />
           {info}
         </div>
       </div>

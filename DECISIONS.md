@@ -2,6 +2,18 @@
 
 Non-obvious calls, newest first. Date, decision, why.
 
+## 2026-12-24 — Analytics refresh status (SCROLLR-355)
+
+- The refresh status sits under the sticky Analytics command bar, in room the page always reserves, instead of in the report heading. The heading version swapped the verdict pill for a wider "Saved results · Retry" button; at 360 px that button wrapped onto its own row and pushed the whole Revenue report down 35 px (CLS 0.23). Out of flow under the bar, it cannot move anything, the verdict stays on screen, and it is still visible when the reader has scrolled into the charts. (D10)
+- The room is 36 px at every width (4, the 28 px status, 4). The report's gap is a variable, `--analytics-gap`, so the bar can make up the difference at each breakpoint. Cost: 8 to 18 px more space under the bar, always.
+- The status is anchored at its left edge and grows to the right. Anchored right, its own origin moved each time the text changed, and Chromium counts that as layout shift even though nothing else moved.
+- Sizes are fixed. A long failure reason is cut with an ellipsis and never wraps. Below 640 px the reason is hidden and only read aloud; the sentence that says the figures are saved, and Retry, always show.
+- Cancel and Retry are two buttons, not one that changes its label. One button slid sideways as the sentence beside it changed, which Chromium counts as a shift. Focus is moved by hand instead: onto Retry when a slow refresh fails under a focused Cancel, onto the report heading when the action goes away (or the sticky Refresh, below).
+- A cancel only acts on the one load it was offered for, and it drops that time window's cached copy. Each load has its own number; a Cancel kept from an earlier load (a retry since, or a switch to another window and back) does nothing. Before, a canceled refresh could be served from cache as current when its window was reopened inside the minute.
+- The status never shows the hook's internal "Loading canceled" text. Beside a real failure a stopped report reads "Return visits: canceled"; when a cancel stopped some of a view's reports but not all, the stopped ones are named. Below 640 px those names follow the same rule as a failure reason: read aloud, not drawn.
+- When the report heading is scrolled above the window or under the sticky bar, focus goes to the bar's Refresh button instead. That button stays focusable while it loads (`aria-disabled`, clicks ignored) because Chromium drops focus to the page when a focused button becomes `disabled`. It is an opt-in on the shared `RefreshButton`; Overview, System and the signup diagnostics keep the plain `disabled` button.
+- Keeping saved figures after a failed refresh stays opt-in and only Analytics opts in. Every page staff act on (Admins, Settings, System, Overview) still clears its data when a refresh fails or is canceled, and tests on the hook and on the Admins and System pages hold that. A snapshot is given up the moment its time window or filter changes, and a failed refresh is not brought back when that window is reopened.
+
 ## 2026-12-24 — Legal reader contrast (SCROLLR-509)
 
 - Text on `/legal` uses two inks only: `text-base-content` at /70 or stronger, and `text-primary-ink` for accents (section headings, badges, document codes, links). The raw brand green is 1.92:1 on the light panel and `text-base-content/60` is 4.48:1, so neither can carry text. These match what `components/terminal.tsx` and the footer already use.

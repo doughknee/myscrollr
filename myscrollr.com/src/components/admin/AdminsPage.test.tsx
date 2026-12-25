@@ -156,4 +156,35 @@ describe('AdminsPage', () => {
     )
     expect(c.textContent).toContain('new@example.com')
   })
+
+  it('fails closed when the list cannot be re-read: no stale rows left to act on', async () => {
+    admins.mockResolvedValueOnce({
+      admins: [row(1, 'me@example.com'), row(2, 'other@example.com')],
+    })
+    const c = await mount()
+    expect(
+      c.querySelector('[aria-label="Remove other@example.com"]'),
+    ).not.toBeNull()
+    admins.mockRejectedValueOnce(new Error('Connection lost'))
+    addAdmin.mockResolvedValue({ status: 'ok', id: 3 })
+    const email = c.querySelector('input[type="email"]')!
+    await act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(email, 'new@example.com')
+      email.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(() => {
+      c.querySelector('form')!.dispatchEvent(
+        new Event('submit', { bubbles: true, cancelable: true }),
+      )
+    })
+    await wait(10)
+    expect(c.textContent).toContain('Connection lost')
+    expect(c.textContent).not.toContain('other@example.com')
+    expect(c.textContent).not.toContain('Showing the last loaded')
+    expect(c.querySelector('[aria-label^="Remove "]')).toBeNull()
+    expect(button(c, 'Retry')).toBeDefined()
+  })
 })
