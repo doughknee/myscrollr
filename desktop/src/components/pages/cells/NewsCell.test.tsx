@@ -68,3 +68,101 @@ describe("NewsCell", () => {
     expect(short.querySelector('[data-part="age"]')!.parentElement!.contains(short.querySelector('[data-part="summary"]'))).toBe(true);
   });
 });
+
+describe("NewsCell: an unbroken word wraps inside the lines reserved for it (SCROLLR-413)", () => {
+  // The audit's reproducer: 80 characters with nowhere to break, and a URL of the same kind.
+  const TOKEN = "UNBROKENHEADLINE".repeat(5);
+  const URL = `https://example.com/${"a".repeat(60)}`;
+  const PROSE = "Central bank holds rates as inflation cools for a third month while markets wait on the next jobs report";
+  const WRAP = "[overflow-wrap:anywhere]";
+
+  type Presentation = { line?: boolean; expanded?: boolean };
+  const DOCKED: Presentation = {};
+  const FILL: Presentation = { expanded: true };
+  const PIN: Presentation = { line: true };
+
+  function cell(title: string, description: string, as: Presentation) {
+    const button = render(<NewsCell item={item({ title, description })} width={420} now={NOW} {...as} />).container.querySelector("button")!;
+    return {
+      button,
+      headline: button.querySelector('[data-part="headline"]')!,
+      summary: button.querySelector('[data-part="summary"]')!,
+    };
+  }
+  const has = (el: Element, name: string) => el.classList.contains(name);
+  const clamps = (el: Element) => [...el.classList].filter((c) => c.startsWith("line-clamp-"));
+
+  it("it is 80 characters with no break opportunity, which is what clipped mid-glyph on one line", () => {
+    expect(TOKEN).toHaveLength(80);
+    expect(TOKEN).not.toMatch(/[\s\-\u00ad\u200b]/);
+  });
+
+  it("docked: the two-line headline may break anywhere, inside its two lines", () => {
+    for (const title of [TOKEN, URL]) {
+      const { headline } = cell(title, "", DOCKED);
+      expect(clamps(headline)).toEqual(["line-clamp-2"]);
+      expect(has(headline, WRAP)).toBe(true);
+      expect(has(headline, "truncate")).toBe(false);
+    }
+  });
+
+  it("Fill: the three-line headline and the three-line summary may both break anywhere", () => {
+    for (const text of [TOKEN, URL]) {
+      const { headline, summary } = cell(text, text, FILL);
+      expect(clamps(headline)).toEqual(["line-clamp-3"]);
+      expect(has(headline, WRAP)).toBe(true);
+      expect(clamps(summary)).toEqual(["line-clamp-3"]);
+      expect(has(summary, WRAP)).toBe(true);
+      expect(has(headline, "truncate") || has(summary, "truncate")).toBe(false);
+    }
+  });
+
+  it("a pin keeps its one line and its ellipsis: no wrapping rule, no clamp", () => {
+    for (const title of [TOKEN, URL, PROSE]) {
+      const { headline, summary } = cell(title, title, PIN);
+      expect(has(headline, "truncate")).toBe(true);
+      expect(has(headline, WRAP)).toBe(false);
+      expect(clamps(headline)).toEqual([]);
+      // Under a pin the meta line is the feed's name, on one line.
+      expect(summary.textContent).toBe("BBC News");
+      expect(has(summary, "truncate")).toBe(true);
+      expect(has(summary, WRAP)).toBe(false);
+    }
+  });
+
+  it("docked: the one-line meta under the headline still ends in an ellipsis", () => {
+    const { summary } = cell(PROSE, TOKEN, DOCKED);
+    expect(summary.textContent).toBe(TOKEN);
+    expect(has(summary, "truncate")).toBe(true);
+    expect(has(summary, WRAP)).toBe(false);
+    expect(clamps(summary)).toEqual([]);
+  });
+
+  it("the cell's geometry is fixed: an unbroken word renders the same boxes as ordinary prose", () => {
+    const rows: [Presentation, string][] = [
+      [DOCKED, "grid-rows-[38px_15px]"],
+      [PIN, "grid-rows-[19px_15px]"],
+      [FILL, "grid-rows-[66px_minmax(0,1fr)]"],
+    ];
+    for (const [as, gridRows] of rows) {
+      const prose = cell(PROSE, PROSE, as);
+      for (const text of [TOKEN, URL]) {
+        const long = cell(text, text, as);
+        expect(long.button.className).toBe(prose.button.className);
+        expect(long.headline.className).toBe(prose.headline.className);
+        expect(long.summary.className).toBe(prose.summary.className);
+        expect(long.summary.parentElement!.className).toBe(prose.summary.parentElement!.className);
+      }
+      expect(has(prose.button, gridRows)).toBe(true);
+      // Every text box can shrink below its content, so a long word cannot widen the column.
+      expect(has(prose.button, "min-w-0") && has(prose.headline, "min-w-0") && has(prose.summary, "min-w-0")).toBe(true);
+    }
+  });
+
+  it("the headline's text is passed through as written: wrapping is CSS, not inserted break characters", () => {
+    for (const as of [DOCKED, FILL, PIN]) {
+      expect(cell(TOKEN, "", as).headline.textContent).toBe(TOKEN);
+      expect(cell(URL, "", as).headline.textContent).toBe(URL);
+    }
+  });
+});

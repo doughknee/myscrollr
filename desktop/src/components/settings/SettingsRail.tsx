@@ -9,6 +9,7 @@
 import { forwardRef } from "react";
 import { clsx } from "clsx";
 import { Search } from "lucide-react";
+import { ariaShortcut, currentPlatform, shortcutHint } from "../../lib/platform";
 import {
   SETTINGS_PAGE_META,
   SETTINGS_RAIL_GROUPS,
@@ -30,6 +31,9 @@ const SettingsRail = forwardRef<HTMLInputElement, SettingsRailProps>(
     { active, onSelect, query, onQueryChange, appVersion, onWhatsNew },
     searchRef,
   ) {
+    // The handler in SettingsSurface takes ⌘F and Ctrl+F on every platform;
+    // the hint names the one this keyboard has (SCROLLR-486).
+    const platform = currentPlatform();
     return (
       <div className="flex h-full w-56 shrink-0 flex-col border-r border-edge/45">
         {/* ── Search ─────────────────────────────────────────── */}
@@ -52,11 +56,17 @@ const SettingsRail = forwardRef<HTMLInputElement, SettingsRailProps>(
               value={query}
               onChange={(e) => onQueryChange(e.target.value)}
               aria-label="Search settings"
+              aria-keyshortcuts={ariaShortcut("F", platform)}
               placeholder="Search settings"
-              className="w-full rounded-lg border border-edge/55 bg-surface-raised py-1.5 pr-9 pl-7 text-ui-meta text-fg placeholder:text-fg-4 focus:border-accent/50 focus:outline-none"
+              className={clsx(
+                "w-full rounded-lg border border-edge/55 bg-surface-raised py-1.5 pl-7 text-ui-meta text-fg placeholder:text-fg-4 focus:border-accent/50 focus:outline-none",
+                // Room for the hint, so a long query never runs under it:
+                // "Ctrl F" is four characters wider than "⌘F".
+                platform === "macos" ? "pr-9" : "pr-16",
+              )}
             />
             <kbd className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded bg-base-250/60 px-1.5 py-0.5 font-mono text-ui-chip text-fg-4">
-              ⌘F
+              {shortcutHint("F", platform)}
             </kbd>
           </div>
         </div>

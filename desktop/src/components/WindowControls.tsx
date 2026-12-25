@@ -6,13 +6,12 @@
  */
 import { useState, useEffect } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { currentPlatform } from "../lib/platform";
 import Tooltip from "./Tooltip";
 
-const UA_PLATFORM =
-  (navigator as { userAgentData?: { platform?: string } }).userAgentData
-    ?.platform ?? navigator.platform;
-export const IS_MACOS = /Mac/.test(UA_PLATFORM);
-export const IS_WINDOWS = /Win/.test(UA_PLATFORM);
+const PLATFORM = currentPlatform();
+export const IS_MACOS = PLATFORM === "macos";
+export const IS_WINDOWS = PLATFORM === "windows";
 
 const appWindow = getCurrentWindow();
 
