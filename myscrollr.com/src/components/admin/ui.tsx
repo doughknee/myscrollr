@@ -526,7 +526,11 @@ export function Stat({
 export function Unmeasurable({ note }: { note?: string }) {
   return (
     <div className="flex items-start gap-2">
-      <AlertTriangle size={16} className="mt-0.5 shrink-0 text-warning" />
+      <AlertTriangle
+        size={16}
+        className="mt-0.5 shrink-0 text-warning"
+        aria-hidden="true"
+      />
       <p className="text-sm leading-relaxed text-base-content/70">
         {note ?? 'Not measurable.'}
       </p>
@@ -606,7 +610,7 @@ export function DeltaBadge({
       {c.pct && <span className="font-normal">({c.pct})</span>}
       <span className="sr-only">versus the previous period</span>
       {c.note && (
-        <span className="font-mono text-[10px] font-normal text-base-content/55">
+        <span className="font-mono text-[10px] font-normal text-base-content/70">
           {c.note}
         </span>
       )}
@@ -714,7 +718,9 @@ export function Bars({
   const yOf = (v: number) => SPARK_H - 2 - ((v - min) / range) * (SPARK_H - 4)
   const y0 = yOf(0)
   const partial = rows.some((b) => b.partial)
-  const gap = 1
+  // Past ~120 buckets a 1px gap leaves no room for the bars themselves, and
+  // past 240 the width would go negative and the chart would draw nothing.
+  const gap = rows.length > SPARK_W / 2 ? 0 : 1
   const w = (SPARK_W - gap * (rows.length - 1)) / rows.length
   return (
     <figure className="min-w-0">
@@ -902,7 +908,7 @@ export function StaffExcludedBadge() {
 
 export function Stamp({ at, children }: { at: string; children?: ReactNode }) {
   return (
-    <p className="text-xs text-base-content/50">
+    <p className="text-xs text-base-content/70">
       As of {new Date(at).toLocaleString()}
       {children}
     </p>
@@ -945,7 +951,7 @@ export const VERDICT_TONE: Record<
   },
   none: {
     dot: 'bg-base-400',
-    label: 'text-base-content/45',
+    label: 'text-base-content/70',
     number: '',
     tint: 'bg-base-300/50 text-base-content/70',
     chart: 'text-primary/55',

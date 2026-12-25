@@ -8,6 +8,7 @@ Non-obvious calls, newest first. Date, decision, why.
 - Every faded grey text utility (`text-base-content/30` to `/65`) inside the console resolves to one muted ink. The lighter greys failed AA on small text in both themes (142 failures before, mostly in Support); size and weight carry the hierarchy instead. The Analytics report keeps its own tokens and is pixel-identical apart from the shared top bar.
 - Text greens, ambers and reds use text-safe inks defined once per theme (`--staff-link`, `--staff-good`, `--staff-warn`, `--staff-bad`); fills keep the brand hues. The brand green is too light to read as text on a white surface.
 - Tables become one card per row below 768px instead of scrolling sideways; between 768px and 1023px the users table tightens its padding so it fits without a horizontal scroll.
+- The Settings switch uses the darker series green when on and a mid grey when off, not the brand mint and the surface grey. A white thumb on mint is 1.9:1; the track now clears 3:1 against both its thumb and the card in either state and theme.
 - Left alone on purpose: Support keeps two `h1`s on an open conversation (page title and person), and all bars on Desktop API turn red when any build is erroring. Both are existing markup and metric behaviour, outside a presentation-only change.
 
 ## 2026-12-16 — Commercial Studio

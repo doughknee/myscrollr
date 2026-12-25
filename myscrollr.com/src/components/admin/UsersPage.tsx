@@ -5,6 +5,7 @@ import type { AccountDetail, AccountRow, AccountsPage } from '@/api/admin'
 import type { UsersSearch } from '@/lib/adminSearch'
 import { adminApi } from '@/api/admin'
 import { useGetToken } from '@/hooks/useGetToken'
+import { planLabel } from '@/lib/supportConsole'
 
 /**
  * The Users section. Read-only, and not by omission.
@@ -22,9 +23,10 @@ import { useGetToken } from '@/hooks/useGetToken'
  * than sorting one page and letting it look global.
  */
 
-function planLabel(a: AccountRow): string {
+/** The plan as a person reads it: "Uplink Ultimate", never `uplink_ultimate`. */
+function accountPlan(a: AccountRow): string {
   if (a.plan === 'free' || a.status === 'none') return 'Free'
-  return `${a.plan}${a.lifetime ? ' · lifetime' : ''} · ${a.status}`
+  return `${planLabel(a.plan)}${a.lifetime ? ' · lifetime' : ''} · ${a.status}`
 }
 
 /** A date, or an em dash when the event never happened. */
@@ -88,7 +90,7 @@ function DetailPanel({ sub, onBack }: { sub: string; onBack: () => void }) {
         subtitle={
           detail && (
             <>
-              {planLabel(detail.account)}
+              {accountPlan(detail.account)}
               {detail.account.suspended && ' · suspended'}
               {detail.account.deletion_state &&
                 ` · deletion ${detail.account.deletion_state}`}
@@ -445,7 +447,7 @@ export default function UsersPage({
                             )}
                           </span>
                           <span className="admin-user-mobile-summary">
-                            <span>{planLabel(a)}</span>
+                            <span>{accountPlan(a)}</span>
                             <span>
                               {!a.set_up
                                 ? 'Not set up'
@@ -461,7 +463,7 @@ export default function UsersPage({
                             )}
                           </span>
                         </td>
-                        <td data-label="Plan">{planLabel(a)}</td>
+                        <td data-label="Plan">{accountPlan(a)}</td>
                         <td data-label="Widgets">
                           {a.widgets}
                           {a.on_ticker > 0 && (

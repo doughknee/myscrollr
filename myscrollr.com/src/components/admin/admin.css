@@ -833,7 +833,6 @@ html:has(.admin-workspace) {
 }
 .admin-tag {
   display: inline-block;
-  margin-left: 8px;
   padding: 1px 6px;
   border-radius: 5px;
   background: var(--color-base-200);
@@ -1557,6 +1556,27 @@ html:has(.admin-workspace) {
 .admin-access-table td {
   overflow-wrap: anywhere;
 }
+/* The address and its chips share one wrapping row, so a chip that drops to
+   the next line starts flush with the address. */
+.admin-access-identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+/* The switch reads as on or off against its own thumb: the brand mint under a
+   white thumb is 1.9:1, so the track takes the darker series green, and the
+   off track a mid grey. */
+.admin-setting button[role='switch'] {
+  background: color-mix(
+    in srgb,
+    var(--color-base-content) 50%,
+    var(--staff-surface)
+  );
+}
+.admin-setting button[role='switch'][aria-checked='true'] {
+  background: var(--staff-series);
+}
 
 /* ── Support ───────────────────────────────────────────────────── */
 
@@ -1978,29 +1998,26 @@ html:has(.admin-workspace) {
     color: var(--staff-muted);
     font-size: 12px;
   }
-  /* Staff access: the remove control sits level with the address. */
+  /* Staff access: two equal columns, so "Added" and "Last seen" line up from
+     one card to the next. The remove control sits in the card's top corner,
+     level with the address, and the address keeps clear of it. */
   .admin-access-table tbody tr {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+    position: relative;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
   .admin-access-table td:first-child {
-    grid-column: 1 / 3;
-    align-self: center;
+    grid-column: 1 / -1;
   }
-  .admin-access-table td:nth-child(2) {
-    grid-column: 1;
-    grid-row: 2;
-  }
-  .admin-access-table td:nth-child(3) {
-    grid-column: 2 / -1;
-    grid-row: 2;
+  .admin-access-table tr:has(td:last-child button) td:first-child {
+    padding-right: 52px;
   }
   .admin-access-table td:last-child {
     grid-column: 1 / -1;
-    grid-row: 3;
   }
   .admin-access-table td:last-child:has(button) {
-    grid-column: 3;
-    grid-row: 1;
+    position: absolute;
+    top: 6px;
+    right: 8px;
   }
   .admin-access-form {
     grid-template-columns: minmax(0, 1fr);

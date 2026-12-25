@@ -216,15 +216,19 @@ export default function AdminsPage() {
                     {rows.map((row) => (
                       <tr key={row.id}>
                         <td>
-                          <span className="font-medium">{row.email}</span>
-                          {row.self && (
-                            <span className="admin-tag admin-tag-accent">
-                              you
-                            </span>
-                          )}
-                          {!row.claimed && (
-                            <span className="admin-tag">not signed in yet</span>
-                          )}
+                          <span className="admin-access-identity">
+                            <span className="font-medium">{row.email}</span>
+                            {row.self && (
+                              <span className="admin-tag admin-tag-accent">
+                                you
+                              </span>
+                            )}
+                            {!row.claimed && (
+                              <span className="admin-tag">
+                                not signed in yet
+                              </span>
+                            )}
+                          </span>
                           {row.note && (
                             <span className="admin-table-sub">{row.note}</span>
                           )}
@@ -233,7 +237,8 @@ export default function AdminsPage() {
                           {new Date(row.added_at).toLocaleDateString()}
                           {row.added_by && (
                             <span className="admin-table-sub">
-                              by {row.added_by}
+                              by{'\u00a0'}
+                              {row.added_by}
                             </span>
                           )}
                         </td>

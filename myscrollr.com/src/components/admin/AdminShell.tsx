@@ -457,7 +457,10 @@ export function AdminChrome({
 
         {settingsSection && (
           <nav className="admin-settings-nav" aria-label="Settings sections">
-            <Link to="/admin/settings" activeOptions={{ exact: true }}>
+            <Link
+              to="/admin/settings"
+              activeOptions={{ exact: true, includeSearch: false }}
+            >
               Analytics preferences
             </Link>
             <Link to="/admin/admins">Staff access</Link>

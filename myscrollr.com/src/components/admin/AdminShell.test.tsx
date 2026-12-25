@@ -132,6 +132,23 @@ describe('AdminChrome', () => {
     expect(host.querySelector('footer')).toBeNull()
   })
 
+  it.each(['/admin/settings', '/admin/settings?from=search'])(
+    'marks Analytics preferences as the current Settings section on %s',
+    async (path) => {
+      const host = await render(
+        <AdminChrome email="staff@example.com">
+          <p>Settings</p>
+        </AdminChrome>,
+        path,
+      )
+      const current = host.querySelectorAll(
+        '[aria-label="Settings sections"] a[aria-current="page"]',
+      )
+      expect(current).toHaveLength(1)
+      expect(current[0].textContent).toBe('Analytics preferences')
+    },
+  )
+
   it('groups staff access under Settings without marking Home as current', async () => {
     const host = await render(
       <AdminChrome email="staff@example.com">

@@ -1238,7 +1238,10 @@ function PersonCard({
       <div className="mt-0.5 truncate text-[13px] text-base-content/85">
         {person.headline ?? 'No ticket on record'}
         {person.needs_you > 0 && (
-          <span className="font-semibold text-error"> · needs you</span>
+          <span className="font-semibold whitespace-nowrap text-error">
+            {' '}
+            · needs you
+          </span>
         )}
       </div>
       <div className="mt-0.5 flex items-baseline justify-between gap-2 text-xs text-base-content/45">
@@ -1292,7 +1295,10 @@ function TicketCard({
       <div className="mt-0.5 truncate text-[13px] text-base-content/85">
         {row.subject || '(no subject)'}
         {row.group === 'needs_you' && (
-          <span className="font-semibold text-error"> · needs you</span>
+          <span className="font-semibold whitespace-nowrap text-error">
+            {' '}
+            · needs you
+          </span>
         )}
       </div>
       <div className="mt-0.5 flex items-baseline justify-between gap-2 text-xs text-base-content/45">
