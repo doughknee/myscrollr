@@ -1830,7 +1830,7 @@ export default function SupportPage({
        768 up this page is exactly that tall and each pane scrolls on its own,
        so the window never scrolls. Below it the mobile nav adds a row of its
        own and the page is an ordinary scrolling column. */
-    <div className="flex flex-col md:h-[calc(100dvh-var(--admin-shell-height))]">
+    <div className="admin-support flex flex-col md:h-[calc(100dvh-var(--admin-shell-height))]">
       <header className="admin-support-header">
         <div>
           <h1>Support</h1>
@@ -1842,12 +1842,13 @@ export default function SupportPage({
           </Link>
           <button
             type="button"
+            title="Refresh"
             onClick={() => {
               setQueueKey((n) => n + 1)
               setCaseKey((n) => n + 1)
             }}
           >
-            <RefreshCw size={15} aria-hidden />
+            <RefreshCw size={14} aria-hidden />
             <span>Refresh</span>
           </button>
         </div>
