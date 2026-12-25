@@ -28,7 +28,18 @@ pub fn list_monitors(app: tauri::AppHandle) -> Vec<MonitorInfo> {
 /// `position_ticker` reads it when its caller omits `monitor`: each
 /// ticker positions itself from shared prefs and does not otherwise
 /// know which screen it was created for.
-static TICKER_MONITORS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+struct TickerMonitors {
+    map: Vec<(String, String)>,
+    /// None of the chosen screens is attached, so the one window stands on
+    /// the primary until one comes back. Nobody chose that screen, so it
+    /// gets a docked bar whatever was saved for it: a Fill setting left on
+    /// a screen the user switched off must not fill it (SCROLLR-405).
+    fallback: bool,
+}
+static TICKER_MONITORS: Mutex<TickerMonitors> = Mutex::new(TickerMonitors {
+    map: Vec::new(),
+    fallback: false,
+});
 static DISPLAY_PREFS: Mutex<Option<HashMap<String, DisplayPreference>>> = Mutex::new(None);
 static SYNCED: AtomicBool = AtomicBool::new(false);
 
@@ -80,22 +91,42 @@ pub fn ticker_display(window: tauri::Window) -> TickerDisplay {
 /// from this pair, so a sync landing mid-call cannot give it one screen's
 /// mode and another screen's name (SCROLLR-405).
 fn display_for_label(label: &str) -> (Option<String>, TickerDisplay) {
-    let assigned = monitor_for_label(label);
+    // Map, then prefs: the order `sync_ticker_windows` writes them in.
+    let monitors = ticker_monitors();
     let prefs = DISPLAY_PREFS.lock().unwrap_or_else(|p| p.into_inner());
+    display_from(
+        label,
+        &monitors,
+        prefs.as_ref(),
+        SYNCED.load(Ordering::SeqCst),
+    )
+}
+
+fn display_from(
+    label: &str,
+    monitors: &TickerMonitors,
+    prefs: Option<&HashMap<String, DisplayPreference>>,
+    synced: bool,
+) -> (Option<String>, TickerDisplay) {
+    let assigned = monitors
+        .map
+        .iter()
+        .find(|(l, _)| l == label)
+        .map(|(_, m)| m.clone());
     let pref_for = |name: &str| {
-        prefs
-            .as_ref()
-            .and_then(|p| p.get(name))
-            .cloned()
-            .unwrap_or_default()
+        if monitors.fallback {
+            return DisplayPreference::default();
+        }
+        prefs.and_then(|p| p.get(name)).cloned().unwrap_or_default()
     };
     let pref = assigned.as_deref().map(pref_for).unwrap_or_default();
-    let docked_leader = ticker_monitors()
+    let docked_leader = monitors
+        .map
         .iter()
         .find(|(_, name)| pref_for(name).mode == DisplayMode::Docked)
         .map(|(label, _)| label.clone());
     let display = TickerDisplay {
-        suspended: SYNCED.load(Ordering::SeqCst) && assigned.is_none(),
+        suspended: synced && assigned.is_none(),
         monitor: assigned.clone().unwrap_or_default(),
         mode: pref.mode,
         reading_size: if matches!(pref.reading_size, 125 | 150) {
@@ -109,20 +140,13 @@ fn display_for_label(label: &str) -> (Option<String>, TickerDisplay) {
     (assigned, display)
 }
 
-fn ticker_monitors() -> MutexGuard<'static, Vec<(String, String)>> {
+fn ticker_monitors() -> MutexGuard<'static, TickerMonitors> {
     TICKER_MONITORS.lock().unwrap_or_else(|p| p.into_inner())
-}
-
-fn monitor_for_label(label: &str) -> Option<String> {
-    ticker_monitors()
-        .iter()
-        .find(|(l, _)| l == label)
-        .map(|(_, m)| m.clone())
 }
 
 /// A copy of the `label → monitor name` map (for diagnostics).
 pub fn ticker_monitor_map() -> Vec<(String, String)> {
-    ticker_monitors().clone()
+    ticker_monitors().map.clone()
 }
 
 // ── Monitor hotplug ──────────────────────────────────────────────
@@ -217,23 +241,28 @@ fn choose_monitors(chosen: &[String], attached: &[MonitorInfo]) -> Vec<String> {
     out
 }
 
+/// The screens to put a ticker on, and whether that answer is a stand-in
+/// (see `TickerMonitors::fallback`): screens were chosen and none of them
+/// is attached. An empty choice is not a stand-in. It means the primary,
+/// which is how a fresh install fills or docks its only screen.
 fn choose_display_monitors(
     chosen: &[String],
     attached: &[MonitorInfo],
     displays: &HashMap<String, DisplayPreference>,
-) -> Vec<String> {
+) -> (Vec<String>, bool) {
+    let none_attached =
+        !chosen.is_empty() && !chosen.iter().any(|n| attached.iter().any(|m| &m.name == n));
     // A dedicated display disappearing must never fill the primary instead.
-    if !chosen.is_empty()
-        && !chosen.iter().any(|n| attached.iter().any(|m| &m.name == n))
+    if none_attached
         && chosen.iter().any(|n| {
             displays
                 .get(n)
                 .is_some_and(|p| p.mode != DisplayMode::Docked)
         })
     {
-        return Vec::new();
+        return (Vec::new(), false);
     }
-    choose_monitors(chosen, attached)
+    (choose_monitors(chosen, attached), none_attached)
 }
 
 /// One-time setup shared by the config-created `ticker` and the
@@ -268,14 +297,25 @@ pub async fn sync_ticker_windows(
     let _serial = SYNC.lock().unwrap_or_else(|p| p.into_inner());
     let attached = crate::commands::diagnostics::monitors(&app);
     let displays = displays.unwrap_or_default();
-    let wanted = choose_display_monitors(&monitors, &attached, &displays);
-    *DISPLAY_PREFS.lock().unwrap_or_else(|p| p.into_inner()) = Some(displays);
-    *ticker_monitors() = wanted
-        .iter()
-        .enumerate()
-        .map(|(i, m)| (ticker_label(i), m.clone()))
-        .collect();
-    SYNCED.store(true, Ordering::SeqCst);
+    let (wanted, fallback) = choose_display_monitors(&monitors, &attached, &displays);
+    {
+        // Both under the map's lock, so a reader never sees the new prefs
+        // beside the old map (`display_for_label` locks in the same order).
+        let mut assigned = ticker_monitors();
+        *DISPLAY_PREFS.lock().unwrap_or_else(|p| p.into_inner()) = Some(displays);
+        *assigned = TickerMonitors {
+            map: wanted
+                .iter()
+                .enumerate()
+                .map(|(i, m)| (ticker_label(i), m.clone()))
+                .collect(),
+            fallback,
+        };
+        // Inside the lock too: on the first sync a reader must not see the
+        // new map beside "not synced yet" and take a window that has no
+        // screen for one that has not been assigned yet.
+        SYNCED.store(true, Ordering::SeqCst);
+    }
 
     let template = app
         .config()
@@ -343,17 +383,37 @@ fn placement_target(
         if explicit.is_some_and(|other| other != name) {
             return Err("a filled display is not moved to another monitor".into());
         }
-        return attached
-            .iter()
-            .find(|m| m.name == name)
-            .cloned()
-            .ok_or_else(|| "the display this window fills is not attached".into());
+        // Screens are known by name. Two attached with this one's name
+        // cannot be told apart, and Fill does not guess.
+        let mut named = attached.iter().filter(|m| m.name == name);
+        return match (named.next(), named.next()) {
+            (Some(only), None) => Ok(only.clone()),
+            (None, _) => Err("the display this window fills is not attached".into()),
+            (Some(_), Some(_)) => {
+                Err("two attached displays share the name of the one this window fills".into())
+            }
+        };
     }
     explicit
         .or(assigned)
         .and_then(|name| pick_monitor(attached, name).cloned())
         .or_else(current)
         .ok_or_else(|| "no monitor found".into())
+}
+
+/// Where a move can be checked straight after it is asked for. Windows
+/// moves the window before the call returns. GTK and macOS apply it later
+/// (at map, when the window manager answers, on the next turn of the run
+/// loop), so reading the screen back there says where the window was and
+/// would refuse placements that are about to be right.
+const MOVE_IS_IMMEDIATE: bool = cfg!(target_os = "windows");
+
+/// Whether a filled window that was just moved is on its own screen.
+/// `None`: the OS could not say which screen it is on. That is a refusal:
+/// the caller tries again shortly, and it is mid-hotplug that the answer
+/// goes missing.
+fn landed_on(target: &str, now_on: Option<&str>) -> bool {
+    now_on == Some(target)
 }
 
 /// Snap the ticker window to a screen edge and stretch it to full monitor width.
@@ -489,6 +549,21 @@ pub fn position_ticker(
                             target.physical_height,
                         ))
                         .map_err(|e| e.to_string())?;
+                }
+            }
+            // Fullscreen takes the screen the window is on, not the one it
+            // was sent to. If the move did not take, stop before it does.
+            if MOVE_IS_IMMEDIATE {
+                // Named the way `MonitorInfo` names a screen, so one with
+                // no name still matches itself.
+                let now_on = window
+                    .current_monitor()
+                    .ok()
+                    .flatten()
+                    .map(|m| m.name().cloned().unwrap_or_default());
+                if !landed_on(&target.name, now_on.as_deref()) {
+                    let _ = window.hide();
+                    return Err("the window did not move to the display it fills".into());
                 }
             }
             window
@@ -749,28 +824,85 @@ mod tests {
                 reading_size: 100,
             },
         )]);
-        assert!(choose_display_monitors(&["strip".into()], &attached, &prefs).is_empty());
+        let choose = |chosen: &[String], attached: &[MonitorInfo]| {
+            choose_display_monitors(chosen, attached, &prefs).0
+        };
+        assert!(choose(&["strip".into()], &attached).is_empty());
+        assert_eq!(choose(&[], &attached), vec!["primary"]);
+        assert_eq!(choose(&["old-dock".into()], &attached), vec!["primary"]);
         assert_eq!(
-            choose_display_monitors(&[], &attached, &prefs),
-            vec!["primary"]
-        );
-        assert_eq!(
-            choose_display_monitors(&["old-dock".into()], &attached, &prefs),
-            vec!["primary"]
-        );
-        assert_eq!(
-            choose_display_monitors(&["strip".into(), "primary".into()], &attached, &prefs),
+            choose(&["strip".into(), "primary".into()], &attached),
             vec!["primary"]
         );
         let reconnected = vec![mon("primary", true), mon("strip", false)];
-        assert_eq!(
-            choose_display_monitors(&["strip".into()], &reconnected, &prefs),
-            vec!["strip"]
-        );
+        assert_eq!(choose(&["strip".into()], &reconnected), vec!["strip"]);
     }
 
     fn mon(name: &str, is_primary: bool) -> MonitorInfo {
         MonitorInfo::new(name.into(), (0, 0), (3440, 1440), 1.0, is_primary)
+    }
+
+    // SCROLLR-405: the primary has a Fill setting saved, the user switched
+    // it off and kept a docked bar on the side screen, then the side screen
+    // is unplugged. The bar moves to the primary docked. It does not fill it.
+    #[test]
+    fn stand_in_primary_is_docked_whatever_was_saved_for_it() {
+        let grid = DisplayPreference {
+            mode: DisplayMode::Grid,
+            reading_size: 150,
+        };
+        let prefs = HashMap::from([("primary".to_string(), grid)]);
+        let only_primary = [mon("primary", true)];
+        let display = |chosen: &[String], attached: &[MonitorInfo]| {
+            let (wanted, fallback) = choose_display_monitors(chosen, attached, &prefs);
+            let monitors = TickerMonitors {
+                map: wanted
+                    .iter()
+                    .enumerate()
+                    .map(|(i, m)| (ticker_label(i), m.clone()))
+                    .collect(),
+                fallback,
+            };
+            let (assigned, display) = display_from("ticker", &monitors, Some(&prefs), true);
+            (assigned, display.mode, display.reading_size, fallback)
+        };
+
+        assert_eq!(
+            display(&["side".into()], &only_primary),
+            (Some("primary".into()), DisplayMode::Docked, 100, true)
+        );
+        // The side screen comes back: the bar returns to it, still docked.
+        let both = [mon("primary", true), mon("side", false)];
+        assert_eq!(
+            display(&["side".into()], &both),
+            (Some("side".into()), DisplayMode::Docked, 100, false)
+        );
+        // Chosen, the primary keeps its Fill. So does an empty choice,
+        // which means the primary and is how a one-screen install fills it.
+        assert_eq!(
+            display(&["primary".into()], &only_primary),
+            (Some("primary".into()), DisplayMode::Grid, 150, false)
+        );
+        assert_eq!(
+            display(&[], &only_primary),
+            (Some("primary".into()), DisplayMode::Grid, 150, false)
+        );
+    }
+
+    #[test]
+    fn stand_in_bar_leads_its_pages() {
+        let monitors = TickerMonitors {
+            map: vec![("ticker".into(), "primary".into())],
+            fallback: true,
+        };
+        let grid = DisplayPreference {
+            mode: DisplayMode::Grid,
+            reading_size: 100,
+        };
+        let prefs = HashMap::from([("primary".to_string(), grid)]);
+        let (_, display) = display_from("ticker", &monitors, Some(&prefs), true);
+        assert!(display.page_leader && !display.suspended);
+        assert_eq!(display.monitor, "primary");
     }
 
     // SCROLLR-405: a filled display goes on its own screen or nowhere.
@@ -797,6 +929,33 @@ mod tests {
         assert!(fill(Some("primary"), Some("wall"), &both).is_err());
         assert!(fill(Some("primary"), None, &both).is_err());
         assert!(fill(None, None, &both).is_err());
+    }
+
+    // Two identical monitors can report one name (macOS does). Fill would
+    // have taken whichever was listed first.
+    #[test]
+    fn fill_refuses_a_name_two_attached_displays_share() {
+        let wall_at = |x| MonitorInfo::new("wall".into(), (x, 0), (3440, 1440), 1.0, false);
+        let twins = [mon("primary", true), wall_at(3440), wall_at(6880)];
+        let fill = |assigned, attached: &[MonitorInfo]| {
+            placement_target(true, None, assigned, attached, || None).map(|m| m.name)
+        };
+        assert!(fill(Some("wall"), &twins).is_err());
+        // The one with a name of its own is still fine.
+        assert_eq!(fill(Some("primary"), &twins), Ok("primary".into()));
+        // A docked bar is not held to this: first of that name, as before.
+        let docked = placement_target(false, None, Some("wall"), &twins, || None);
+        assert_eq!(docked.map(|m| m.physical_x), Ok(3440));
+    }
+
+    #[test]
+    fn a_moved_fill_window_must_be_on_its_own_screen_before_fullscreen() {
+        assert!(landed_on("wall", Some("wall")));
+        assert!(!landed_on("wall", Some("primary")));
+        // The OS cannot say: refused, and tried again.
+        assert!(!landed_on("wall", None));
+        // A screen with no name is still itself.
+        assert!(landed_on("", Some("")));
     }
 
     #[test]

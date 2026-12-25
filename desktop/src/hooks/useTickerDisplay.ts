@@ -24,6 +24,19 @@ export const PLACEMENT_RETRY_MS = [250, 500, 1000, 2000, 4000];
  * on, and shown, once it is this old.
  */
 export const PLACEMENT_GIVE_UP_MS = 20_000;
+/**
+ * A retry that starts this long after it was due was not waiting: the
+ * machine was asleep, or the clock was set. The age of the run of failures
+ * is then meaningless, and waking is exactly when screens are still
+ * settling, so the run starts over instead of being given up on. Measured
+ * on the wait only, not on how long a try takes, so a slow try cannot look
+ * like sleep. Well past a hidden webview's one-second timer throttling.
+ */
+export const PLACEMENT_STALL_MS = 5000;
+const LONGEST_WAIT_MS = Math.max(...PLACEMENT_RETRY_MS);
+/** A waiting retry is far overdue (sleep), or due further ahead than any wait (clock set back). */
+const clockJumped = (due: number, now: number) =>
+  now - due > PLACEMENT_STALL_MS || due - now > LONGEST_WAIT_MS + PLACEMENT_STALL_MS;
 
 const PLACEMENT_ERROR = "Could not place this display. Open Scrollr to choose a display again.";
 
@@ -55,6 +68,10 @@ export function useTickerDisplay(prefs: AppPreferences) {
   const tries = useRef(0);
   const failingSince = useRef<number | null>(null);
   const retryTimer = useRef<number | undefined>(undefined);
+  // When the waiting retry is due, by the clock; null when none is waiting.
+  const retryDue = useRef<number | null>(null);
+  // The mode and screen the failure state above belongs to.
+  const assignment = useRef<string | null>(null);
   // Fill is the mode that must never be seen on the wrong screen.
   const filled = useRef(false);
   useEffect(() => {
@@ -70,14 +87,17 @@ export function useTickerDisplay(prefs: AppPreferences) {
     const run = async () => {
       queued.current = false;
       if (!mounted.current) return;
-      // This run stands in for any retry still waiting.
-      window.clearTimeout(retryTimer.current);
-      if (fresh.current) tries.current = 0;
-      fresh.current = false;
-      const placed = () => {
+      const startOver = () => {
         tries.current = 0;
         failingSince.current = null;
       };
+      // This run stands in for any retry still waiting.
+      window.clearTimeout(retryTimer.current);
+      const due = retryDue.current;
+      retryDue.current = null;
+      if (due !== null && clockJumped(due, Date.now())) startOver();
+      if (fresh.current) tries.current = 0;
+      fresh.current = false;
       const win = getCurrentWindow();
       try {
         const p = latest.current;
@@ -90,6 +110,16 @@ export function useTickerDisplay(prefs: AppPreferences) {
             pageLeader: getCurrentWindow().label === "ticker",
           };
         if (!mounted.current) return;
+        // Another screen, or another mode on this one, owes nothing to the
+        // failures of the last: it gets its own tries and its own twenty
+        // seconds, and a failure shown for the old one is taken down.
+        const assigned = `${next.mode}\n${next.monitor}`;
+        if (assigned !== assignment.current) {
+          assignment.current = assigned;
+          startOver();
+          setError(null);
+          if (placement.current.failed) report({ monitor: next.monitor, failed: false });
+        }
         placement.current.monitor = next.monitor;
         filled.current = next.mode !== "docked";
         setDisplay(next);
@@ -97,7 +127,7 @@ export function useTickerDisplay(prefs: AppPreferences) {
         await invoke("set_ticker_visible", { visible });
         if (!visible) {
           await win.hide();
-          placed();
+          startOver();
           report({ failed: false });
           return;
         }
@@ -114,7 +144,7 @@ export function useTickerDisplay(prefs: AppPreferences) {
         // Again once it is on screen: the first call placed a hidden window,
         // and this one finds out if its screen went away in between.
         await invoke("position_ticker", args);
-        placed();
+        startOver();
         if (mounted.current) setError(null);
         report({ failed: false });
       } catch {
@@ -129,10 +159,12 @@ export function useTickerDisplay(prefs: AppPreferences) {
           }
         }
         if (!mounted.current) return;
-        failingSince.current ??= Date.now();
+        const now = Date.now();
+        failingSince.current ??= now;
         const wait = PLACEMENT_RETRY_MS[tries.current];
-        if (wait !== undefined && Date.now() - failingSince.current < PLACEMENT_GIVE_UP_MS) {
+        if (wait !== undefined && now - failingSince.current < PLACEMENT_GIVE_UP_MS) {
           tries.current += 1;
+          retryDue.current = now + wait;
           retryTimer.current = window.setTimeout(enqueue, wait);
           return;
         }
