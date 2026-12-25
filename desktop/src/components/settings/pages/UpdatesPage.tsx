@@ -1,8 +1,7 @@
 import { useEffect, useRef } from "react";
-import { prerelease, valid } from "semver";
 import { openExternal } from "../../../lib/openExternal";
 import { updateController, useUpdateController } from "../../../lib/updateController";
-import { channelLocked, updateBusy } from "../../../lib/updateState";
+import { channelLocked, prereleaseBuild, updateBusy } from "../../../lib/updateState";
 import { RowList, SettingsButton, SettingsGroup, SegmentedRow } from "../SettingsControls";
 import ReleaseNotes from "../ReleaseNotes";
 import ConfirmDialog from "../../ConfirmDialog";
@@ -35,7 +34,7 @@ export default function UpdatesPage({ appVersion }: { appVersion?: string }) {
   const recoveryControl = useRef<HTMLDivElement>(null);
   useEffect(() => { void updateController.initialize(); }, []);
   const installed = state.currentVersion || appVersion || "";
-  const betaBuild = valid(installed) && prerelease(installed);
+  const betaBuild = prereleaseBuild(installed);
   const busy = updateBusy(state);
   const progress = state.total ? Math.min(100, Math.round(state.downloaded / state.total * 100)) : undefined;
   return <>
@@ -54,7 +53,10 @@ export default function UpdatesPage({ appVersion }: { appVersion?: string }) {
           </fieldset>
           <p className="px-4 pb-3 text-ui-meta leading-relaxed text-fg-3">
             Beta includes early releases that may have bugs, plus newer stable releases. It uses your usual Scrollr account and data.
-            {state.channel === "beta" && " Choose Stable to stop receiving beta updates. To replace an installed beta, use Return to Stable when a verified recovery is available."}
+            {state.channel === "beta" && " Choose Stable to stop receiving beta updates."}
+            {/* Only a beta build can be replaced, so only a beta build is told how: a final
+                build on the Beta channel has no Return to Stable button to use (SCROLLR-488). */}
+            {state.channel === "beta" && betaBuild && " To replace an installed beta, use Return to Stable when a verified recovery is available."}
             {state.suggestBeta && " You are running a beta build while Stable updates are selected."}
             {state.phase === "ready" && " Restart before changing channels."}
           </p>

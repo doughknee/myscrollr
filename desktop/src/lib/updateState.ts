@@ -44,6 +44,11 @@ export interface UpdateSnapshot {
 export const DOWNLOAD_TIMEOUT_MS = 180_000;
 export const updateBusy = (s: UpdateSnapshot) => ["initializing", "selecting", "checking", "downloading", "installing", "restarting"].includes(s.phase);
 export const channelLocked = (s: UpdateSnapshot) => updateBusy(s) || s.phase === "ready" || s.phase === "recovery";
+/** The installed build is a beta (`1.8.0-beta.4`), not a final (`1.8.0`). Return to Stable exists
+ * only for these: this one test gates the offer (`check`), the install (`prepareRecovery`) and the
+ * sentence on the Updates page that points at the button, so the three cannot drift (SCROLLR-488).
+ */
+export const prereleaseBuild = (version: string) => !!prerelease(version);
 const errorText = (e: unknown) => e instanceof Error ? e.message : String(e);
 /** What to tell the user about `s.error`. Failed operations get a fixed sentence and keep the raw
  * native text as `detail`; messages the controller already wrote in plain words (a failed restart)
@@ -101,7 +106,7 @@ export class UpdateController {
       const { version, channel: stored, fresh } = await this.deps.load();
       if (!valid(version)) throw new Error("Could not read the installed version. Please restart Scrollr.");
       const explicit = stored === "stable" || stored === "beta";
-      const betaBuild = !!prerelease(version);
+      const betaBuild = prereleaseBuild(version);
       const channel = explicit ? stored : fresh && betaBuild ? "beta" : "stable";
       if (!explicit) await this.deps.saveChannel(channel);
       this.set({ initialized: true, phase: "idle", currentVersion: version, channel, suggestBeta: betaBuild && channel === "stable" });
@@ -131,7 +136,7 @@ export class UpdateController {
         if (update && (update.version !== feedVersion || !gt(update.version, this.state.currentVersion))) throw new Error("The update is not newer than your installed version.");
         if (!update && gt(feedVersion, this.state.currentVersion)) throw new Error("The update is unavailable for this installation.");
         if (this.minimum && !gte(feedVersion, this.minimum)) throw new Error("The required update is not available on this channel yet. Please retry later.");
-        this.set({ phase: update ? "available" : gt(this.state.currentVersion, feedVersion) ? "waiting" : "current", version: update?.version, body: update?.body, feedVersion, recoveryVersion: this.state.channel === "stable" && prerelease(this.state.currentVersion) && recoveryVersion === feedVersion && gt(this.state.currentVersion, feedVersion) ? recoveryVersion : undefined });
+        this.set({ phase: update ? "available" : gt(this.state.currentVersion, feedVersion) ? "waiting" : "current", version: update?.version, body: update?.body, feedVersion, recoveryVersion: this.state.channel === "stable" && prereleaseBuild(this.state.currentVersion) && recoveryVersion === feedVersion && gt(this.state.currentVersion, feedVersion) ? recoveryVersion : undefined });
       } catch (error) {
         await this.discard();
         throw error;
@@ -147,7 +152,7 @@ export class UpdateController {
       const result = await this.deps.prepareRecovery!();
       this.candidate = result.update;
       try {
-        if (!result.update || result.feedVersion !== expected || result.update.version !== expected || result.recoveryVersion !== expected || !valid(expected) || prerelease(expected) || !prerelease(this.state.currentVersion) || !gt(this.state.currentVersion, expected)) throw new Error("The verified recovery offer changed. Check for updates again.");
+        if (!result.update || result.feedVersion !== expected || result.update.version !== expected || result.recoveryVersion !== expected || !valid(expected) || prerelease(expected) || !prereleaseBuild(this.state.currentVersion) || !gt(this.state.currentVersion, expected)) throw new Error("The verified recovery offer changed. Check for updates again.");
         if (this.minimum && !gte(expected, this.minimum)) throw new Error("This Stable version no longer meets the required minimum. Check for updates again.");
         this.set({ phase: "recovery", version: expected, recoveryVersion: expected, feedVersion: result.feedVersion });
       } catch (error) { await this.discard(); throw error; }

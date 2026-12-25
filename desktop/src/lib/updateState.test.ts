@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { DOWNLOAD_TIMEOUT_MS, UpdateController } from "./updateState";
+import { DOWNLOAD_TIMEOUT_MS, UpdateController, prereleaseBuild } from "./updateState";
 import { registerFailureSink } from "./failureReports";
 import type { UpdateCandidate, UpdateDependencies } from "./updateState";
 
@@ -154,5 +154,29 @@ describe("shared update controller", () => {
     vi.mocked(deps.saveChannel).mockRejectedValueOnce(new Error("Disk full"));
     await controller.selectChannel("beta"); expect(controller.getSnapshot().channel).toBe("stable");
     await controller.selectChannel("beta"); expect(controller.getSnapshot().channel).toBe("beta");
+  });
+});
+
+describe("prereleaseBuild: the one condition behind Return to Stable (SCROLLR-488)", () => {
+  it("a beta or release candidate is a prerelease build; a final build is not", () => {
+    expect(prereleaseBuild("1.8.0-beta.4")).toBe(true);
+    expect(prereleaseBuild("1.9.0-rc.1")).toBe(true);
+    expect(prereleaseBuild("1.8.0")).toBe(false);
+    expect(prereleaseBuild("1.9.2")).toBe(false);
+  });
+
+  it("a version it cannot read is not a prerelease build: no recovery copy before the version loads", () => {
+    expect(prereleaseBuild("")).toBe(false);
+    expect(prereleaseBuild("not-a-version")).toBe(false);
+  });
+
+  it("the controller offers recovery on exactly the builds it calls prerelease", async () => {
+    for (const version of ["1.8.0-beta.4", "1.8.0"]) {
+      const { controller, deps } = setup({ version, channel: "stable", fresh: false });
+      vi.mocked(deps.check).mockResolvedValue({ feedVersion: "1.7.3", update: null, recoveryVersion: "1.7.3" });
+      await controller.check();
+      expect(controller.getSnapshot().phase).toBe("waiting");
+      expect(controller.getSnapshot().recoveryVersion).toBe(prereleaseBuild(version) ? "1.7.3" : undefined);
+    }
   });
 });
