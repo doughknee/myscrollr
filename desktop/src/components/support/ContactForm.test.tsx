@@ -37,17 +37,54 @@ describe("ContactForm diagnostics summary (SCROLLR-423)", () => {
     expect(await screen.findByText("System diagnostics will be included")).toBeInTheDocument();
   });
 
-  it("says they could not be collected, and what is sent instead", async () => {
-    invoke.mockRejectedValue(new Error("no"));
+  it("makes no promise while they are still being collected", () => {
+    invoke.mockReturnValue(new Promise(() => {}));
     render(<ContactForm onBack={() => {}} />);
-    expect(await screen.findByText("System diagnostics could not be collected")).toBeInTheDocument();
+    expect(screen.getByText("Collecting system diagnostics...")).toBeInTheDocument();
     expect(screen.queryByText("System diagnostics will be included")).toBeNull();
-    expect(screen.getByText("Your report will be sent without them.")).toBeInTheDocument();
-    fill();
+  });
+
+  it("keeps the preview and sends exactly what it shows when they were collected", async () => {
+    invoke.mockResolvedValue({ os: "windows", app_version: "1.9.2" });
     authFetch.mockResolvedValue({});
+    const onBack = vi.fn();
+    render(<ContactForm onBack={onBack} />);
+    const summary = await screen.findByText("System diagnostics will be included");
+    const preview = summary.closest("details")!.querySelector("pre")!;
+    expect(JSON.parse(preview.textContent!)).toEqual({ os: "windows", app_version: "1.9.2" });
+    expect(screen.queryByText("Your report will be sent without them.")).toBeNull();
+    fill();
     fireEvent.submit(form());
-    await waitFor(() => expect(authFetch).toHaveBeenCalled());
-    expect(JSON.parse(authFetch.mock.calls[0][1].body).diagnostics).toBeUndefined();
+    await waitFor(() => expect(onBack).toHaveBeenCalled());
+    expect(JSON.parse(authFetch.mock.calls[0][1].body).diagnostics).toEqual({ os: "windows", app_version: "1.9.2" });
+  });
+
+  // A rejected command and one that answers with nothing are the same to the
+  // person reading the form: there are no diagnostics, and the summary says so.
+  it.each([
+    ["rejects", () => invoke.mockRejectedValue(new Error("no"))],
+    ["answers with null", () => invoke.mockResolvedValue(null)],
+  ])("says they could not be collected when collect_diagnostics %s, and the bug report still sends", async (_, arrange) => {
+    arrange();
+    authFetch.mockResolvedValue({});
+    const onBack = vi.fn();
+    render(<ContactForm onBack={onBack} />);
+    const summary = await screen.findByText("System diagnostics could not be collected");
+    expect(screen.queryByText("System diagnostics will be included")).toBeNull();
+    expect(screen.queryByText("Collecting system diagnostics...")).toBeNull();
+    // Collapsed summary and expanded details agree, and there is no preview to mislead.
+    const details = summary.closest("details")!;
+    expect(details).toHaveTextContent("Your report will be sent without them.");
+    expect(details.querySelector("pre")).toBeNull();
+    fill();
+    expect(screen.getByText("Submit Bug Report")).toBeEnabled();
+    fireEvent.submit(form());
+    await waitFor(() => expect(onBack).toHaveBeenCalled());
+    expect(authFetch).toHaveBeenCalledTimes(1);
+    expect(authFetch.mock.calls[0][0]).toBe("/support/ticket");
+    const body = JSON.parse(authFetch.mock.calls[0][1].body);
+    expect(body).toMatchObject({ category: "bug", description: "Opened Home", what_went_wrong: "The bar froze" });
+    expect(body.diagnostics).toBeUndefined();
   });
 });
 
