@@ -6,19 +6,9 @@
  * read the UA string without executing `window.fetch` monkey-patching or
  * failing when build-time `__APP_VERSION__` is unset.
  */
-const UA_PLATFORM =
-  typeof navigator !== "undefined"
-    ? ((navigator as { userAgentData?: { platform?: string } }).userAgentData
-        ?.platform ??
-      navigator.platform ??
-      "")
-    : "";
+import { currentPlatform } from "../lib/platform";
 
-const OS = /Mac/.test(UA_PLATFORM)
-  ? "macos"
-  : /Win/.test(UA_PLATFORM)
-    ? "windows"
-    : "linux";
+const OS = currentPlatform();
 
 const VERSION = typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "dev";
 

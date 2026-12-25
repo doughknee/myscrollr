@@ -2,6 +2,12 @@
 
 Non-obvious calls, newest first. Date, decision, why.
 
+## 2026-12-24 — Shortcut hints (SCROLLR-486)
+
+- The frontend reads the platform from one place, `desktop/src/lib/platform.ts`. The window chrome (`IS_MACOS`, `IS_WINDOWS`) and the client User-Agent used to sniff it separately; they now call the same helper, so a shortcut hint cannot disagree with the chrome about which OS it is on.
+- A shortcut is written with one modifier: `Ctrl F` on Windows and Linux, `⌘F` on macOS. The Shortcuts page follows the same rule instead of listing `⌘/Ctrl`. The key handlers still accept both modifiers on every platform.
+- The helper matches `mac` in any case. Chromium reports the platform as `macOS`, which the old capital-M test read as Linux. Only web mode in Chrome on a Mac was affected; the Mac app reports `MacIntel`.
+
 ## 2026-12-16 — Commercial Studio
 
 - Studio embeds refresh visible Continuous ticker chips in place (`RotationMemo.refreshInPlace`) while keeping slot membership frozen. The normal cache keeps visible scores frozen until their chip leaves the viewport; the studio needs score edits to reach the existing flash animation immediately without reshuffling visible slots. Other hosts keep the standard frozen cache and the same ticker code (E04).
