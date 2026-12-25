@@ -7,10 +7,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import type { UnitsPrefs, WidgetPrefs } from "../preferences";
 
-const h = vi.hoisted(() => ({ visible: true, probes: 0 }));
+const h = vi.hoisted(() => ({ visible: true, probes: 0, visibleChecks: 0 }));
 
 vi.mock("@tauri-apps/api/window", () => ({
-  getCurrentWindow: () => ({ isVisible: async () => h.visible }),
+  getCurrentWindow: () => ({
+    isVisible: async () => {
+      h.visibleChecks++;
+      return h.visible;
+    },
+  }),
 }));
 vi.mock("./useSysmonData", () => ({
   fetchSysmonData: vi.fn(async () => {
@@ -44,6 +49,7 @@ describe("utilities on a hidden bar", () => {
     vi.useFakeTimers();
     h.visible = true;
     h.probes = 0;
+    h.visibleChecks = 0;
   });
   afterEach(() => {
     cleanup();
@@ -106,5 +112,198 @@ describe("utilities on a hidden bar", () => {
         return {} as never;
       });
     }
+  });
+});
+
+/**
+ * The bar the app itself turned off (Show ticker off, or a suspended display):
+ * App passes `active` false. Unlike the fullscreen case above there is nothing
+ * to ask the OS, so the pause is immediate and total, the visibility probe
+ * included, and turning the bar back on repaints in the same breath.
+ */
+describe("utilities on a bar that is off or suspended (SCROLLR-407)", () => {
+  const all = { ...prefs, enabledWidgets: ["clock", "timer", "sysmon"], widgetsOnTicker: ["clock", "timer", "sysmon"] } as WidgetPrefs;
+  const NINE = new Date(2026, 0, 5, 9, 0, 0);
+
+  function mount(active: boolean) {
+    let renders = 0;
+    const hook = renderHook(
+      ({ on }: { on: boolean }) => {
+        renders++;
+        return useWidgetTickerData(all, UNITS, on);
+      },
+      { initialProps: { on: active } },
+    );
+    return { ...hook, renders: () => renders };
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NINE);
+    h.visible = true;
+    h.probes = 0;
+    h.visibleChecks = 0;
+  });
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  it("a bar that starts off schedules nothing: no tick, no System Monitor probe, no visibility probe", async () => {
+    const { renders } = mount(false);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(vi.getTimerCount(), "no interval or timeout is pending").toBe(0);
+    const settled = renders();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(h.probes, "System Monitor probes").toBe(0);
+    expect(h.visibleChecks, "visibility probes").toBe(0);
+    expect(renders() - settled, "commits in a minute").toBe(0);
+  });
+
+  it("turning the bar off clears every timer at once and nothing ticks for as long as it is off", async () => {
+    const { rerender, renders, result } = mount(true);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6_000);
+    });
+    expect(h.probes).toBeGreaterThanOrEqual(3);
+    expect(result.current.clock[0].value).toBe("9:00 AM");
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+    rerender({ on: false });
+    // No wait for the next 2 s visibility check: the effect cleanup is the pause.
+    expect(vi.getTimerCount(), "timers left after the pause").toBe(0);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0); // let anything already in flight land
+    });
+    const atPause = { probes: h.probes, checks: h.visibleChecks, renders: renders() };
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3 * 60 * 60_000); // three hours hidden
+    });
+    expect(h.probes - atPause.probes, "System Monitor probes while off").toBe(0);
+    expect(h.visibleChecks - atPause.checks, "visibility probes while off").toBe(0);
+    expect(renders() - atPause.renders, "commits while off").toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("turning it back on repaints the clock and probes System Monitor immediately, then polling resumes", async () => {
+    const { rerender, result } = mount(true);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6_000);
+    });
+    rerender({ on: false });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3 * 60 * 60_000);
+    });
+    expect(result.current.clock[0].value, "frozen while off, by design").toBe("9:00 AM");
+    const atResume = h.probes;
+
+    rerender({ on: true });
+    // Before a single timer has fired: the time is right and the probe is out.
+    expect(result.current.clock[0].value).toBe("12:00 PM");
+    expect(h.probes - atResume).toBe(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(result.current.clock[0].value).toBe("12:01 PM");
+    expect(h.probes - atResume, "the 2 s poll is back").toBeGreaterThanOrEqual(30);
+  });
+
+  it("a bar that comes back on after the OS had hidden it does not wait for the next visibility check", async () => {
+    const { rerender, result } = mount(true);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4_000);
+    });
+    h.visible = false; // a fullscreen app took the screen
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_100);
+    });
+    rerender({ on: false }); // then the user turned the bar off
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+    });
+    h.visible = true;
+    const atResume = h.probes;
+    rerender({ on: true });
+    expect(result.current.clock[0].value).toBe("10:00 AM");
+    expect(h.probes - atResume).toBe(1);
+  });
+
+  it("a bar turned off and on during a slow System Monitor read joins that read instead of stacking another", async () => {
+    const { rerender, result } = mount(true);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4_000);
+    });
+    let release!: () => void;
+    vi.mocked(fetchSysmonData).mockImplementation(() => {
+      h.probes++;
+      return new Promise((resolve) => {
+        release = () => resolve({} as never);
+      });
+    });
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000); // the next poll goes out and hangs
+      });
+      const slow = h.probes;
+      for (let i = 0; i < 5; i++) {
+        rerender({ on: false });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(10 * 60_000);
+        });
+        rerender({ on: true });
+      }
+      expect(h.probes - slow, "reads started while one is still out").toBe(0);
+      // The bar did not wait for it either: every resume repainted the clock.
+      expect(result.current.clock[0].value).toBe("9:50 AM");
+
+      await act(async () => {
+        release();
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expect(h.probes - slow, "polling carries on once it lands").toBe(1);
+    } finally {
+      vi.mocked(fetchSysmonData).mockImplementation(async () => {
+        h.probes++;
+        return {} as never;
+      });
+    }
+  });
+
+  it("a bar hidden before its first System Monitor read landed paints like a cold start on return", async () => {
+    let release!: () => void;
+    vi.mocked(fetchSysmonData).mockImplementationOnce(() => {
+      h.probes++;
+      return new Promise((resolve) => {
+        release = () => resolve({} as never);
+      });
+    });
+    const { rerender, result } = mount(true);
+    rerender({ on: false }); // off before the first read answered: nothing was ever drawn
+    await act(async () => {
+      release();
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+    });
+    expect(result.current.clock).toEqual([]);
+
+    rerender({ on: true });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(result.current.clock[0].value).toBe("10:00 AM");
+    expect(h.probes, "the read that landed while off, plus one fresh one").toBe(2);
+  });
+
+  it("unmounting leaves no timer behind", async () => {
+    const { unmount } = mount(true);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4_000);
+    });
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

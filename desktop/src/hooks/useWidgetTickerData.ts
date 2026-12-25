@@ -280,16 +280,21 @@ export function mergeChips(prev: WidgetTickerData, patch: Partial<WidgetTickerDa
 const VISIBLE_CHECK_MS = 2_000;
 
 /**
- * Is this window on screen? The bar is hidden by the user (Show ticker off),
- * by a suspended display and by hide-on-fullscreen, and all three end in the
- * native window being hidden, so one question covers them (`useProductActivity`
- * asks it too). While it is no, nothing here needs to tick. A failed or
- * missing answer counts as visible: showing too much beats freezing a bar.
+ * Is this window on screen? Asked only for what the app cannot know by itself:
+ * hide-on-fullscreen hides the native window without a word to the webview
+ * (`useProductActivity` asks the same question). A bar the app turned off
+ * (Show ticker, a suspended display) never gets here: the caller passes
+ * `active` false and this stops asking too, so a hidden bar makes no IPC call
+ * at all (SCROLLR-407). A failed or missing answer counts as visible: showing
+ * too much beats freezing a bar.
  */
 function useWindowVisible(active: boolean): boolean {
   const [visible, setVisible] = useState(true);
   useEffect(() => {
     if (!active) return;
+    // A bar that was just turned back on is on screen until the OS says
+    // otherwise: an old "hidden" must not hold back its first refresh.
+    setVisible(true);
     let stopped = false;
     const check = () => {
       try {
@@ -321,16 +326,33 @@ export function useWidgetTickerData(
   widgetPrefs: WidgetPrefs,
   /** App-wide °F/°C and 12h/24h (`prefs.appearance.units`). */
   units: UnitsPrefs,
+  /**
+   * Is this window's bar being shown: Show ticker on and its display not
+   * suspended. While false nothing here runs: no clock or timer tick, no
+   * System Monitor probe, no visibility probe, no store listener. The chips
+   * are display-only, so nothing else waits on them; the stream and the
+   * shared stores belong to the process and are not touched.
+   */
+  active = true,
 ): WidgetTickerData {
   const [data, setData] = useState<WidgetTickerData>(EMPTY);
   const sysInfoRef = useRef<SystemInfo | null>(null);
+  // The System Monitor read in flight, if any. Held across pauses: a bar
+  // turned off and on during a slow sensor call joins that call instead of
+  // stacking another one on the OS.
+  const sysmonRead = useRef<Promise<SystemInfo> | null>(null);
+  // Has this window drawn its utilities at least once?
+  const painted = useRef(false);
 
   const enabledWidgets = useMemo(
     () => new Set(widgetPrefs.widgetsOnTicker),
     [widgetPrefs.widgetsOnTicker],
   );
-  // Hidden or suspended: stop every timer below; showing again rebuilds once.
-  const visible = useWindowVisible(enabledWidgets.size > 0);
+  // Off, suspended or hidden behind a fullscreen app: stop every timer below;
+  // showing again rebuilds at once. `active` is known here and now; the OS
+  // answer (fullscreen) is only asked for while the bar is on.
+  const onScreen = useWindowVisible(active && enabledWidgets.size > 0);
+  const visible = active && onScreen;
   // The GitHub config (SCROLLR-312), stable across renders that did not change it.
   const githubJson = JSON.stringify(widgetPrefs.github ?? null);
   const githubCfg = useMemo(() => migrateGitHub(JSON.parse(githubJson)), [githubJson]);
@@ -615,6 +637,7 @@ export function useWidgetTickerData(
 
     // Build initial data
     const refresh = () => {
+      painted.current = true;
       setData({
         clock: buildClockChips(),
         timer: buildTimerChips(),
@@ -684,9 +707,13 @@ export function useWidgetTickerData(
       if (sysmonInFlight) return;
       sysmonInFlight = true;
       try {
-        const info = await fetchSysmonData();
+        sysmonRead.current ??= fetchSysmonData().finally(() => {
+          sysmonRead.current = null;
+        });
+        // Kept even if this run was cancelled meanwhile: it is the newest
+        // reading there is, and the next resume paints from it.
+        sysInfoRef.current = await sysmonRead.current;
         if (cancelled) return;
-        sysInfoRef.current = info;
         if (!isInit) patch({ sysmon: buildSysmonChips() });
       } catch {
         /* ignore IPC failures */
@@ -721,11 +748,17 @@ export function useWidgetTickerData(
         }, githubMs)
       : null;
 
-    // Initial fetch for sysmon (only widget that needs async init)
-    if (hasSysmon) {
+    // First build. System Monitor is the one widget that needs an answer
+    // from the OS before it has anything to show, so the very first paint
+    // waits for it and draws everything together. After that (a resume, a
+    // changed setting) paint now from the last reading: the clock must not
+    // sit on the time the bar was hidden at while a slow sensor call returns.
+    // The fresh reading follows.
+    if (hasSysmon && !painted.current) {
       void pollSysmon(true);
     } else {
       refresh();
+      if (hasSysmon) void pollSysmon();
     }
 
     return () => {

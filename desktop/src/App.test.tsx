@@ -6,6 +6,11 @@
  * SCROLLR-406: a dashboard that has not loaded, or could not load, is never
  * shown as an empty account. "You haven't added any widgets yet" is a claim
  * about the account, so it needs a dashboard that actually arrived.
+ *
+ * SCROLLR-407: the display-only utilities (clock, timer, System Monitor…) are
+ * told when this window's bar is off or its display is suspended, so they stop.
+ * What stopping means is proven in hooks/useWidgetTickerData.hidden.test.ts;
+ * here it is that App really passes the same gate it renders the bar by.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -20,6 +25,8 @@ const h = vi.hoisted(() => ({
   display: null as Record<string, unknown> | null,
   events: new Map<string, Set<(e: { payload: unknown }) => void>>(),
   storeKeys: new Map<string, (value: unknown) => void>(),
+  /** The `active` flag App last gave the utility hook. */
+  utilitiesActive: undefined as boolean | undefined,
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -84,6 +91,17 @@ vi.mock("./api/client", async (orig) => ({
 vi.mock("./hooks/useSharedSSE", () => ({
   useSharedSSE: () => ({ deliveryMode: "polling", startSSE: vi.fn(), stopSSE: vi.fn() }),
 }));
+// The real hook, with the gate App hands it written down on the way in.
+vi.mock("./hooks/useWidgetTickerData", async (orig) => {
+  const actual = await orig<typeof import("./hooks/useWidgetTickerData")>();
+  return {
+    ...actual,
+    useWidgetTickerData: (...args: Parameters<typeof actual.useWidgetTickerData>) => {
+      h.utilitiesActive = args[2];
+      return actual.useWidgetTickerData(...args);
+    },
+  };
+});
 
 import App from "./App";
 import { ApiError } from "./api/client";
@@ -162,6 +180,7 @@ beforeEach(() => {
   h.emit.mockClear();
   h.signedIn = true;
   h.display = null;
+  h.utilitiesActive = undefined;
   h.events.clear();
   removeStore("scrollr:dashboard");
 });
@@ -262,5 +281,43 @@ describe.each<ScrollMode>(["pages", "continuous"])("the %s bar and the dashboard
     expect(await screen.findByText(SOURCELESS)).toBeInTheDocument();
     expect(emptyState()).toBe("sourceless");
     expect(screen.getByRole("button", { name: /browse the catalog/i })).toBeEnabled();
+  });
+});
+
+describe("display-only utility polling follows this window's bar (SCROLLR-407)", () => {
+  const bar = () => document.querySelector("[data-pages]");
+  /** The main window saved new settings: every ticker window hears it. */
+  const settingsChange = (next: AppPreferences) => act(() => h.storeKeys.get("scrollr:settings")!(next));
+
+  it("runs while the bar is shown, stops when Show ticker is turned off, and resumes when it is turned back on", async () => {
+    h.authFetch.mockResolvedValue(good);
+    renderApp("pages");
+    await waitFor(showsTheGame);
+    expect(h.utilitiesActive).toBe(true);
+
+    settingsChange(prefsWith("pages", { ticker: { showTicker: false } }));
+    expect(bar()).toBeNull();
+    expect(h.utilitiesActive).toBe(false);
+
+    settingsChange(prefsWith("pages", { ticker: { showTicker: true } }));
+    await waitFor(showsTheGame);
+    expect(h.utilitiesActive).toBe(true);
+  });
+
+  it("stops while this window's display is suspended, with Show ticker still on", async () => {
+    h.authFetch.mockResolvedValue(good);
+    h.display = { mode: "docked", readingSize: 100, monitor: "DP-1", suspended: true, pageLeader: true };
+    renderApp("pages");
+    await waitFor(() => expect(h.utilitiesActive).toBe(false));
+    expect(bar()).toBeNull();
+
+    // The display comes back: the native side asks every bar to place itself again.
+    h.display = { ...h.display, suspended: false };
+    await waitFor(() => expect(h.events.get("ticker-reposition")?.size).toBeGreaterThan(0));
+    act(() => {
+      for (const reposition of h.events.get("ticker-reposition")!) reposition({ payload: null });
+    });
+    await waitFor(showsTheGame);
+    expect(h.utilitiesActive).toBe(true);
   });
 });
