@@ -205,6 +205,15 @@ export default function ContactForm({ onBack }: ContactFormProps) {
   // Diagnostics
   const [diagnostics, setDiagnostics] = useState<Record<string, unknown> | null>(null);
   const [diagnosticsLoading, setDiagnosticsLoading] = useState(true);
+  // What the send in flight carries, fixed when it started. Collection can
+  // finish while a report is on its way; until that send is over the form
+  // describes the report that was sent, not the one it could send now
+  // (SCROLLR-423).
+  const [sending, setSending] = useState<{
+    diagnostics: Record<string, unknown> | null;
+    /** Sent while collection was still running, so the report has none. */
+    beforeReady: boolean;
+  } | null>(null);
 
   // Submit state
   const [submitting, setSubmitting] = useState(false);
@@ -349,6 +358,10 @@ export default function ContactForm({ onBack }: ContactFormProps) {
     inFlight.current = true;
     setSubmitting(true);
     setSendError(null);
+    // One reading of the diagnostics for this send: the payload and the
+    // summary both come from it.
+    const sent = { diagnostics, beforeReady: diagnosticsLoading && !diagnostics };
+    setSending(sent);
 
     try {
       let payload: Record<string, unknown>;
@@ -369,7 +382,7 @@ export default function ContactForm({ onBack }: ContactFormProps) {
           what_went_wrong: whatWentWrong.trim(),
           expected_behavior: expectedBehavior.trim() || undefined,
           frequency: frequency ?? undefined,
-          diagnostics: diagnostics ?? undefined,
+          diagnostics: sent.diagnostics ?? undefined,
           attachments: attachments.length > 0 ? attachments : undefined,
           email: email.trim() || undefined,
           name: name.trim() || undefined,
@@ -458,8 +471,14 @@ export default function ContactForm({ onBack }: ContactFormProps) {
     } finally {
       inFlight.current = false;
       setSubmitting(false);
+      setSending(null);
     }
   };
+
+  // The diagnostics the form talks about: the send in flight's, else the live ones.
+  const shownDiagnostics = sending ? sending.diagnostics : diagnostics;
+  const collectingDiagnostics = sending ? false : diagnosticsLoading;
+  const sentBeforeReady = sending?.beforeReady === true;
 
   /** Start the 60s submit-button cooldown. Used on both success and 429. */
   const startCooldown = (seconds: number) => {
@@ -676,22 +695,28 @@ export default function ContactForm({ onBack }: ContactFormProps) {
               {/* Diagnostic Info */}
               <details className="group">
                 <summary className="text-xs font-medium text-fg-3 cursor-pointer hover:text-fg-2 select-none">
-                  {diagnosticsLoading
+                  {collectingDiagnostics
                     ? "Collecting system diagnostics..."
-                    : diagnostics
+                    : shownDiagnostics
                       ? "System diagnostics will be included"
-                      : "System diagnostics could not be collected"}
+                      : sentBeforeReady
+                        ? "Sending without system diagnostics"
+                        : "System diagnostics could not be collected"}
                 </summary>
                 <div className="mt-2">
-                  {diagnosticsLoading ? (
+                  {collectingDiagnostics ? (
                     <div className="flex items-center gap-2 text-xs text-fg-4 py-3">
                       <LoadingGlyph size={13} />
                       Collecting diagnostics...
                     </div>
-                  ) : diagnostics ? (
+                  ) : shownDiagnostics ? (
                     <pre className="text-[11px] font-mono bg-surface-2 rounded p-3 max-h-60 overflow-y-auto text-fg-3 whitespace-pre-wrap break-all">
-                      {JSON.stringify(diagnostics, null, 2)}
+                      {JSON.stringify(shownDiagnostics, null, 2)}
                     </pre>
+                  ) : sentBeforeReady ? (
+                    <p className="text-xs text-fg-4 py-2">
+                      They were still being collected when you sent this report.
+                    </p>
                   ) : (
                     <p className="text-xs text-fg-4 py-2">
                       Your report will be sent without them.

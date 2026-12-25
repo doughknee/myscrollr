@@ -274,28 +274,46 @@ describe("utilities on a bar that is off or suspended (SCROLLR-407)", () => {
     }
   });
 
-  it("a bar hidden before its first System Monitor read landed paints like a cold start on return", async () => {
-    let release!: () => void;
+  // A sensor call that never answers must not hold anything else back: not
+  // on a cold start, and not on a resume that joins the same stuck call.
+  it("a first System Monitor read that hangs does not hold back the clock, at launch or across hide and return", async () => {
+    let release!: (info: unknown) => void;
     vi.mocked(fetchSysmonData).mockImplementationOnce(() => {
       h.probes++;
       return new Promise((resolve) => {
-        release = () => resolve({} as never);
+        release = (info) => resolve(info as never);
       });
     });
-    const { rerender, result } = mount(true);
-    rerender({ on: false }); // off before the first read answered: nothing was ever drawn
-    await act(async () => {
-      release();
-      await vi.advanceTimersByTimeAsync(60 * 60_000);
+    const cpu = { ...all, sysmon: { ticker: { cpu: true, memory: false, gpu: false, gpuPower: false } } } as WidgetPrefs;
+    const { rerender, result } = renderHook(({ on }: { on: boolean }) => useWidgetTickerData(cpu, UNITS, on), {
+      initialProps: { on: true },
     });
-    expect(result.current.clock).toEqual([]);
+    // Cold launch, the read still out: the clock is already drawn.
+    expect(result.current.clock[0].value).toBe("9:00 AM");
+    expect(result.current.sysmon).toEqual([]);
 
-    rerender({ on: true });
     await act(async () => {
+      await vi.advanceTimersByTimeAsync(5 * 60_000); // ticking by itself meanwhile
+    });
+    expect(result.current.clock[0].value).toBe("9:05 AM");
+
+    rerender({ on: false });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(55 * 60_000);
+    });
+    rerender({ on: true });
+    // The read was never released: the resume joined it and drew the rest anyway.
+    expect(h.probes, "still the one read").toBe(1);
+    expect(result.current.clock[0].value).toBe("10:00 AM");
+    expect(result.current.sysmon).toEqual([]);
+
+    // System Monitor arrives by itself when its read finally lands.
+    await act(async () => {
+      release({ cpuUsage: 42, components: [] });
       await vi.advanceTimersByTimeAsync(0);
     });
+    expect(result.current.sysmon).toMatchObject([{ id: "sysmon-cpu", value: "42%" }]);
     expect(result.current.clock[0].value).toBe("10:00 AM");
-    expect(h.probes, "the read that landed while off, plus one fresh one").toBe(2);
   });
 
   it("unmounting leaves no timer behind", async () => {

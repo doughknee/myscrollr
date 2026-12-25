@@ -320,6 +320,17 @@ function useWindowVisible(active: boolean): boolean {
   return visible;
 }
 
+// ── Shared store keys ───────────────────────────────────────────
+
+/** Every store key a utility chip is built from; other windows write them. */
+const UTILITY_STORE_KEYS = [
+  LS_CLOCK_TIMEZONES,
+  LS_TIMER_STATE,
+  LS_WEATHER_CITIES,
+  LS_UPTIME_MONITORS,
+  LS_GITHUB_BOARD,
+];
+
 // ── Hook ────────────────────────────────────────────────────────
 
 export function useWidgetTickerData(
@@ -328,10 +339,11 @@ export function useWidgetTickerData(
   units: UnitsPrefs,
   /**
    * Is this window's bar being shown: Show ticker on and its display not
-   * suspended. While false nothing here runs: no clock or timer tick, no
-   * System Monitor probe, no visibility probe, no store listener. The chips
-   * are display-only, so nothing else waits on them; the stream and the
-   * shared stores belong to the process and are not touched.
+   * suspended. While false nothing here draws or polls: no clock or timer
+   * tick, no System Monitor probe, no visibility probe, no state update. The
+   * chips are display-only, so nothing else waits on them. What does keep
+   * running is this window's copy of the shared stores (see below), and the
+   * stream, which belongs to the process and is not touched here.
    */
   active = true,
 ): WidgetTickerData {
@@ -341,8 +353,18 @@ export function useWidgetTickerData(
   // turned off and on during a slow sensor call joins that call instead of
   // stacking another one on the OS.
   const sysmonRead = useRef<Promise<SystemInfo> | null>(null);
-  // Has this window drawn its utilities at least once?
-  const painted = useRef(false);
+
+  // Keep this window's copy of the shared stores current for as long as it
+  // lives, shown or not. The store copies another window's write into this
+  // window's cache only for a key somebody here has subscribed to, and never
+  // replays what it missed (lib/store). If the subscription followed the bar,
+  // a ticker that starts hidden would come back with whatever was on disk at
+  // launch: after a sign-out in the main window, the previous account's
+  // GitHub pull requests. These listeners draw nothing; drawing is gated below.
+  useEffect(() => {
+    const offs = UTILITY_STORE_KEYS.map((key) => onStoreChange(key, () => {}));
+    return () => offs.forEach((off) => off());
+  }, []);
 
   const enabledWidgets = useMemo(
     () => new Set(widgetPrefs.widgetsOnTicker),
@@ -637,7 +659,6 @@ export function useWidgetTickerData(
 
     // Build initial data
     const refresh = () => {
-      painted.current = true;
       setData({
         clock: buildClockChips(),
         timer: buildTimerChips(),
@@ -703,7 +724,7 @@ export function useWidgetTickerData(
     // in-flight guard so slow WMI/sensor calls never stack overlapping polls.
     let cancelled = false;
     let sysmonInFlight = false;
-    const pollSysmon = async (isInit = false) => {
+    const pollSysmon = async () => {
       if (sysmonInFlight) return;
       sysmonInFlight = true;
       try {
@@ -713,13 +734,11 @@ export function useWidgetTickerData(
         // Kept even if this run was cancelled meanwhile: it is the newest
         // reading there is, and the next resume paints from it.
         sysInfoRef.current = await sysmonRead.current;
-        if (cancelled) return;
-        if (!isInit) patch({ sysmon: buildSysmonChips() });
+        if (!cancelled) patch({ sysmon: buildSysmonChips() });
       } catch {
         /* ignore IPC failures */
       } finally {
         sysmonInFlight = false;
-        if (isInit && !cancelled) refresh();
       }
     };
 
@@ -748,18 +767,14 @@ export function useWidgetTickerData(
         }, githubMs)
       : null;
 
-    // First build. System Monitor is the one widget that needs an answer
-    // from the OS before it has anything to show, so the very first paint
-    // waits for it and draws everything together. After that (a resume, a
-    // changed setting) paint now from the last reading: the clock must not
-    // sit on the time the bar was hidden at while a slow sensor call returns.
-    // The fresh reading follows.
-    if (hasSysmon && !painted.current) {
-      void pollSysmon(true);
-    } else {
-      refresh();
-      if (hasSysmon) void pollSysmon();
-    }
+    // First build, on every start: a cold launch, a resume, a changed
+    // setting. Everything that can be built here and now is, at once: the
+    // clock must never sit on the time the bar was hidden at, nor weather or
+    // GitHub wait, because a sensor call is slow or stuck. System Monitor is
+    // drawn from its last reading (none yet on a cold launch) and patched in
+    // by itself whenever its read lands.
+    refresh();
+    if (hasSysmon) void pollSysmon();
 
     return () => {
       cancelled = true;
