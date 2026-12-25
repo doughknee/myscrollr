@@ -86,3 +86,62 @@ describe("Updates settings errors", () => {
     expect(screen.getByText(raw).closest("details")).not.toHaveAttribute("open");
   });
 });
+
+describe("Return to Stable copy follows the build, not the channel (SCROLLR-488)", () => {
+  afterEach(cleanup);
+
+  /** A device as the updater sees it: what is installed, which channel it is on, what the feed offers. */
+  async function page(installed: string, channel: "stable" | "beta", feed: { feedVersion: string; recoveryVersion?: string }) {
+    shared.controller = new UpdateController({
+      load: async () => ({ version: installed, channel, fresh: false }),
+      saveChannel: async () => {},
+      check: async () => ({ update: null, ...feed }),
+      restart: async () => {},
+    });
+    await act(async () => { render(<UpdatesPage />); });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Check now" })));
+    return screen.getByText(/Beta includes early releases/).textContent!;
+  }
+  const returnButton = () => screen.queryByRole("button", { name: /^Return to Stable/ });
+
+  it("Beta channel on a final build: no Return to Stable sentence, because there is no button to use", async () => {
+    const copy = await page("1.8.0", "beta", { feedVersion: "1.8.0" });
+    expect(copy).toContain("Choose Stable to stop receiving beta updates.");
+    expect(copy).not.toContain("Return to Stable");
+    expect(copy).not.toContain("installed beta");
+    expect(returnButton()).toBeNull();
+    expect(screen.queryByText("Beta build")).toBeNull();
+  });
+
+  it("Beta channel on a prerelease build: the sentence stays", async () => {
+    const copy = await page("1.8.0-beta.4", "beta", { feedVersion: "1.8.0-beta.4" });
+    expect(copy).toContain("Choose Stable to stop receiving beta updates.");
+    expect(copy).toContain("To replace an installed beta, use Return to Stable when a verified recovery is available.");
+    expect(screen.getByText("Beta build")).toBeVisible();
+  });
+
+  it("the sentence and the button share one condition: same feed, the build alone decides both", async () => {
+    // A verified recovery to 1.7.3 is on offer to both devices. Only the beta build can take it.
+    const feed = { feedVersion: "1.7.3", recoveryVersion: "1.7.3" };
+
+    await page("1.8.0-beta.4", "stable", feed);
+    expect(returnButton()).toHaveTextContent("Return to Stable 1.7.3…");
+    cleanup();
+    expect(await page("1.8.0-beta.4", "beta", { feedVersion: "1.8.0-beta.4" })).toContain("use Return to Stable");
+    cleanup();
+
+    await page("1.8.0", "stable", feed);
+    expect(returnButton()).toBeNull();
+    cleanup();
+    expect(await page("1.8.0", "beta", { feedVersion: "1.8.0" })).not.toContain("Return to Stable");
+  });
+
+  it("Stable channel never shows the Beta-channel sentences, on either build", async () => {
+    for (const installed of ["1.8.0", "1.8.0-beta.4"]) {
+      const copy = await page(installed, "stable", { feedVersion: "1.7.3" });
+      expect(copy).not.toContain("Choose Stable");
+      expect(copy).not.toContain("use Return to Stable");
+      cleanup();
+    }
+  });
+});

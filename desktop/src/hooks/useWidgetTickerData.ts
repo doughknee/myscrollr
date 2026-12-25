@@ -280,16 +280,21 @@ export function mergeChips(prev: WidgetTickerData, patch: Partial<WidgetTickerDa
 const VISIBLE_CHECK_MS = 2_000;
 
 /**
- * Is this window on screen? The bar is hidden by the user (Show ticker off),
- * by a suspended display and by hide-on-fullscreen, and all three end in the
- * native window being hidden, so one question covers them (`useProductActivity`
- * asks it too). While it is no, nothing here needs to tick. A failed or
- * missing answer counts as visible: showing too much beats freezing a bar.
+ * Is this window on screen? Asked only for what the app cannot know by itself:
+ * hide-on-fullscreen hides the native window without a word to the webview
+ * (`useProductActivity` asks the same question). A bar the app turned off
+ * (Show ticker, a suspended display) never gets here: the caller passes
+ * `active` false and this stops asking too, so a hidden bar makes no IPC call
+ * at all (SCROLLR-407). A failed or missing answer counts as visible: showing
+ * too much beats freezing a bar.
  */
 function useWindowVisible(active: boolean): boolean {
   const [visible, setVisible] = useState(true);
   useEffect(() => {
     if (!active) return;
+    // A bar that was just turned back on is on screen until the OS says
+    // otherwise: an old "hidden" must not hold back its first refresh.
+    setVisible(true);
     let stopped = false;
     const check = () => {
       try {
@@ -315,22 +320,61 @@ function useWindowVisible(active: boolean): boolean {
   return visible;
 }
 
+// ── Shared store keys ───────────────────────────────────────────
+
+/** Every store key a utility chip is built from; other windows write them. */
+const UTILITY_STORE_KEYS = [
+  LS_CLOCK_TIMEZONES,
+  LS_TIMER_STATE,
+  LS_WEATHER_CITIES,
+  LS_UPTIME_MONITORS,
+  LS_GITHUB_BOARD,
+];
+
 // ── Hook ────────────────────────────────────────────────────────
 
 export function useWidgetTickerData(
   widgetPrefs: WidgetPrefs,
   /** App-wide °F/°C and 12h/24h (`prefs.appearance.units`). */
   units: UnitsPrefs,
+  /**
+   * Is this window's bar being shown: Show ticker on and its display not
+   * suspended. While false nothing here draws or polls: no clock or timer
+   * tick, no System Monitor probe, no visibility probe, no state update. The
+   * chips are display-only, so nothing else waits on them. What does keep
+   * running is this window's copy of the shared stores (see below), and the
+   * stream, which belongs to the process and is not touched here.
+   */
+  active = true,
 ): WidgetTickerData {
   const [data, setData] = useState<WidgetTickerData>(EMPTY);
   const sysInfoRef = useRef<SystemInfo | null>(null);
+  // The System Monitor read in flight, if any. Held across pauses: a bar
+  // turned off and on during a slow sensor call joins that call instead of
+  // stacking another one on the OS.
+  const sysmonRead = useRef<Promise<SystemInfo> | null>(null);
+
+  // Keep this window's copy of the shared stores current for as long as it
+  // lives, shown or not. The store copies another window's write into this
+  // window's cache only for a key somebody here has subscribed to, and never
+  // replays what it missed (lib/store). If the subscription followed the bar,
+  // a ticker that starts hidden would come back with whatever was on disk at
+  // launch: after a sign-out in the main window, the previous account's
+  // GitHub pull requests. These listeners draw nothing; drawing is gated below.
+  useEffect(() => {
+    const offs = UTILITY_STORE_KEYS.map((key) => onStoreChange(key, () => {}));
+    return () => offs.forEach((off) => off());
+  }, []);
 
   const enabledWidgets = useMemo(
     () => new Set(widgetPrefs.widgetsOnTicker),
     [widgetPrefs.widgetsOnTicker],
   );
-  // Hidden or suspended: stop every timer below; showing again rebuilds once.
-  const visible = useWindowVisible(enabledWidgets.size > 0);
+  // Off, suspended or hidden behind a fullscreen app: stop every timer below;
+  // showing again rebuilds at once. `active` is known here and now; the OS
+  // answer (fullscreen) is only asked for while the bar is on.
+  const onScreen = useWindowVisible(active && enabledWidgets.size > 0);
+  const visible = active && onScreen;
   // The GitHub config (SCROLLR-312), stable across renders that did not change it.
   const githubJson = JSON.stringify(widgetPrefs.github ?? null);
   const githubCfg = useMemo(() => migrateGitHub(JSON.parse(githubJson)), [githubJson]);
@@ -680,19 +724,21 @@ export function useWidgetTickerData(
     // in-flight guard so slow WMI/sensor calls never stack overlapping polls.
     let cancelled = false;
     let sysmonInFlight = false;
-    const pollSysmon = async (isInit = false) => {
+    const pollSysmon = async () => {
       if (sysmonInFlight) return;
       sysmonInFlight = true;
       try {
-        const info = await fetchSysmonData();
-        if (cancelled) return;
-        sysInfoRef.current = info;
-        if (!isInit) patch({ sysmon: buildSysmonChips() });
+        sysmonRead.current ??= fetchSysmonData().finally(() => {
+          sysmonRead.current = null;
+        });
+        // Kept even if this run was cancelled meanwhile: it is the newest
+        // reading there is, and the next resume paints from it.
+        sysInfoRef.current = await sysmonRead.current;
+        if (!cancelled) patch({ sysmon: buildSysmonChips() });
       } catch {
         /* ignore IPC failures */
       } finally {
         sysmonInFlight = false;
-        if (isInit && !cancelled) refresh();
       }
     };
 
@@ -721,12 +767,14 @@ export function useWidgetTickerData(
         }, githubMs)
       : null;
 
-    // Initial fetch for sysmon (only widget that needs async init)
-    if (hasSysmon) {
-      void pollSysmon(true);
-    } else {
-      refresh();
-    }
+    // First build, on every start: a cold launch, a resume, a changed
+    // setting. Everything that can be built here and now is, at once: the
+    // clock must never sit on the time the bar was hidden at, nor weather or
+    // GitHub wait, because a sensor call is slow or stuck. System Monitor is
+    // drawn from its last reading (none yet on a cold launch) and patched in
+    // by itself whenever its read lands.
+    refresh();
+    if (hasSysmon) void pollSysmon();
 
     return () => {
       cancelled = true;
