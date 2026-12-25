@@ -169,7 +169,10 @@ describe('Analytics report isolation', () => {
     expect(status.querySelector('button')!.textContent).toBe('Cancel')
     await act(() => status.querySelector('button')!.click())
     expect(status.dataset.state).toBe('stale')
-    expect(live.textContent).toBe('Refresh canceled. Showing saved results.')
+    // Only Accounts was still running: the notice says which report it means.
+    expect(live.textContent).toBe(
+      'Refresh canceled. Showing saved results. Accounts',
+    )
     expect(status.querySelector('button')!.textContent).toBe('Retry')
     expect(host.querySelector('#growth .analytics-chart')).toBe(chart)
     expect(document.activeElement).toBe(host.querySelector('#growth-heading'))
@@ -177,6 +180,74 @@ describe('Analytics report isolation', () => {
     await act(() => finish({ ...audience, total: 999_999, set_up: 999_999 }))
     expect(host.querySelector('#growth')!.textContent).not.toContain('999,999')
     expect(status.dataset.state).toBe('stale')
+  })
+
+  it('hands focus to the sticky Refresh, kept focusable, when the heading is scrolled out of view', async () => {
+    const host = await mount()
+    const { status } = refreshStatus(host)
+    const refresh = refreshButton(host)
+    const scrolledDown = () => {
+      vi.spyOn(
+        host.querySelector('#growth-heading')!,
+        'getBoundingClientRect',
+      ).mockReturnValue({ top: -400, bottom: -360 } as DOMRect)
+      vi.spyOn(
+        host.querySelector('.analytics-command-bar')!,
+        'getBoundingClientRect',
+      ).mockReturnValue({ top: 0, bottom: 64 } as DOMRect)
+    }
+    vi.mocked(reports.loadAudience).mockRejectedValueOnce(
+      new Error('Connection lost'),
+    )
+    await act(() => refresh.click())
+    scrolledDown()
+    let finish!: (value: typeof audience) => void
+    vi.mocked(reports.loadAudience).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+    )
+    status.querySelector('button')!.focus()
+    await act(() => status.querySelector('button')!.click())
+    // The retry is running. A `disabled` button would drop focus to the page.
+    expect(status.dataset.state).toBe('refreshing')
+    expect(document.activeElement).toBe(refresh)
+    expect(refresh.disabled).toBe(false)
+    expect(refresh.getAttribute('aria-disabled')).toBe('true')
+    // Focusable is not clickable: a second press starts nothing.
+    const started = vi.mocked(reports.loadAudience).mock.calls.length
+    await act(() => refresh.click())
+    expect(reports.loadAudience).toHaveBeenCalledTimes(started)
+    await act(() => finish(audience))
+    expect(status.dataset.state).toBe('idle')
+    expect(document.activeElement).toBe(refresh)
+    expect(refresh.hasAttribute('aria-disabled')).toBe(false)
+  })
+
+  it('sends focus to the sticky Refresh after a Cancel made while scrolled down', async () => {
+    const host = await mount()
+    const { status } = refreshStatus(host)
+    const refresh = refreshButton(host)
+    vi.mocked(reports.loadAudience).mockReturnValueOnce(new Promise(() => {}))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await act(() => refresh.click())
+    await act(() => vi.advanceTimersByTime(3_000))
+    vi.spyOn(
+      host.querySelector('#growth-heading')!,
+      'getBoundingClientRect',
+    ).mockReturnValue({ top: -400, bottom: -360 } as DOMRect)
+    vi.spyOn(
+      host.querySelector('.analytics-command-bar')!,
+      'getBoundingClientRect',
+    ).mockReturnValue({ top: 0, bottom: 64 } as DOMRect)
+    const cancel = status.querySelector('button')!
+    expect(cancel.textContent).toBe('Cancel')
+    cancel.focus()
+    // Refresh is mid-load here, and still has to be able to take focus.
+    await act(() => cancel.click())
+    expect(status.dataset.state).toBe('stale')
+    expect(document.activeElement).toBe(refresh)
+    expect(status.querySelector('button')!.textContent).toBe('Retry')
   })
 
   it('never carries saved results or their notice into another population', async () => {
@@ -245,7 +316,7 @@ describe('Analytics report isolation', () => {
     expect(status.dataset.state).toBe('stale')
     // One report in this view, so its tab names it and the notice need not.
     expect(live.textContent).toBe(
-      'Refresh failed. Showing saved results.Stripe unavailable',
+      'Refresh failed. Showing saved results. Stripe unavailable',
     )
     expect(host.querySelector('#revenue')!.textContent).toContain(
       'Net earnings over time',

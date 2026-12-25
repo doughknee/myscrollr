@@ -224,6 +224,75 @@ describe('useReport', () => {
     expect(container.textContent).toBe('Mac users')
   })
 
+  it('ignores a cancel kept from an earlier refresh of the same population', async () => {
+    const { calls, container, render, retry, capture } = setup(
+      true,
+      60_000,
+      true,
+    )
+    await render(1)
+    await act(() => calls[0].resolve('Windows users'))
+    await retry()
+    // Refresh A is in flight; its Cancel is still in someone's hand.
+    const stale = capture()
+    await retry()
+    expect(calls).toHaveLength(3)
+    await act(() => stale.cancel())
+    expect(container.textContent).not.toContain('Loading canceled')
+    expect(container.textContent).toContain('Updating things')
+    // Refresh B was not aborted: its answer is the one on screen.
+    await act(() => calls[2].resolve('Fresh Windows users'))
+    expect(container.textContent).toBe('Fresh Windows users')
+    await act(() => calls[1].resolve('Refresh A, too late'))
+    expect(container.textContent).toBe('Fresh Windows users')
+  })
+
+  it('ignores a cancel kept across a switch away and back (A, B, A)', async () => {
+    const { calls, container, render, capture } = setup(true, 0, true)
+    await render(1)
+    const stale = capture()
+    await render(2)
+    await render(1)
+    expect(calls).toHaveLength(3)
+    // Same population as the cancel was offered for, but a newer load.
+    await act(() => stale.cancel())
+    expect(container.textContent).not.toContain('Loading canceled')
+    expect(container.textContent).toContain('Loading things')
+    await act(() => calls[2].resolve('Windows users'))
+    expect(container.textContent).toBe('Windows users')
+  })
+
+  it('still cancels the load a fresh cancel was offered for after a retry', async () => {
+    const { calls, container, render, retry, cancel } = setup(
+      true,
+      60_000,
+      true,
+    )
+    await render(1)
+    await act(() => calls[0].resolve('Windows users'))
+    await retry()
+    await retry()
+    await cancel()
+    expect(container.textContent).toContain('Loading canceled')
+    expect(container.textContent).toContain('Windows users')
+    await act(() => calls[2].resolve('Arrived after the cancel'))
+    expect(container.textContent).not.toContain('Arrived after the cancel')
+  })
+
+  it('offers a working cancel for a first load and for a load after a switch', async () => {
+    const { calls, container, render, cancel } = setup(true, 0, true)
+    await render(1)
+    await cancel()
+    expect(container.textContent).toContain('Loading canceled')
+    await act(() => calls[0].resolve('Arrived after the cancel'))
+    expect(container.textContent).not.toContain('Arrived after the cancel')
+    await render(2)
+    await cancel()
+    expect(container.textContent).toContain('Loading canceled')
+    await act(() => calls[1].resolve('Mac users, after the cancel'))
+    expect(container.textContent).not.toContain('Mac users')
+  })
+
   it('ignores a cancel that arrives after the answer', async () => {
     const { calls, container, render, retry, cancel } = setup(
       true,

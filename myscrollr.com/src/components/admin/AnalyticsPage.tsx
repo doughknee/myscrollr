@@ -151,6 +151,7 @@ function AnalyticsWorkspace() {
   const search = useSearch({ from: '/admin/analytics' })
   const navigate = useNavigate({ from: '/admin/analytics' })
   const [refresh, setRefresh] = useState(0)
+  const commandBar = useRef<HTMLDivElement>(null)
   const { os, period, plan, version, view } = search
   const populationKey = `${period}:${os ?? ''}:${version ?? ''}:${plan ?? ''}`
   const filtered = Boolean(os || version || plan)
@@ -274,7 +275,7 @@ function AnalyticsWorkspace() {
             <p>How Scrollr is growing, and how people use it.</p>
           </div>
         </header>
-        <div className="analytics-command-bar">
+        <div className="analytics-command-bar" ref={commandBar}>
           <SectionNav
             view={view}
             period={period}
@@ -333,13 +334,24 @@ function AnalyticsWorkspace() {
           />
           <AnalyticsRefreshStatus
             reports={visibleReports}
-            restoreFocus={() =>
+            restoreFocus={() => {
               // Retry and Cancel leave with the state they end; focus goes to
               // the report they acted on rather than falling to the page.
-              document
-                .getElementById(`${view}-heading`)
-                ?.focus({ preventScroll: true })
-            }
+              // Scrolled down, that heading is above the window or under this
+              // sticky bar, so focus stays on screen: the bar's own Refresh.
+              const heading = document.getElementById(`${view}-heading`)
+              const bar = commandBar.current
+              const stickyRefresh = bar?.querySelector<HTMLElement>(
+                '.analytics-nav-controls > button',
+              )
+              const headingHidden =
+                heading && bar
+                  ? heading.getBoundingClientRect().top <
+                    bar.getBoundingClientRect().bottom
+                  : false
+              const target = (headingHidden && stickyRefresh) || heading
+              target?.focus({ preventScroll: true })
+            }}
           />
         </div>
         <AnalyticsStage
@@ -678,6 +690,9 @@ export function SectionNav({
             onClick={onRefresh}
             loading={refreshing}
             label="Refresh"
+            // The refresh status hands focus here when the report heading
+            // is scrolled out of view, and a refresh may start right after.
+            focusableWhileLoading
           />
         )}
       </div>

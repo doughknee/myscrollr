@@ -15,7 +15,10 @@ export type RefreshState =
   | {
       kind: 'stale'
       canceled: boolean
-      /** Which report, and what its source said. Empty after a cancel. */
+      /**
+       * Which report, and what its source said. After a cancel: the reports
+       * it stopped when the view has others it did not, otherwise empty.
+       */
       detail: string
       reports: Array<TrackedReport>
     }
@@ -45,11 +48,16 @@ export function refreshStateOf(reports: Array<TrackedReport>): RefreshState {
   const named = reports.length > 1
   const reasons = new Map<string, Array<string>>()
   for (const { label, report } of stale) {
-    const reason = report.error ?? ''
+    // The sentinel is how a cancel is recognized, never what is shown.
+    const reason =
+      report.error === REPORT_CANCELED ? 'canceled' : (report.error ?? '')
     reasons.set(reason, [...(reasons.get(reason) ?? []), label])
   }
   const detail = canceled
-    ? ''
+    ? // Stopping every report on the view needs no list; stopping some does.
+      named && stale.length < reports.length
+      ? stale.map(({ label }) => label).join(', ')
+      : ''
     : [...reasons]
         .map(([reason, labels]) =>
           named ? `${labels.join(', ')}: ${reason}` : reason,
@@ -125,9 +133,14 @@ export function AnalyticsRefreshStatus({
               Showing saved results.
             </span>
             {state.detail && (
-              <span className="analytics-refresh-detail" title={state.detail}>
-                {state.detail}
-              </span>
+              // The space is for a screen reader: two sentences, not
+              // "results.Service unavailable". A flex row does not draw it.
+              <>
+                {' '}
+                <span className="analytics-refresh-detail" title={state.detail}>
+                  {state.detail}
+                </span>
+              </>
             )}
           </>
         )}

@@ -72,23 +72,29 @@ export function useReport<T>(
       ? cached.data
       : null
   const [attempt, setAttempt] = useState(0)
-  const [state, setState] = useState<Report<T> & { population?: string }>({
+  const [state, setState] = useState<
+    Report<T> & { population?: string; requestId?: number }
+  >({
     population,
     data: null,
     error: null,
     loading: true,
     slow: false,
   })
+  // Every load gets its own number. The state a render reads names the load
+  // it describes, so a `cancel` handed out for one load can only stop that one.
+  const generation = useRef(0)
   const request = useRef<{
+    id: number
     controller: AbortController
-    population?: string
     settled: boolean
   } | null>(null)
   const lastAttempt = useRef(attempt)
 
   useEffect(() => {
     const controller = new AbortController()
-    const active = { controller, population, settled: false }
+    const id = ++generation.current
+    const active = { id, controller, settled: false }
     request.current = active
     const entry = cache.current.get(population)
     const previous =
@@ -101,6 +107,7 @@ export function useReport<T>(
       active.settled = true
       setState({
         population,
+        requestId: id,
         data: previous,
         error: null,
         loading: false,
@@ -111,6 +118,7 @@ export function useReport<T>(
     }
     setState((current) => ({
       population,
+      requestId: id,
       data: current.population === population ? current.data : previous,
       error: null,
       loading: true,
@@ -136,6 +144,7 @@ export function useReport<T>(
           }
           setState({
             population,
+            requestId: id,
             data,
             error: null,
             loading: false,
@@ -155,6 +164,7 @@ export function useReport<T>(
           cache.current.delete(population)
           setState((current) => ({
             population,
+            requestId: id,
             data:
               retainSnapshot &&
               !accessDenied &&
@@ -178,6 +188,10 @@ export function useReport<T>(
     }
   }, [attempt, load, population, cacheTime, retainSnapshot])
 
+  // The load this render is showing. Undefined until the state has caught up
+  // with a population switch, when there is nothing here to cancel yet.
+  const offered = state.population === population ? state.requestId : undefined
+
   return {
     retainSnapshot,
     ...(state.population === population
@@ -191,14 +205,14 @@ export function useReport<T>(
         }),
     retry: () => setAttempt((value) => value + 1),
     cancel: () => {
-      // Bound to the request it was offered for. A cancel that outlives its
-      // population, or lands after the answer, must not abort or overwrite
-      // whatever replaced it.
+      // Bound to the one load it was offered for. A cancel kept from an
+      // earlier load (a retry since, or a switch away and back) or one that
+      // lands after the answer must not abort or overwrite what replaced it.
       const active = request.current
       if (
         !active ||
+        active.id !== offered ||
         active.settled ||
-        active.population !== population ||
         active.controller.signal.aborted
       )
         return
@@ -208,6 +222,7 @@ export function useReport<T>(
       cache.current.delete(population)
       setState((current) => ({
         population,
+        requestId: active.id,
         data:
           retainSnapshot && current.population === population
             ? current.data
@@ -814,17 +829,26 @@ export function RefreshButton({
   onClick,
   loading,
   label = 'Refresh',
+  focusableWhileLoading = false,
 }: {
   onClick?: () => void
   loading?: boolean
   label?: string
+  /**
+   * Stay in the tab order while loading (`aria-disabled`, clicks ignored)
+   * instead of `disabled`. A browser drops focus to the page when the focused
+   * button becomes disabled, so a page that sends focus here needs this.
+   */
+  focusableWhileLoading?: boolean
 }) {
+  const inert = focusableWhileLoading && loading
   return (
     <button
       type="button"
-      disabled={loading}
-      onClick={onClick}
-      className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-lg px-3 text-sm font-semibold ring-1 ring-base-300 transition-colors hover:bg-base-200 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary disabled:cursor-wait disabled:opacity-60"
+      disabled={focusableWhileLoading ? undefined : loading}
+      aria-disabled={inert || undefined}
+      onClick={inert ? undefined : onClick}
+      className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-lg px-3 text-sm font-semibold ring-1 ring-base-300 transition-colors hover:bg-base-200 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary disabled:cursor-wait disabled:opacity-60 aria-disabled:cursor-wait aria-disabled:opacity-60 aria-disabled:hover:bg-transparent"
     >
       {loading ? (
         <Loader2 size={14} className="animate-spin" aria-hidden />
