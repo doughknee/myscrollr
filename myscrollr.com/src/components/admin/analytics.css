@@ -5,8 +5,10 @@
     transparent
   );
   --analytics-line: var(--color-base-300);
+  /* The gap is named so the refresh status can reserve its room from it. */
+  --analytics-gap: 28px;
   display: grid;
-  gap: 28px;
+  gap: var(--analytics-gap);
   --analytics-ink: #087c65;
   --analytics-series: #08856e;
   --analytics-surface: #ffffff;
@@ -33,28 +35,139 @@
   border: 0;
   padding: 0;
 }
-.analytics-refresh-notice {
-  font-size: 12px;
-  flex-shrink: 0;
+/*
+ * Refresh status (SCROLLR-355). The bar always keeps 36px clear beneath it,
+ * whatever the report's gap is at this width, and the status hangs in that
+ * room, out of flow: 4px, its own 28px, 4px. Appearing, changing and clearing
+ * therefore cannot move the report, and because the bar is sticky the status
+ * stays in view at any scroll depth. It is anchored at its start edge and
+ * grows away from it, so its own origin never moves either; a longer reason
+ * is cut with an ellipsis, never wrapped.
+ */
+.analytics-command-bar {
+  --analytics-status-room: 36px;
+  margin-bottom: calc(var(--analytics-status-room) - var(--analytics-gap));
 }
-.analytics-refresh-notice button {
+.analytics-refresh-status {
+  position: absolute;
+  /* The bar's own bottom border is the first of the 4px above. */
+  top: calc(100% + 5px);
+  left: 0;
+  display: flex;
+  align-items: stretch;
+  box-sizing: border-box;
+  max-width: 100%;
   height: 28px;
-  padding: 0 10px;
+  overflow: hidden;
+  border: 1px solid var(--analytics-line);
   border-radius: 8px;
+  background: var(--color-base-100);
+  color: var(--analytics-muted);
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+}
+/* Idle keeps the live region mounted and takes no part in the page. */
+.analytics-refresh-status[data-state='idle'] {
+  border-color: transparent;
+  background: none;
+  pointer-events: none;
+}
+/* A refresh that answers quickly never flashes a status. */
+.analytics-refresh-status[data-state='refreshing'] {
+  animation: analytics-refresh-status-in 120ms 250ms both;
+}
+@keyframes analytics-refresh-status-in {
+  from {
+    opacity: 0;
+  }
+}
+.analytics-refresh-status[data-state='stale'] {
+  border-color: color-mix(
+    in srgb,
+    var(--color-warning) 40%,
+    var(--analytics-line)
+  );
   background: color-mix(
     in srgb,
-    var(--color-warning) 12%,
+    var(--color-warning) 8%,
     var(--color-base-100)
   );
   color: var(--color-base-content);
-  border: 1px solid
-    color-mix(in srgb, var(--color-warning) 40%, var(--analytics-line));
+}
+.analytics-refresh-status > p {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+}
+.analytics-refresh-status > p:not(:empty) {
+  padding: 0 10px;
+}
+.analytics-refresh-status > p > svg {
+  flex-shrink: 0;
+}
+.analytics-refresh-status[data-state='stale'] > p > svg {
+  color: var(--color-warning);
+}
+.analytics-refresh-status > p > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* The reason gives way first; the sentence that says the data is saved last. */
+.analytics-refresh-status > p > .analytics-refresh-detail {
+  flex-shrink: 1000;
+  color: var(--analytics-muted);
+}
+.analytics-refresh-status > button {
+  flex-shrink: 0;
+  padding: 0 12px;
+  border-left: 1px solid var(--analytics-line);
+  color: var(--color-base-content);
   font-weight: 600;
   cursor: pointer;
 }
-.analytics-refresh-notice button:focus-visible {
-  outline: 2px solid var(--color-primary);
-  outline-offset: 2px;
+.analytics-refresh-status[data-state='stale'] > button {
+  border-left-color: color-mix(
+    in srgb,
+    var(--color-warning) 40%,
+    var(--analytics-line)
+  );
+}
+.analytics-refresh-status > button:hover {
+  background: color-mix(in srgb, var(--color-base-content) 6%, transparent);
+}
+/* Drawn inside the button: the status clips anything that reaches past it. */
+.analytics-refresh-status > button:focus-visible {
+  outline: 2px solid var(--analytics-series);
+  outline-offset: -2px;
+  border-radius: 0 7px 7px 0;
+  box-shadow: none;
+}
+/*
+ * A phone has room for the sentence and the action; the reason stays read
+ * aloud. The narrowest phones keep only "Showing saved results" on screen, so
+ * the part that says the figures are not current is never the part cut off.
+ */
+@media (max-width: 640px) {
+  .analytics-refresh-status > p > .analytics-refresh-detail {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+@media (max-width: 380px) {
+  .analytics-refresh-status .analytics-refresh-cause {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
 }
 .analytics-nav-controls > button {
   width: 106px;
@@ -965,7 +1078,7 @@ html:has(.analytics-drawer[open]) {
 }
 @media (max-width: 520px) {
   .analytics-report {
-    gap: 22px;
+    --analytics-gap: 22px;
   }
   .analytics-header {
     align-items: start;
@@ -1134,7 +1247,7 @@ html:has(.analytics-drawer[open]) {
     margin-top: 6px;
   }
   .analytics-report {
-    gap: 20px;
+    --analytics-gap: 20px;
   }
   .analytics-nav {
     padding-bottom: 12px;
@@ -1396,7 +1509,7 @@ html:has(.analytics-drawer[open]) {
 }
 @media (min-width: 900px) {
   .analytics-report {
-    gap: 18px;
+    --analytics-gap: 18px;
   }
   .analytics-overview {
     min-height: 250px;
@@ -1906,6 +2019,8 @@ html:has(.analytics-drawer[open]) {
     position: absolute;
     top: 100%;
     inset-inline: 0;
+    /* Opens over the refresh status, which shares this spot under the bar. */
+    z-index: 1;
     padding: 14px;
     background: var(--color-base-100);
     border: 1px solid var(--analytics-line);

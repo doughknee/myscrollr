@@ -48,6 +48,9 @@ export interface Report<T> {
   retainSnapshot?: boolean
 }
 
+/** The error a canceled load reports, so a caller can tell a cancel from a failure. */
+export const REPORT_CANCELED = 'Loading canceled. You can retry.'
+
 /**
  * One bounded load per `load` identity. Changing the period (or the refresh
  * counter) is a new `load`, which aborts the old request and starts over.
@@ -76,12 +79,17 @@ export function useReport<T>(
     loading: true,
     slow: false,
   })
-  const request = useRef<AbortController | null>(null)
+  const request = useRef<{
+    controller: AbortController
+    population?: string
+    settled: boolean
+  } | null>(null)
   const lastAttempt = useRef(attempt)
 
   useEffect(() => {
     const controller = new AbortController()
-    request.current = controller
+    const active = { controller, population, settled: false }
+    request.current = active
     const entry = cache.current.get(population)
     const previous =
       cacheTime > 0 && entry && Date.now() - entry.at < cacheTime
@@ -90,6 +98,7 @@ export function useReport<T>(
     const explicitRetry = attempt !== lastAttempt.current
     lastAttempt.current = attempt
     if (previous !== null && !explicitRetry) {
+      active.settled = true
       setState({
         population,
         data: previous,
@@ -118,6 +127,7 @@ export function useReport<T>(
       (data) => {
         window.clearTimeout(slowTimer)
         if (!controller.signal.aborted) {
+          active.settled = true
           if (cacheTime > 0) {
             cache.current.delete(population)
             cache.current.set(population, { data, at: Date.now() })
@@ -137,6 +147,7 @@ export function useReport<T>(
       (error: unknown) => {
         window.clearTimeout(slowTimer)
         if (!controller.signal.aborted) {
+          active.settled = true
           const accessDenied =
             error instanceof AdminApiError &&
             (error.status === 401 || error.status === 403)
@@ -180,14 +191,28 @@ export function useReport<T>(
         }),
     retry: () => setAttempt((value) => value + 1),
     cancel: () => {
-      request.current?.abort()
+      // Bound to the request it was offered for. A cancel that outlives its
+      // population, or lands after the answer, must not abort or overwrite
+      // whatever replaced it.
+      const active = request.current
+      if (
+        !active ||
+        active.settled ||
+        active.population !== population ||
+        active.controller.signal.aborted
+      )
+        return
+      active.controller.abort()
+      // The reader asked for a newer read and did not get one: the cached
+      // copy is no longer served as current when this population is reopened.
+      cache.current.delete(population)
       setState((current) => ({
         population,
         data:
           retainSnapshot && current.population === population
             ? current.data
             : null,
-        error: 'Loading canceled. You can retry.',
+        error: REPORT_CANCELED,
         loading: false,
         refreshing: false,
         slow: false,
@@ -223,22 +248,26 @@ export function Loaded<T>({
               Cancel update
             </button>
           )}
-          {report.error && (
-            <div className="admin-error admin-report-stale mt-3" role="status">
-              <AlertTriangle size={18} aria-hidden />
-              <div>
-                <h2>Showing the last loaded {label}.</h2>
-                <p>{report.error}</p>
+          {/* Mounted before it has anything to say: a live region that arrives
+              already filled is not reliably announced. */}
+          <div role="status">
+            {report.error && (
+              <div className="admin-error admin-report-stale mt-3">
+                <AlertTriangle size={18} aria-hidden />
+                <div>
+                  <h2>Showing the last loaded {label}.</h2>
+                  <p>{report.error}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={report.retry}
+                  className="admin-state-action focus-visible:outline-2 focus-visible:outline-primary"
+                >
+                  Retry
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={report.retry}
-                className="admin-state-action focus-visible:outline-2 focus-visible:outline-primary"
-              >
-                Retry
-              </button>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       )
     }

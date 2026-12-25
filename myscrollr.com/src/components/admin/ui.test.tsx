@@ -50,6 +50,8 @@ function setup(scoped = false, cacheTime = 0, retainSnapshot = false) {
     render,
     retry: () => act(() => controls.retry()),
     cancel: () => act(() => controls.cancel()),
+    /** The controls as this render handed them out, for a callback kept too long. */
+    capture: () => controls,
   }
 }
 
@@ -109,6 +111,138 @@ describe('useReport', () => {
       expect(calls).toHaveLength(4)
     },
   )
+
+  it('keeps the snapshot through repeated failures and drops the notice the moment a retry starts', async () => {
+    const { calls, container, render, retry } = setup(true, 0, true)
+    await render(1)
+    await act(() => calls[0].resolve('Saved'))
+    // The notice's live region is mounted before it has anything to say.
+    const region = container.querySelector('[role="status"]:not(.sr-only)')!
+    expect(region.textContent).toBe('')
+
+    await retry()
+    await act(() => calls[1].reject(new Error('Down')))
+    expect(container.querySelector('p')?.textContent).toBe('Saved')
+    expect(region.textContent).toContain('Showing the last loaded things')
+    expect(region.textContent).toContain('Down')
+
+    await retry()
+    expect(container.querySelector('p')?.textContent).toBe('Saved')
+    expect(region.textContent).toBe('')
+    expect(container.querySelector('[aria-busy="true"]')).not.toBeNull()
+    await act(() => calls[2].reject(new Error('Still down')))
+    expect(container.querySelector('p')?.textContent).toBe('Saved')
+    expect(region.textContent).toContain('Still down')
+    expect(container.querySelector('[role="status"]:not(.sr-only)')).toBe(
+      region,
+    )
+
+    await act(() => region.querySelector('button')!.click())
+    await act(() => calls[3].resolve('Fresh'))
+    expect(container.textContent).toBe('Fresh')
+  })
+
+  it('never lets a superseded refresh mark, fill or fail a newer population', async () => {
+    const { calls, container, render, retry } = setup(true, 0, true)
+    await render(1)
+    await act(() => calls[0].resolve('Windows users'))
+    await retry()
+    // Population 1 is mid-refresh when the reader switches away.
+    await render(2)
+    expect(container.textContent).not.toContain('Windows users')
+    expect(container.textContent).toContain('Loading things')
+    await act(() => calls[1].reject(new Error('Old refresh failed')))
+    expect(container.textContent).not.toContain('Old refresh failed')
+    expect(container.textContent).not.toContain('Showing the last loaded')
+    expect(container.textContent).toContain('Loading things')
+    await act(() => calls[2].resolve('Mac users'))
+    expect(container.textContent).toBe('Mac users')
+
+    // Two switches before either answers: only the last request may land.
+    await render(1)
+    await render(2)
+    expect(calls).toHaveLength(5)
+    await act(() => calls[3].resolve('Late Windows users'))
+    expect(container.textContent).not.toContain('Late Windows users')
+    expect(container.textContent).not.toContain('Mac users')
+    await act(() => calls[4].reject(new Error('Mac refresh failed')))
+    // Leaving a population gives up its snapshot, so this is a plain failure.
+    expect(container.textContent).toContain('Mac refresh failed')
+    expect(container.textContent).toContain('Couldn’t load things')
+    expect(container.textContent).not.toContain('Showing the last loaded')
+    expect(container.textContent).not.toContain('users')
+  })
+
+  it('does not bring a stale snapshot back when its population is reopened', async () => {
+    const { calls, container, render, retry } = setup(true, 60_000, true)
+    await render(1)
+    await act(() => calls[0].resolve('Windows users'))
+    await retry()
+    await act(() => calls[1].reject(new Error('Down')))
+    expect(container.textContent).toContain('Windows users')
+    await render(2)
+    await act(() => calls[2].resolve('Mac users'))
+    await render(1)
+    // The failed refresh evicted population 1: it loads again, from nothing.
+    expect(container.textContent).not.toContain('Windows users')
+    expect(container.textContent).not.toContain('Mac users')
+    expect(container.textContent).not.toContain('Showing the last loaded')
+    expect(container.textContent).toContain('Loading things')
+    expect(calls).toHaveLength(4)
+  })
+
+  it('does not serve a canceled refresh from cache when its population is reopened', async () => {
+    const { calls, container, render, retry, cancel } = setup(
+      true,
+      60_000,
+      true,
+    )
+    await render(1)
+    await act(() => calls[0].resolve('Windows users'))
+    await retry()
+    await cancel()
+    expect(container.textContent).toContain('Windows users')
+    expect(container.textContent).toContain('Loading canceled')
+    await render(2)
+    await act(() => calls[2].resolve('Mac users'))
+    await render(1)
+    // Still inside the cache window, but the reader asked for a newer read.
+    expect(container.textContent).not.toContain('Windows users')
+    expect(container.textContent).toContain('Loading things')
+    expect(calls).toHaveLength(4)
+  })
+
+  it('ignores a cancel kept from an earlier population: the newer request still lands', async () => {
+    const { calls, container, render, capture } = setup(true, 0, true)
+    await render(1)
+    const stale = capture()
+    await render(2)
+    await act(() => stale.cancel())
+    expect(container.textContent).not.toContain('Loading canceled')
+    expect(container.textContent).toContain('Loading things')
+    await act(() => calls[1].resolve('Mac users'))
+    expect(container.textContent).toBe('Mac users')
+  })
+
+  it('ignores a cancel that arrives after the answer', async () => {
+    const { calls, container, render, retry, cancel } = setup(
+      true,
+      60_000,
+      true,
+    )
+    await render(1)
+    await act(() => calls[0].resolve('Windows users'))
+    await retry()
+    await act(() => calls[1].resolve('Fresh Windows users'))
+    await cancel()
+    expect(container.textContent).toBe('Fresh Windows users')
+    // The fresh answer is still the cached one: reopening needs no request.
+    await render(2)
+    await act(() => calls[2].resolve('Mac users'))
+    await render(1)
+    expect(container.textContent).toBe('Fresh Windows users')
+    expect(calls).toHaveLength(3)
+  })
 
   it('reuses only the matching fresh population without another request', async () => {
     const { calls, container, render } = setup(true, 60_000)
@@ -171,5 +305,63 @@ describe('useReport', () => {
     expect(calls).toHaveLength(3)
     await act(async () => calls[2].resolve('again'))
     expect(container.textContent).toBe('again')
+  })
+})
+
+/**
+ * Every admin page that can act on what it shows (Admins, Settings, System,
+ * Overview) calls `useReport` without the opt-in. For them a figure that could
+ * not be re-read must leave the screen: staff act on these numbers.
+ */
+describe('useReport without snapshot retention (the default)', () => {
+  it('reports that it does not retain, so Loaded renders no stale state', async () => {
+    const { calls, container, render } = setup(true, 60_000)
+    await render(1)
+    await act(() => calls[0].resolve('Windows users'))
+    expect(container.querySelector('[role="status"]')).toBeNull()
+    expect(container.textContent).toBe('Windows users')
+  })
+
+  it.each([0, 60_000])(
+    'fails closed on a failed refresh and never brings the figures back (cache %s ms)',
+    async (cacheTime) => {
+      const { calls, container, render, retry } = setup(true, cacheTime)
+      await render(1)
+      await act(() => calls[0].resolve('Windows users'))
+      await retry()
+      expect(container.textContent).toContain('Updating things')
+      await act(() => calls[1].reject(new Error('Connection lost')))
+      expect(container.textContent).not.toContain('Windows users')
+      expect(container.textContent).not.toContain('Showing the last loaded')
+      expect(container.textContent).toContain('Couldn’t load things')
+      expect(container.textContent).toContain('Connection lost')
+      expect(container.querySelector('[role="alert"]')).not.toBeNull()
+      // Leaving and reopening the population reads it again, from nothing.
+      await render(2)
+      await act(() => calls[2].resolve('Mac users'))
+      await render(1)
+      expect(container.textContent).not.toContain('Windows users')
+      expect(container.textContent).toContain('Loading things')
+      expect(calls).toHaveLength(4)
+    },
+  )
+
+  it('fails closed when a refresh is canceled and ignores its late result', async () => {
+    const { calls, container, render, retry, cancel } = setup()
+    await render(1)
+    await act(() => calls[0].resolve('old'))
+    await retry()
+    expect(container.textContent).toContain('old')
+    await cancel()
+    expect(container.textContent).not.toContain('old')
+    expect(container.textContent).toContain('Loading canceled')
+    await act(() => calls[1].resolve('late'))
+    expect(container.textContent).not.toContain('late')
+    const again = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent.includes('Retry'),
+    )!
+    await act(() => again.click())
+    await act(() => calls[2].resolve('fresh'))
+    expect(container.textContent).toBe('fresh')
   })
 })

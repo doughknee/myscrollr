@@ -97,6 +97,21 @@ describe('VersionsPage loading', () => {
     expect(c.textContent).toContain('Updating desktop API counters')
     expect(c.textContent).toContain('1.6.7')
   })
+
+  it('fails closed when a new range cannot load: the old counters leave with it', async () => {
+    versions.mockResolvedValueOnce(data(30))
+    const c = await mount()
+    expect(c.textContent).toContain('1.6.7')
+    versions.mockRejectedValueOnce(new Error('counters down'))
+    await act(() => {
+      button(c, '7d').click()
+    })
+    await wait(10)
+    expect(c.textContent).toContain('counters down')
+    expect(c.textContent).not.toContain('1.6.7')
+    expect(c.textContent).not.toContain('Showing the last loaded')
+    expect(button(c, 'Retry')).toBeDefined()
+  })
 })
 
 it('separates current health from date-filtered traffic and reuses reports when switching views', async () => {

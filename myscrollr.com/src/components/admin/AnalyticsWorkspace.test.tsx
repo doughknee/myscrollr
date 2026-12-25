@@ -59,6 +59,7 @@ beforeEach(() => {
   vi.mocked(analytics.loadSignupAnalytics).mockResolvedValue(signup)
 })
 afterEach(async () => {
+  vi.useRealTimers()
   await act(() => root.unmount())
   document.body.innerHTML = ''
   vi.restoreAllMocks()
@@ -97,29 +98,163 @@ async function mount() {
   return host
 }
 
+const refreshButton = (host: HTMLElement) =>
+  Array.from(host.querySelectorAll<HTMLButtonElement>('nav button')).find(
+    (b) => b.textContent === 'Refresh',
+  )!
+const periodButton = (host: HTMLElement, label: string) =>
+  Array.from(
+    host.querySelectorAll<HTMLButtonElement>(
+      '[aria-label="Time window"] button',
+    ),
+  ).find((b) => b.textContent === label)!
+function refreshStatus(host: HTMLElement) {
+  const status = host.querySelector<HTMLElement>('.analytics-refresh-status')!
+  return { status, live: status.querySelector('[role="status"]')! }
+}
+
 describe('Analytics report isolation', () => {
-  it('keeps a failed refresh readable, announces the saved result and retries only the failed report', async () => {
+  it('keeps a failed refresh readable in place, says so under the command bar and retries only the failed report', async () => {
     const host = await mount()
     const chart = host.querySelector('#growth .analytics-chart')
+    const verdict = host.querySelector('#growth .analytics-heading-actions')!
+    const verdictText = verdict.textContent
+    const { status, live } = refreshStatus(host)
+    expect(status.dataset.state).toBe('idle')
+    expect(live.textContent).toBe('')
     vi.mocked(reports.loadAudience).mockRejectedValueOnce(
       new Error('Connection lost'),
     )
-    const refresh = Array.from(
-      host.querySelectorAll<HTMLButtonElement>('nav button'),
-    ).find((b) => b.textContent === 'Refresh')!
-    await act(() => refresh.click())
+    await act(() => refreshButton(host).click())
+    // The figures are the same nodes: nothing was torn down and rebuilt.
+    // (That nothing moves is a browser measurement; jsdom has no layout.)
     expect(host.querySelector('#growth .analytics-chart')).toBe(chart)
-    const notice = host.querySelector('.analytics-refresh-notice')!
-    expect(notice.textContent).toContain('Saved results')
-    expect(
-      notice.querySelector('button')?.getAttribute('aria-label'),
-    ).toContain("Accounts couldn't refresh")
-    await act(() => notice.querySelector('button')!.click())
+    expect(host.querySelector('#growth')!.textContent).toContain('183')
+    expect(status.dataset.state).toBe('stale')
+    expect(live.textContent).toContain('Refresh failed. Showing saved results.')
+    expect(live.textContent).toContain('Accounts: Connection lost')
+    // The verdict keeps its place; the notice does not take it over.
+    expect(verdict.textContent).toBe(verdictText)
+    expect(host.querySelector('#growth [role="status"]')).toBeNull()
+    await act(() => status.querySelector('button')!.click())
     expect(document.activeElement).toBe(host.querySelector('#growth-heading'))
-    expect(host.querySelector('.analytics-refresh-notice')).toBeNull()
+    expect(status.dataset.state).toBe('idle')
+    expect(live.textContent).toBe('')
+    expect(status.querySelector('button')).toBeNull()
+    expect(host.querySelector('#growth .analytics-chart')).toBe(chart)
+    // One live region for the whole cycle, mounted before it spoke.
+    expect(refreshStatus(host)).toEqual({ status, live })
     expect(reports.loadAudience).toHaveBeenCalledTimes(3)
     expect(reports.loadWebsite).toHaveBeenCalledTimes(2)
     expect(reports.loadRevenue).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows a refresh in the same slot, offers Cancel once it is slow and keeps the figures when canceled', async () => {
+    const host = await mount()
+    const chart = host.querySelector('#growth .analytics-chart')
+    const { status, live } = refreshStatus(host)
+    let finish!: (value: typeof audience) => void
+    vi.mocked(reports.loadAudience).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+    )
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await act(() => refreshButton(host).click())
+    expect(status.dataset.state).toBe('refreshing')
+    expect(live.textContent).toBe('Refreshing…')
+    expect(status.querySelector('button')).toBeNull()
+    await act(() => vi.advanceTimersByTime(3_000))
+    expect(live.textContent).toBe('Still refreshing…')
+    expect(status.querySelector('button')!.textContent).toBe('Cancel')
+    await act(() => status.querySelector('button')!.click())
+    expect(status.dataset.state).toBe('stale')
+    expect(live.textContent).toBe('Refresh canceled. Showing saved results.')
+    expect(status.querySelector('button')!.textContent).toBe('Retry')
+    expect(host.querySelector('#growth .analytics-chart')).toBe(chart)
+    expect(document.activeElement).toBe(host.querySelector('#growth-heading'))
+    // The canceled request answers late: it must not land or clear the notice.
+    await act(() => finish({ ...audience, total: 999_999, set_up: 999_999 }))
+    expect(host.querySelector('#growth')!.textContent).not.toContain('999,999')
+    expect(status.dataset.state).toBe('stale')
+  })
+
+  it('never carries saved results or their notice into another population', async () => {
+    const host = await mount()
+    const { status, live } = refreshStatus(host)
+    vi.mocked(reports.loadAudience).mockRejectedValueOnce(
+      new Error('Connection lost'),
+    )
+    await act(() => refreshButton(host).click())
+    expect(status.dataset.state).toBe('stale')
+    expect(host.querySelector('#growth')!.textContent).toContain('183')
+
+    // A different time window is a different population: its own load, from
+    // nothing, with the seven-day figures and their notice gone at once.
+    let fail!: (error: Error) => void
+    vi.mocked(reports.loadAudience).mockReturnValueOnce(
+      new Promise((_, reject) => {
+        fail = reject
+      }),
+    )
+    await act(() => periodButton(host, '30d').click())
+    expect(reports.loadAudience).toHaveBeenLastCalledWith(
+      expect.any(Function),
+      '30d',
+      expect.any(AbortSignal),
+      { os: undefined, version: undefined, plan: undefined },
+    )
+    expect(status.dataset.state).toBe('idle')
+    expect(live.textContent).toBe('')
+    expect(host.querySelector('#growth .analytics-chart')).toBeNull()
+    expect(host.querySelector('#growth')!.textContent).not.toContain('183')
+    expect(host.querySelector('#growth')!.textContent).toContain(
+      'Loading audience',
+    )
+
+    // It fails with nothing of its own to show: a plain error, never "saved".
+    await act(() => fail(new Error('Thirty days unavailable')))
+    expect(host.querySelector('#growth')!.textContent).toContain(
+      'Thirty days unavailable',
+    )
+    expect(host.querySelector('#growth .analytics-chart')).toBeNull()
+    expect(host.querySelector('#growth')!.textContent).not.toContain('183')
+    expect(status.dataset.state).toBe('idle')
+    expect(live.textContent).toBe('')
+
+    // Back on seven days the failed snapshot is not resurrected: it loads again.
+    const before = vi.mocked(reports.loadAudience).mock.calls.length
+    await act(() => periodButton(host, '7d').click())
+    expect(reports.loadAudience).toHaveBeenCalledTimes(before + 1)
+    expect(host.querySelector('#growth .analytics-chart')).not.toBeNull()
+    expect(status.dataset.state).toBe('idle')
+  })
+
+  it('speaks only for the view on screen', async () => {
+    const host = await mount()
+    const { status, live } = refreshStatus(host)
+    const tab = (label: string) =>
+      Array.from(host.querySelectorAll<HTMLButtonElement>('nav button')).find(
+        (b) => b.getAttribute('aria-label') === label,
+      )!
+    await act(() => tab('Revenue').click())
+    vi.mocked(reports.loadRevenue).mockRejectedValueOnce(
+      new Error('Stripe unavailable'),
+    )
+    await act(() => refreshButton(host).click())
+    expect(status.dataset.state).toBe('stale')
+    // One report in this view, so its tab names it and the notice need not.
+    expect(live.textContent).toBe(
+      'Refresh failed. Showing saved results.Stripe unavailable',
+    )
+    expect(host.querySelector('#revenue')!.textContent).toContain(
+      'Net earnings over time',
+    )
+    await act(() => tab('Growth').click())
+    expect(status.dataset.state).toBe('idle')
+    expect(live.textContent).toBe('')
+    await act(() => tab('Revenue').click())
+    expect(status.dataset.state).toBe('stale')
   })
 
   it('keeps population controls on every tab and passes all dimensions to account reports', async () => {
