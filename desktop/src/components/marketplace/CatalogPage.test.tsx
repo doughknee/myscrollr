@@ -197,6 +197,23 @@ describe("hub", () => {
     expect(screen.getByRole("button", { name: "Upgrade for unlimited" })).toBeInTheDocument();
   });
 
+  // SCROLLR-512: the noun follows the allowance. One page is "page" whether
+  // it is empty or in use; three pages and unlimited keep the plural.
+  it.each([
+    { name: "Standard Free, nothing enabled", limit: 1, widgets: [], line: "0 of 1 page used" },
+    { name: "Standard Free, its one page in use", limit: 1, widgets: ["sports_nfl"], line: "1 of 1 page used" },
+    { name: "a 3-page allowance", limit: 3, widgets: ["sports_nfl"], line: "1 of 3 pages used" },
+  ])("$name reads \"$line\"", async ({ limit, widgets, line }) => {
+    mount("/catalog", { tier: "free", freeWidgetLimit: limit, widgets });
+    expect(await screen.findByText(line)).toBeInTheDocument();
+    expect(screen.queryByText(/of 1 pages used/)).toBeNull();
+  });
+
+  it("an unlimited plan keeps the plural", async () => {
+    mount("/catalog", { tier: "super_user", widgets: ["sports_nfl"] });
+    expect(await screen.findByText("1 added · unlimited pages")).toBeInTheDocument();
+  });
+
   it("a tile opens that kind's directory with the query cleared", async () => {
     const { router } = mount("/catalog");
     fireEvent.click(await screen.findByRole("button", { name: /^Sports, \d+ widgets$/ }));

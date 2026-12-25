@@ -787,15 +787,18 @@ export default function App() {
   }, [toggleOnTicker, handleTogglePosition, navigateMainWindow, handleTogglePin, handleTogglePageControls, filled, exitFill, pinRoom]);
 
   // ── Widget ticker data (local polling for clock/weather/sysmon) ──
-  const widgetData = useWidgetTickerData(prefs.widgets, prefs.appearance.units);
+  // Only while this window's bar is drawn (the same gate as the render below):
+  // the hook sits above that gate, so without this a hidden clock re-rendered
+  // App every second and System Monitor kept its 2 s IPC poll (SCROLLR-407).
+  const showTicker = prefs.ticker.showTicker;
+  const barShown = showTicker && !display.suspended;
+  const widgetData = useWidgetTickerData(prefs.widgets, prefs.appearance.units, barShown);
 
   // ── Render ─────────────────────────────────────────────────────
 
-  const showTicker = prefs.ticker.showTicker;
-
   return (
     <div id="desktop-shell">
-      {showTicker && !display.suspended && (
+      {barShown && (
         <TickerSurface display={display} error={displayError} onExit={exitFill} onSettings={() => navigateMainWindow("/customize?page=ticker")}>
           {(fillHeight) => <>
           {(() => {

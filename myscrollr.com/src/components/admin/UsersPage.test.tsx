@@ -288,4 +288,40 @@ describe('UsersPage', () => {
     expect(c.textContent).not.toContain('detail broke')
     expect(c.textContent).toContain('Widgets (0)')
   })
+
+  it('names a paid plan the way a person reads it, never by its column value', async () => {
+    accounts.mockResolvedValue({
+      ...page,
+      accounts: [
+        row,
+        {
+          ...row,
+          logto_sub: 'sub-2',
+          email: 'grace@example.com',
+          plan: 'uplink_ultimate',
+          status: 'trialing',
+        },
+        {
+          ...row,
+          logto_sub: 'sub-3',
+          email: 'linus@example.com',
+          plan: 'uplink',
+          status: 'active',
+          lifetime: true,
+        },
+      ],
+      total: 3,
+    })
+    const c = await mount()
+    const plans = Array.from(
+      c.querySelectorAll('td[data-label="Plan"]'),
+      (td) => td.textContent,
+    )
+    expect(plans).toEqual([
+      'Free',
+      'Uplink Ultimate · trialing',
+      'Uplink · lifetime · active',
+    ])
+    expect(c.textContent).not.toContain('uplink_ultimate')
+  })
 })

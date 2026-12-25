@@ -3,7 +3,7 @@
 import { act, useCallback } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it } from 'vitest'
-import { Loaded, useReport } from './ui'
+import { Bars, Loaded, useReport } from './ui'
 import { AdminApiError } from '@/api/adminRequest'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -432,5 +432,27 @@ describe('useReport without snapshot retention (the default)', () => {
     await act(() => again.click())
     await act(() => calls[2].resolve('fresh'))
     expect(container.textContent).toBe('fresh')
+  })
+})
+
+describe('Bars', () => {
+  it('never gives a bar a negative width, however many buckets arrive', async () => {
+    const buckets = Array.from({ length: 300 }, (_, i) => ({
+      start: new Date(Date.UTC(2026, 0, 1, i)).toISOString(),
+      end: new Date(Date.UTC(2026, 0, 1, i + 1)).toISOString(),
+      value: i % 7,
+    }))
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    await act(() =>
+      root.render(<Bars buckets={buckets} step="hour" label="Requests" />),
+    )
+    const widths = Array.from(container.querySelectorAll('rect'), (r) =>
+      Number(r.getAttribute('width')),
+    )
+    expect(widths).toHaveLength(300)
+    expect(Math.min(...widths)).toBeGreaterThan(0)
+    await act(() => root.unmount())
   })
 })

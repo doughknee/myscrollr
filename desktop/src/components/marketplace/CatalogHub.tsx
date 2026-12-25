@@ -55,10 +55,11 @@ function SectionTitle({ children }: { children: React.ReactNode }) {
   return <h2 className="font-mono text-ui-section text-fg-3">{children}</h2>;
 }
 
+/** The noun follows the allowance, not the count: "0 of 1 page used",
+ *  "1 of 3 pages used" (SCROLLR-512). */
 export function slotLine(slots: SlotUsage): string {
-  return slots.finite
-    ? `${slots.used} of ${slots.max} pages used`
-    : `${slots.used} added · unlimited pages`;
+  if (!slots.finite) return `${slots.used} added · unlimited pages`;
+  return `${slots.used} of ${slots.max} ${slots.max === 1 ? "page" : "pages"} used`;
 }
 
 export default function CatalogHub({
