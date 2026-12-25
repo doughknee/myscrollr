@@ -1,11 +1,12 @@
 import { useCallback, useState } from 'react'
-import { Loader2 } from 'lucide-react'
+import { Loader2, SlidersHorizontal } from 'lucide-react'
 import {
   DefinitionDisclosure,
   EmptyState,
   ErrorPanel,
   Loaded,
   PageFrame,
+  PageHeader,
   useReport,
 } from './ui'
 import type { AdminSettings, Setting } from '@/api/admin'
@@ -95,14 +96,11 @@ export function SettingsContent({
   onToggle = () => {},
 }: SettingsContentProps) {
   return (
-    <div className="space-y-6">
-      <header>
-        <h1 className="admin-page-heading">Settings</h1>
-        <p className="mt-1 text-sm text-base-content/70">
-          Dashboard-wide switches. Saved on the server, so every admin sees the
-          same numbers.
-        </p>
-      </header>
+    <div className="admin-stack">
+      <PageHeader
+        title="Settings"
+        subtitle="Dashboard-wide switches. Saved on the server, so every admin sees the same numbers."
+      />
       {saveError && (
         <ErrorPanel
           title="Setting not saved"
@@ -135,37 +133,21 @@ function StaffToggle({
   // it never reported, so it is shown as absent.
   if (!setting) {
     return (
-      <EmptyState title="Setting unavailable">
+      <EmptyState title="Setting unavailable" icon={SlidersHorizontal}>
         <p>The server did not report the staff-exclusion setting.</p>
       </EmptyState>
     )
   }
   const on = setting.value
   return (
-    <div className="admin-setting rounded-xl bg-base-200/40 p-5 ring-1 ring-base-300/60">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="max-w-2xl">
-          <h2
-            id="exclude-staff-label"
-            className="text-base font-semibold text-base-content"
-          >
-            Exclude staff from audience and usage analytics
-          </h2>
-          <p className="mt-1 text-sm leading-relaxed text-base-content/70">
-            Applies to registered-account totals, growth, desktop presence and
-            usage, widget analytics, and identified website analytics. It does
-            not change payments or earnings, operational support totals, or
-            anyone's analytics consent. Test and synthetic accounts stay
-            excluded regardless.
-          </p>
-          <DefinitionDisclosure summary="Historical data limits">
-            <p>
-              Measurements suppressed before this switch existed — staff daily
-              activity and identified staff website sessions — were never stored
-              and cannot be restored by turning it off.
-            </p>
-          </DefinitionDisclosure>
-        </div>
+    <section
+      className="admin-surface admin-setting"
+      aria-labelledby="exclude-staff-label"
+    >
+      <div className="admin-setting-head">
+        <h2 id="exclude-staff-label">
+          Exclude staff from audience and usage analytics
+        </h2>
         <button
           type="button"
           role="switch"
@@ -186,7 +168,27 @@ function StaffToggle({
           />
         </button>
       </div>
-      <p className="mt-4 flex flex-wrap items-center gap-2 text-xs text-base-content/60 [overflow-wrap:anywhere]">
+      {/* One sentence a line: what it covers, what it leaves alone, and what
+          is excluded either way. */}
+      <ul className="admin-setting-scope">
+        <li>
+          Applies to registered-account totals, growth, desktop presence and
+          usage, widget analytics, and identified website analytics.
+        </li>
+        <li>
+          It does not change payments or earnings, operational support totals,
+          or anyone's analytics consent.
+        </li>
+        <li>Test and synthetic accounts stay excluded regardless.</li>
+      </ul>
+      <DefinitionDisclosure summary="Historical data limits">
+        <p>
+          Measurements suppressed before this switch existed — staff daily
+          activity and identified staff website sessions — were never stored and
+          cannot be restored by turning it off.
+        </p>
+      </DefinitionDisclosure>
+      <p className="admin-setting-state">
         {saving && <Loader2 size={12} className="animate-spin" aria-hidden />}
         <span>
           {on ? 'On' : 'Off'}
@@ -202,6 +204,6 @@ function StaffToggle({
         )}
         {!setting.updated_at && <span>· never changed</span>}
       </p>
-    </div>
+    </section>
   )
 }

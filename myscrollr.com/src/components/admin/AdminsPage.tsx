@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Loader2, Trash2, UserPlus } from 'lucide-react'
-import { EmptyState, ErrorPanel, Loaded, PageFrame, useReport } from './ui'
+import { Loader2, Trash2, UserPlus, Users } from 'lucide-react'
+import {
+  EmptyState,
+  ErrorPanel,
+  Loaded,
+  PageFrame,
+  PageHeader,
+  useReport,
+} from './ui'
 import type { AdminRow } from '@/api/admin'
 import { adminApi } from '@/api/admin'
 import { useGetToken } from '@/hooks/useGetToken'
@@ -92,13 +99,11 @@ export default function AdminsPage() {
 
   return (
     <PageFrame>
-      <div className="space-y-6">
-        <header>
-          <h1 className="admin-page-heading">Staff access</h1>
-          <p className="mt-1 text-sm text-base-content/60">
-            Manage who can open the staff console.
-          </p>
-        </header>
+      <div className="admin-stack">
+        <PageHeader
+          title="Staff access"
+          subtitle="Manage who can open the staff console."
+        />
 
         {error && !removing && (
           <ErrorPanel title="Staff access not updated" message={error} />
@@ -145,44 +150,37 @@ export default function AdminsPage() {
           </dialog>
         )}
 
-        <form
-          onSubmit={add}
-          className="flex flex-col gap-3 rounded-xl bg-base-200/40 p-4 ring-1 ring-base-300/60 sm:flex-row sm:items-end"
-        >
-          <label className="flex-1">
-            <span className="text-xs font-semibold text-base-content/50 uppercase">
-              Email
-            </span>
+        <form onSubmit={add} className="admin-surface admin-access-form">
+          <label>
+            <span>Email</span>
             <input
               type="email"
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="person@example.com"
-              className="mt-1 w-full rounded-lg bg-base-100 px-3 py-2 text-sm ring-1 ring-base-300/60 outline-none focus:ring-primary/50"
+              className="admin-field"
             />
           </label>
-          <label className="flex-1">
-            <span className="text-xs font-semibold text-base-content/50 uppercase">
-              Note (optional)
-            </span>
+          <label>
+            <span>Note (optional)</span>
             <input
               type="text"
               value={note}
               onChange={(e) => setNote(e.target.value)}
               placeholder="why they need access"
-              className="mt-1 w-full rounded-lg bg-base-100 px-3 py-2 text-sm ring-1 ring-base-300/60 outline-none focus:ring-primary/50"
+              className="admin-field"
             />
           </label>
           <button
             type="submit"
             disabled={busy}
-            className="flex cursor-pointer items-center justify-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-content transition-[filter] hover:brightness-110 disabled:opacity-50"
+            className="admin-button admin-button-primary"
           >
             {busy ? (
-              <Loader2 size={16} className="animate-spin" />
+              <Loader2 size={16} className="animate-spin" aria-hidden />
             ) : (
-              <UserPlus size={16} />
+              <UserPlus size={16} aria-hidden />
             )}
             Add admin
           </button>
@@ -191,7 +189,7 @@ export default function AdminsPage() {
         <Loaded report={report} label="admins">
           {(rows) =>
             rows.length === 0 ? (
-              <EmptyState title="Staff list is empty">
+              <EmptyState title="Staff list is empty" icon={Users}>
                 <p>No staff accounts were returned.</p>
                 <button
                   type="button"
@@ -202,60 +200,54 @@ export default function AdminsPage() {
                 </button>
               </EmptyState>
             ) : (
-              <div className="overflow-x-auto rounded-xl ring-1 ring-base-300/60">
-                <table className="admin-mobile-table admin-access-table w-full min-w-[38rem] text-left text-sm">
-                  <thead className="text-xs text-base-content/50 uppercase">
-                    <tr className="border-b border-base-300/60">
-                      <th className="p-3 font-semibold">Email</th>
-                      <th className="p-3 font-semibold">Added</th>
-                      <th className="p-3 font-semibold">Last seen</th>
-                      <th className="p-3" />
+              <div className="admin-surface admin-table-wrap">
+                <table className="admin-table admin-mobile-table admin-access-table min-w-[38rem]">
+                  <thead>
+                    <tr>
+                      <th>Email</th>
+                      <th>Added</th>
+                      <th>Last seen</th>
+                      <th>
+                        <span className="sr-only">Remove</span>
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
                     {rows.map((row) => (
-                      <tr
-                        key={row.id}
-                        className="border-b border-base-300/40 last:border-0"
-                      >
-                        <td className="p-3">
-                          <span className="font-medium">{row.email}</span>
-                          {row.self && (
-                            <span className="ml-2 rounded bg-primary/10 px-1.5 py-0.5 text-xs text-primary">
-                              you
-                            </span>
-                          )}
-                          {!row.claimed && (
-                            <span className="ml-2 rounded bg-base-300/60 px-1.5 py-0.5 text-xs text-base-content/60">
-                              not signed in yet
-                            </span>
-                          )}
+                      <tr key={row.id}>
+                        <td>
+                          <span className="admin-access-identity">
+                            <span className="font-medium">{row.email}</span>
+                            {row.self && (
+                              <span className="admin-tag admin-tag-accent">
+                                you
+                              </span>
+                            )}
+                            {!row.claimed && (
+                              <span className="admin-tag">
+                                not signed in yet
+                              </span>
+                            )}
+                          </span>
                           {row.note && (
-                            <span className="block text-xs text-base-content/45">
-                              {row.note}
-                            </span>
+                            <span className="admin-table-sub">{row.note}</span>
                           )}
                         </td>
-                        <td
-                          data-label="Added"
-                          className="p-3 text-base-content/60"
-                        >
+                        <td data-label="Added">
                           {new Date(row.added_at).toLocaleDateString()}
                           {row.added_by && (
-                            <span className="block text-xs text-base-content/45">
-                              by {row.added_by}
+                            <span className="admin-table-sub">
+                              by{'\u00a0'}
+                              {row.added_by}
                             </span>
                           )}
                         </td>
-                        <td
-                          data-label="Last seen"
-                          className="p-3 text-base-content/60"
-                        >
+                        <td data-label="Last seen">
                           {row.last_seen_at
                             ? new Date(row.last_seen_at).toLocaleString()
                             : '—'}
                         </td>
-                        <td className="p-3 text-right">
+                        <td className="admin-table-action">
                           {removable(row) ? (
                             <button
                               type="button"
@@ -264,12 +256,13 @@ export default function AdminsPage() {
                                 setRemoving(row)
                               }}
                               aria-label={`Remove ${row.email}`}
-                              className="cursor-pointer rounded-lg p-1.5 text-base-content/50 transition-colors hover:bg-error/10 hover:text-error"
+                              title={`Remove ${row.email}`}
+                              className="admin-icon-button admin-icon-danger"
                             >
-                              <Trash2 size={16} />
+                              <Trash2 size={16} aria-hidden />
                             </button>
                           ) : (
-                            <span className="text-xs text-base-content/35">
+                            <span className="admin-table-aside">
                               {row.self
                                 ? 'cannot remove yourself'
                                 : 'last admin'}

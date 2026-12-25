@@ -1,7 +1,14 @@
 import { Link } from '@tanstack/react-router'
 import { useCallback, useEffect, useState } from 'react'
 import { AlertTriangle, Check, ChevronDown } from 'lucide-react'
-import { ErrorPanel, PageFrame, RefreshButton, num, useReport } from './ui'
+import {
+  ErrorPanel,
+  PageFrame,
+  PageHeader,
+  RefreshButton,
+  num,
+  useReport,
+} from './ui'
 import type { ReactNode } from 'react'
 import type { AdminOverview } from '@/api/admin'
 import type {
@@ -249,16 +256,12 @@ export function OverviewContent({
 
   return (
     <PageFrame>
-      <div className="admin-overview">
-        <header className="flex items-start justify-between gap-6">
-          <div>
-            <h1 className="admin-page-heading">Home</h1>
-            <p className="mt-1 text-sm text-base-content/70">
-              {headline.join(' ')}
-            </p>
-          </div>
-          <RefreshButton onClick={onRefresh} loading={anyLoading} />
-        </header>
+      <div className="admin-overview admin-stack">
+        <PageHeader
+          title="Home"
+          subtitle={headline.join(' ')}
+          actions={<RefreshButton onClick={onRefresh} loading={anyLoading} />}
+        />
 
         {[
           { title: 'Needs attention', items: attention, urgent: true },
@@ -271,7 +274,7 @@ export function OverviewContent({
               className="admin-home-section"
               aria-label={group.title}
             >
-              <h2>
+              <h2 className="admin-section-heading">
                 {group.title}
                 <span>
                   {group.urgent
@@ -279,7 +282,7 @@ export function OverviewContent({
                     : 'Live and the last 24 hours'}
                 </span>
               </h2>
-              <ul>
+              <ul className="admin-surface">
                 {group.items.map((row) => (
                   <OverviewRow
                     key={row.key}
@@ -297,7 +300,7 @@ export function OverviewContent({
             </section>
           ))}
 
-        <p className="mt-6 text-sm text-base-content/45">
+        <p className="admin-footnote">
           Now and the last 24 hours. Each source keeps its own population.
           Anything over a longer period lives in Analytics.
         </p>
@@ -344,24 +347,22 @@ function OverviewRow({
   const tone = TONE[row.verdict.tone]
   const panelId = `overview-${row.key}`
   return (
-    <li className="border-b border-base-300/70">
+    <li>
       <div className="admin-home-row-actions">
         <button
           type="button"
           onClick={onToggle}
           aria-expanded={open}
           aria-controls={panelId}
-          className="admin-overview-row grid w-full cursor-pointer grid-cols-[120px_1fr_132px_24px] items-center gap-7 py-2 text-left focus-visible:outline-2 focus-visible:outline-primary"
+          className="admin-overview-row focus-visible:outline-2 focus-visible:outline-primary"
         >
-          <span
-            className={`flex justify-end text-[56px] leading-none font-extrabold tracking-[-0.04em] tabular-nums ${tone.number}`}
-          >
+          <span className={`admin-overview-number ${tone.number}`}>
             {row.icon ? (
               row.icon === 'good' ? (
-                <Check size={44} className="text-primary" aria-hidden />
+                <Check size={32} className="text-primary" aria-hidden />
               ) : (
                 <AlertTriangle
-                  size={44}
+                  size={32}
                   className={row.icon === 'bad' ? 'text-error' : 'text-warning'}
                   aria-hidden
                 />
@@ -370,31 +371,24 @@ function OverviewRow({
               row.number
             )}
           </span>
-          <span className="text-[22px] leading-snug font-semibold">
+          <span className="admin-overview-sentence">
             {row.main}
-            {row.secondary && (
-              <span className="font-medium text-base-content/50">
-                {' '}
-                {row.secondary}
-              </span>
-            )}
+            {row.secondary && <span> {row.secondary}</span>}
           </span>
-          <span className="flex items-center justify-end gap-2">
+          <span className="admin-overview-verdict">
             <span
-              className={`size-2.5 shrink-0 rounded-full ${tone.dot}`}
+              className={`size-2 shrink-0 rounded-full ${tone.dot}`}
               aria-hidden
             />
-            <span className={`text-[14px] font-bold ${tone.label}`}>
-              {row.verdict.label}
-            </span>
+            <span className={tone.label}>{row.verdict.label}</span>
           </span>
           <ChevronDown
-            size={20}
+            size={18}
             aria-hidden
             className={
               open
                 ? 'rotate-180 text-base-content transition-transform'
-                : 'text-base-content/35 transition-transform'
+                : 'text-base-content/45 transition-transform'
             }
           />
         </button>
@@ -410,23 +404,16 @@ function OverviewRow({
             />
           ) : (
             <>
-              <dl className="grid grid-cols-3 gap-x-10">
+              <dl className="admin-facts">
                 {row.facts.map((fact) => (
-                  <div
-                    key={fact.label}
-                    className="flex items-baseline justify-between gap-4 border-b border-base-200 py-[9px] leading-[1.3]"
-                  >
-                    <dt className="text-base-content/60">{fact.label}</dt>
-                    <dd className="pl-4 text-right font-mono font-medium">
-                      {fact.value}
-                    </dd>
+                  <div key={fact.label}>
+                    <dt>{fact.label}</dt>
+                    <dd>{fact.value}</dd>
                   </div>
                 ))}
               </dl>
-              <p className="mt-6 max-w-[640px] text-sm text-base-content/55">
-                {row.note}
-              </p>
-              {!actionable && <div className="mt-5">{row.action}</div>}
+              <p className="admin-overview-note">{row.note}</p>
+              {!actionable && <div className="mt-4">{row.action}</div>}
             </>
           )}
         </div>
@@ -436,10 +423,11 @@ function OverviewRow({
 }
 
 const ACTION =
-  'inline-flex min-h-10 items-center rounded-[10px] px-4 text-sm font-semibold ring-1 ring-base-300 hover:bg-base-200 focus-visible:outline-2 focus-visible:outline-primary'
+  'admin-button focus-visible:outline-2 focus-visible:outline-primary'
 
+/** Filled only while its row is under "Needs attention" (see admin.css). */
 const ACTION_FILLED =
-  'inline-flex min-h-10 items-center rounded-[10px] bg-error px-4 text-sm font-semibold text-white hover:bg-error/90 focus-visible:outline-2 focus-visible:outline-primary'
+  'admin-button admin-button-urgent focus-visible:outline-2 focus-visible:outline-primary'
 
 // ── Building the rows ─────────────────────────────────────────────
 

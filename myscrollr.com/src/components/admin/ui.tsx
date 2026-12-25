@@ -10,6 +10,7 @@ import {
   UserX,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
+import type { LucideIcon } from 'lucide-react'
 import type { Measured } from '@/api/admin'
 import type { Bucket, Comparison, Coverage, Period } from '@/api/adminDashboard'
 import type { Verdict, VerdictTone } from '@/lib/overviewVerdicts'
@@ -310,14 +311,19 @@ export function ErrorPanel({
 
 export function EmptyState({
   title,
+  icon: Icon = Inbox,
   children,
 }: {
   title: string
+  /** What is missing, drawn: a search that found nothing is not an inbox. */
+  icon?: LucideIcon
   children: ReactNode
 }) {
   return (
     <div className="admin-empty">
-      <Inbox size={24} aria-hidden />
+      <span className="admin-empty-icon" aria-hidden>
+        <Icon size={20} />
+      </span>
       <h2>{title}</h2>
       {children}
     </div>
@@ -372,6 +378,41 @@ export function PageFrame({ children }: { children: ReactNode }) {
     <div className="admin-page mx-auto w-full max-w-[1400px] px-6 py-8 lg:px-8">
       {children}
     </div>
+  )
+}
+
+/**
+ * The one page heading every console section shares (SCROLLR-356): the same
+ * measure, weight and spacing Analytics set, so moving between sections never
+ * moves the title. `eyebrow` sits above the title (a way back, a parent),
+ * `actions` sit level with it on the right.
+ */
+export function PageHeader({
+  title,
+  eyebrow,
+  subtitle,
+  actions,
+  className,
+}: {
+  title: ReactNode
+  eyebrow?: ReactNode
+  subtitle?: ReactNode
+  actions?: ReactNode
+  className?: string
+}) {
+  return (
+    <header
+      className={
+        className ? `admin-page-header ${className}` : 'admin-page-header'
+      }
+    >
+      <div className="admin-page-header-text">
+        {eyebrow && <div className="admin-page-eyebrow">{eyebrow}</div>}
+        <h1 className="admin-page-heading">{title}</h1>
+        {subtitle && <p className="admin-page-subtitle">{subtitle}</p>}
+      </div>
+      {actions && <div className="admin-page-actions">{actions}</div>}
+    </header>
   )
 }
 
@@ -485,7 +526,11 @@ export function Stat({
 export function Unmeasurable({ note }: { note?: string }) {
   return (
     <div className="flex items-start gap-2">
-      <AlertTriangle size={16} className="mt-0.5 shrink-0 text-warning" />
+      <AlertTriangle
+        size={16}
+        className="mt-0.5 shrink-0 text-warning"
+        aria-hidden="true"
+      />
       <p className="text-sm leading-relaxed text-base-content/70">
         {note ?? 'Not measurable.'}
       </p>
@@ -565,7 +610,7 @@ export function DeltaBadge({
       {c.pct && <span className="font-normal">({c.pct})</span>}
       <span className="sr-only">versus the previous period</span>
       {c.note && (
-        <span className="font-mono text-[10px] font-normal text-base-content/55">
+        <span className="font-mono text-[10px] font-normal text-base-content/70">
           {c.note}
         </span>
       )}
@@ -673,7 +718,9 @@ export function Bars({
   const yOf = (v: number) => SPARK_H - 2 - ((v - min) / range) * (SPARK_H - 4)
   const y0 = yOf(0)
   const partial = rows.some((b) => b.partial)
-  const gap = 1
+  // Past ~120 buckets a 1px gap leaves no room for the bars themselves, and
+  // past 240 the width would go negative and the chart would draw nothing.
+  const gap = rows.length > SPARK_W / 2 ? 0 : 1
   const w = (SPARK_W - gap * (rows.length - 1)) / rows.length
   return (
     <figure className="min-w-0">
@@ -742,7 +789,7 @@ export function Selector<T extends string | number>({
     <div
       role="group"
       aria-label={label}
-      className="flex rounded-lg ring-1 ring-base-300"
+      className="admin-segmented flex rounded-lg ring-1 ring-base-300"
     >
       {options.map((option) => (
         <button
@@ -795,7 +842,8 @@ export function RefreshButton({
       type="button"
       disabled={loading}
       onClick={onClick}
-      className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-lg px-3 text-sm font-semibold ring-1 ring-base-300 transition-colors hover:bg-base-200 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary disabled:cursor-wait disabled:opacity-60"
+      title={label}
+      className="admin-refresh inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-lg px-3 text-sm font-semibold ring-1 ring-base-300 transition-colors hover:bg-base-200 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary disabled:cursor-wait disabled:opacity-60"
     >
       {loading ? (
         <Loader2 size={14} className="animate-spin" aria-hidden />
@@ -860,7 +908,7 @@ export function StaffExcludedBadge() {
 
 export function Stamp({ at, children }: { at: string; children?: ReactNode }) {
   return (
-    <p className="text-xs text-base-content/50">
+    <p className="text-xs text-base-content/70">
       As of {new Date(at).toLocaleString()}
       {children}
     </p>
@@ -903,7 +951,7 @@ export const VERDICT_TONE: Record<
   },
   none: {
     dot: 'bg-base-400',
-    label: 'text-base-content/45',
+    label: 'text-base-content/70',
     number: '',
     tint: 'bg-base-300/50 text-base-content/70',
     chart: 'text-primary/55',

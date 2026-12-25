@@ -7,7 +7,7 @@ import { MONITORED_FEEDS, isStale } from '@/lib/overviewVerdicts'
 export function SystemHealth({ data }: { data: AdminOverview }) {
   const github = data.github
   return (
-    <div className="admin-system-health">
+    <div className="admin-surface admin-system-health">
       <section aria-labelledby="system-feeds-title">
         <div className="admin-system-section-heading">
           <div>

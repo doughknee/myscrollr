@@ -1,10 +1,12 @@
 import { useCallback, useState } from 'react'
-import { AlertTriangle } from 'lucide-react'
+import { Activity, AlertTriangle } from 'lucide-react'
 import {
   EmptyState,
   Loaded,
   PageFrame,
+  PageHeader,
   RefreshButton,
+  Selector,
   VERDICT_TONE,
   VerdictPill,
   useReport,
@@ -35,7 +37,7 @@ import { versionsVerdict } from '@/lib/overviewVerdicts'
  * traffic" rather than naming a number of anybody (SCROLLR-222).
  */
 
-const WINDOWS = [7, 30, 90] as const
+const WINDOWS = [7, 30, 90].map((d) => ({ value: d, label: `${d}d` }))
 
 // A decimal only below 1%, so a real-but-tiny share never rounds to a flat
 // "0%" that reads as "nobody".
@@ -58,7 +60,7 @@ const ERROR_RATE_WARN = 0.02
  */
 function Bar({ share, tone }: { share: number; tone: string }) {
   return (
-    <div className="h-1.5 w-full overflow-hidden rounded-full bg-base-300/60">
+    <div className="admin-share-track">
       <div
         className={`h-full rounded-full bg-current ${tone}`}
         style={{ width: `${Math.max(share * 100, share > 0 ? 1 : 0)}%` }}
@@ -76,9 +78,9 @@ function ChartHeading({
   note?: string
 }) {
   return (
-    <div className="flex flex-wrap items-baseline justify-between gap-2">
-      <h2 className="text-sm font-semibold">{children}</h2>
-      {note && <p className="text-xs text-base-content/50">{note}</p>}
+    <div className="admin-chart-heading">
+      <h3>{children}</h3>
+      {note && <p>{note}</p>}
     </div>
   )
 }
@@ -86,7 +88,7 @@ function ChartHeading({
 /** One row's share and raw request count, the same shape in every chart. */
 function RowFigure({ share, requests }: { share: number; requests: number }) {
   return (
-    <span className="font-mono text-xs text-base-content/55 tabular-nums">
+    <span className="admin-figure">
       {pct(share)} · {num(requests)} req
     </span>
   )
@@ -105,119 +107,68 @@ export function VersionsReport({ data }: { data: AdminVersions }) {
   const empty = data.desktop_total === 0
 
   return (
-    <div className="admin-system-traffic space-y-6 [overflow-wrap:anywhere]">
+    <div className="admin-system-traffic">
       {!empty && (
-        <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
-          <p className="max-w-[900px] text-2xl leading-[1.35] font-semibold tracking-[-0.015em]">
-            <b className={`font-bold ${tone.number}`}>
-              {pct(data.current_share)} of desktop traffic
-            </b>{' '}
-            is on {data.current_release}, the newest build anyone is running.{' '}
-            {erroring
-              ? `${erroring} is erroring more than usual.`
-              : 'Nothing is erroring more than usual.'}
-          </p>
-          <VerdictPill verdict={verdict} />
-        </div>
-      )}
+        <div className="admin-surface admin-versions-card">
+          <div className="admin-versions-lede">
+            <p>
+              <b className={tone.number}>
+                {pct(data.current_share)} of desktop traffic
+              </b>{' '}
+              is on {data.current_release}, the newest build anyone is running.{' '}
+              {erroring
+                ? `${erroring} is erroring more than usual.`
+                : 'Nothing is erroring more than usual.'}
+            </p>
+            <VerdictPill verdict={verdict} />
+          </div>
 
-      {empty && (
-        <EmptyState title="No desktop traffic in this window.">
-          <p>
-            No desktop request in the last {data.days} days carried a
-            recognisable Scrollr user agent
-            {data.unrecognized > 0 && (
-              <> (though {num(data.unrecognized)} other requests arrived)</>
-            )}
-            . Try a wider window. A build appears here once it sends a
-            recognised user agent.
-          </p>
-          <VerdictPill verdict={verdict} />
-        </EmptyState>
-      )}
+          <div className="admin-versions-panels">
+            {/* Adoption. The share itself is the sentence's job now, not a
+                second headline; these rows are the breakdown behind it. */}
+            <section className="admin-versions-adoption">
+              <ChartHeading note="Share of desktop API requests in the window.">
+                Which build desktop traffic comes from
+              </ChartHeading>
 
-      {!empty && (
-        <div className="admin-versions-panels">
-          {/* Adoption. The share itself is the sentence's job now, not a
-              second headline; these rows are the breakdown behind it. */}
-          <section className="admin-versions-adoption rounded-xl bg-base-200/40 p-5 ring-1 ring-base-300/60">
-            <ChartHeading note="Share of desktop API requests in the window.">
-              Which build desktop traffic comes from
-            </ChartHeading>
-
-            <ul className="mt-5 space-y-3">
-              {data.versions.map((v) => (
-                <li key={v.version}>
-                  <div className="flex items-baseline justify-between gap-3 text-sm">
-                    <span className="font-medium tabular-nums">
-                      {v.version}
-                    </span>
-                    <RowFigure share={v.share} requests={v.requests} />
-                  </div>
-                  <div className="mt-1.5">
-                    <Bar share={v.share} tone={tone.chart} />
-                  </div>
-                </li>
-              ))}
-            </ul>
-          </section>
-
-          <div className="admin-versions-secondary">
-            <section className="admin-versions-platforms rounded-xl bg-base-200/40 p-5 ring-1 ring-base-300/60">
-              <ChartHeading>Windows, Mac or Linux</ChartHeading>
-              <ul className="mt-4 space-y-3">
-                {data.platforms.map((p) => (
-                  <li key={p.platform}>
-                    <div className="flex items-baseline justify-between gap-3 text-sm">
-                      <span className="font-medium capitalize">
-                        {p.platform}
+              <ul className="admin-share-list">
+                {data.versions.map((v) => (
+                  <li key={v.version}>
+                    <div>
+                      <span className="font-medium tabular-nums">
+                        {v.version}
                       </span>
-                      <RowFigure share={p.share} requests={p.requests} />
+                      <RowFigure share={v.share} requests={v.requests} />
                     </div>
-                    <div className="mt-1.5">
-                      <Bar share={p.share} tone={tone.chart} />
-                    </div>
+                    <Bar share={v.share} tone={tone.chart} />
                   </li>
                 ))}
               </ul>
             </section>
 
             {/* Error rate by build — the reason the page exists. */}
-            <section className="admin-versions-errors rounded-xl bg-base-200/40 p-5 ring-1 ring-base-300/60">
+            <section className="admin-versions-errors">
               <ChartHeading note="4xx + 5xx">
                 How often each build gets an error
               </ChartHeading>
-              <table className="mt-4 w-full text-sm">
+              <table className="admin-table admin-versions-table">
                 <thead>
-                  <tr className="text-left text-xs text-base-content/50">
-                    <th className="pb-2 font-medium">Build</th>
-                    <th className="pb-2 text-right font-medium">4xx</th>
-                    <th className="pb-2 text-right font-medium">5xx</th>
-                    <th className="pb-2 text-right font-medium">Rate</th>
+                  <tr>
+                    <th>Build</th>
+                    <th>4xx</th>
+                    <th>5xx</th>
+                    <th>Rate</th>
                   </tr>
                 </thead>
                 <tbody>
                   {data.versions.map((v) => {
                     const hot = v.error_rate >= ERROR_RATE_WARN
                     return (
-                      <tr
-                        key={v.version}
-                        className="border-t border-base-300/50"
-                      >
-                        <td className="py-2 font-medium tabular-nums">
-                          {v.version}
-                        </td>
-                        <td className="py-2 text-right font-mono text-xs text-base-content/60 tabular-nums">
-                          {num(v.client_errors)}
-                        </td>
-                        <td className="py-2 text-right font-mono text-xs text-base-content/60 tabular-nums">
-                          {num(v.server_errors)}
-                        </td>
-                        <td
-                          className={`py-2 text-right font-semibold tabular-nums ${
-                            hot ? 'text-error' : 'text-base-content/70'
-                          }`}
-                        >
+                      <tr key={v.version}>
+                        <td className="font-medium">{v.version}</td>
+                        <td>{num(v.client_errors)}</td>
+                        <td>{num(v.server_errors)}</td>
+                        <td className={hot ? 'font-semibold text-error' : ''}>
                           {hot && (
                             <AlertTriangle
                               size={13}
@@ -232,7 +183,7 @@ export function VersionsReport({ data }: { data: AdminVersions }) {
                   })}
                 </tbody>
               </table>
-              <p className="mt-3 text-xs text-base-content/50">
+              <p className="admin-footnote">
                 Compare builds with elevated error rates. 4xx are rejected
                 requests; 5xx are server failures. These counters do not measure
                 app crashes.
@@ -240,6 +191,38 @@ export function VersionsReport({ data }: { data: AdminVersions }) {
             </section>
           </div>
         </div>
+      )}
+
+      {empty && (
+        <EmptyState title="No desktop traffic in this window." icon={Activity}>
+          <p>
+            No desktop request in the last {data.days} days carried a
+            recognisable Scrollr user agent
+            {data.unrecognized > 0 && (
+              <> (though {num(data.unrecognized)} other requests arrived)</>
+            )}
+            . Try a wider window. A build appears here once it sends a
+            recognised user agent.
+          </p>
+          <VerdictPill verdict={verdict} />
+        </EmptyState>
+      )}
+
+      {!empty && (
+        <section className="admin-versions-platforms">
+          <ChartHeading>Windows, Mac or Linux</ChartHeading>
+          <ul className="admin-share-list">
+            {data.platforms.map((p) => (
+              <li key={p.platform}>
+                <div>
+                  <span className="font-medium capitalize">{p.platform}</span>
+                  <RowFigure share={p.share} requests={p.requests} />
+                </div>
+                <Bar share={p.share} tone={tone.chart} />
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
 
       {/* Unrecognized stays visible even at zero. It is the page's canary: a
@@ -312,76 +295,60 @@ export default function VersionsPage({
 
   return (
     <PageFrame>
-      <div className="space-y-8">
-        <header className="admin-versions-header flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <h1 className="admin-page-heading">System</h1>
-            <p className="mt-1 text-sm text-base-content/60">
-              Check feed freshness, connections and desktop API errors.
-            </p>
-          </div>
-          <RefreshButton
-            onClick={view === 'health' ? health.retry : report.retry}
-            loading={view === 'health' ? health.loading : report.loading}
-          />
-        </header>
+      <div className="admin-stack">
+        <PageHeader
+          title="System"
+          subtitle="Check feed freshness, connections and desktop API errors."
+        />
 
-        <nav className="admin-section-tabs" aria-label="System views">
-          <button
-            type="button"
-            aria-current={view === 'health' ? 'page' : undefined}
-            onClick={() => setView('health')}
-          >
-            Service health
-          </button>
-          <button
-            type="button"
-            aria-current={view === 'traffic' ? 'page' : undefined}
-            onClick={() => setView('traffic')}
-          >
-            Desktop API
-          </button>
-        </nav>
+        <div className="admin-command-bar">
+          <nav className="admin-tabs" aria-label="System views">
+            <button
+              type="button"
+              aria-current={view === 'health' ? 'page' : undefined}
+              onClick={() => setView('health')}
+            >
+              Service health
+            </button>
+            <button
+              type="button"
+              aria-current={view === 'traffic' ? 'page' : undefined}
+              onClick={() => setView('traffic')}
+            >
+              Desktop API
+            </button>
+          </nav>
+          <div className="admin-command-controls">
+            {view === 'traffic' && (
+              <>
+                <span className="admin-control-label">Time window</span>
+                <Selector
+                  label="Versions range"
+                  options={WINDOWS}
+                  value={days}
+                  onChange={setDays}
+                />
+              </>
+            )}
+            <RefreshButton
+              onClick={view === 'health' ? health.retry : report.retry}
+              loading={view === 'health' ? health.loading : report.loading}
+            />
+          </div>
+        </div>
+
         {view === 'health' ? (
           <Loaded report={health} label="service health">
             {(data) => <SystemHealth data={data} />}
           </Loaded>
         ) : (
-          <section className="space-y-6" aria-label="Desktop API traffic">
-            <div className="admin-system-section-heading">
-              <div>
-                <h2>Desktop API traffic</h2>
-                <p>
-                  Request health by build. Product usage lives in Analytics.
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs text-base-content/60">
-                  Time window
-                </span>
-                <div
-                  role="group"
-                  aria-label="Versions range"
-                  className="flex shrink-0 rounded-lg ring-1 ring-base-300"
-                >
-                  {WINDOWS.map((d) => (
-                    <button
-                      key={d}
-                      type="button"
-                      onClick={() => setDays(d)}
-                      aria-pressed={days === d}
-                      className={`min-h-11 cursor-pointer px-3 text-sm font-medium first:rounded-l-lg last:rounded-r-lg transition-colors ${
-                        days === d
-                          ? 'bg-base-200 text-base-content'
-                          : 'text-base-content/60 hover:bg-base-200/60'
-                      }`}
-                    >
-                      {d}d
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
+          <section className="admin-section" aria-label="Desktop API traffic">
+            <h2 className="admin-section-heading">
+              Desktop API traffic
+              <span>
+                Request health by build. Product usage lives in Analytics.
+              </span>
+            </h2>
             <Loaded report={report} label="desktop API counters">
               {(data) => <VersionsReport data={data} />}
             </Loaded>
