@@ -72,7 +72,15 @@ pub struct TickerDisplay {
 
 #[tauri::command]
 pub fn ticker_display(window: tauri::Window) -> TickerDisplay {
-    let assigned = monitor_for_label(window.label());
+    display_for_label(window.label()).1
+}
+
+/// A window's assigned screen and the display built from it, from one read
+/// of the map. `position_ticker` takes its guard, its mode and its target
+/// from this pair, so a sync landing mid-call cannot give it one screen's
+/// mode and another screen's name (SCROLLR-405).
+fn display_for_label(label: &str) -> (Option<String>, TickerDisplay) {
+    let assigned = monitor_for_label(label);
     let prefs = DISPLAY_PREFS.lock().unwrap_or_else(|p| p.into_inner());
     let pref_for = |name: &str| {
         prefs
@@ -86,9 +94,9 @@ pub fn ticker_display(window: tauri::Window) -> TickerDisplay {
         .iter()
         .find(|(_, name)| pref_for(name).mode == DisplayMode::Docked)
         .map(|(label, _)| label.clone());
-    TickerDisplay {
+    let display = TickerDisplay {
         suspended: SYNCED.load(Ordering::SeqCst) && assigned.is_none(),
-        monitor: assigned.unwrap_or_default(),
+        monitor: assigned.clone().unwrap_or_default(),
         mode: pref.mode,
         reading_size: if matches!(pref.reading_size, 125 | 150) {
             pref.reading_size
@@ -96,8 +104,9 @@ pub fn ticker_display(window: tauri::Window) -> TickerDisplay {
             100
         },
         page_leader: pref.mode != DisplayMode::Docked
-            || docked_leader.as_deref().unwrap_or("ticker") == window.label(),
-    }
+            || docked_leader.as_deref().unwrap_or("ticker") == label,
+    };
+    (assigned, display)
 }
 
 fn ticker_monitors() -> MutexGuard<'static, Vec<(String, String)>> {
@@ -314,12 +323,46 @@ pub async fn sync_ticker_windows(
     Ok(live)
 }
 
+/// The screen `position_ticker` places a window on.
+///
+/// A docked bar follows `pick_monitor`: a name that is not attached lands on
+/// the primary, and with no name it stays on the screen it is on. A filled
+/// display never does either (SCROLLR-405): it goes on the screen it was
+/// assigned, attached right now, or placement fails. The OS can stop listing
+/// a screen for a moment (hotplug, sleep, a compositor still starting), and
+/// that must not put a fullscreen window over the primary.
+fn placement_target(
+    fill: bool,
+    explicit: Option<&str>,
+    assigned: Option<&str>,
+    attached: &[MonitorInfo],
+    current: impl FnOnce() -> Option<MonitorInfo>,
+) -> Result<MonitorInfo, String> {
+    if fill {
+        let name = assigned.ok_or("no display is assigned to this window")?;
+        if explicit.is_some_and(|other| other != name) {
+            return Err("a filled display is not moved to another monitor".into());
+        }
+        return attached
+            .iter()
+            .find(|m| m.name == name)
+            .cloned()
+            .ok_or_else(|| "the display this window fills is not attached".into());
+    }
+    explicit
+        .or(assigned)
+        .and_then(|name| pick_monitor(attached, name).cloned())
+        .or_else(current)
+        .ok_or_else(|| "no monitor found".into())
+}
+
 /// Snap the ticker window to a screen edge and stretch it to full monitor width.
 /// Sets x = monitor left edge, width = monitor width, y = top or bottom edge.
 ///
 /// `monitor` names the target screen (see `list_monitors`). An unknown
 /// name lands on the primary; omitted uses the screen `sync_ticker_windows`
 /// assigned to this window's label, else the monitor it is currently on.
+/// A filled display is the exception: see `placement_target`.
 ///
 /// Wayland compositors ignore GTK's `set_position()` and may ignore `set_size()`.
 /// We detect the compositor and use native IPC:
@@ -350,8 +393,11 @@ pub fn position_ticker(
     // shell reserving an edge for a dead HWND until logoff. (The map
     // is only empty before the first sync, when `ticker` positions
     // itself at launch.)
-    let assigned = monitor_for_label(window.label());
-    if is_ticker_label(window.label()) && assigned.is_none() && SYNCED.load(Ordering::SeqCst) {
+    //
+    // The assigned screen, this guard and the mode below come from one
+    // read (see `display_for_label`).
+    let (assigned, display) = display_for_label(window.label());
+    if is_ticker_label(window.label()) && display.suspended {
         #[cfg(target_os = "windows")]
         let _ = crate::commands::appbar_win::unregister(&window);
         let _ = window.set_fullscreen(false);
@@ -359,16 +405,37 @@ pub fn position_ticker(
         return Err(format!("{} is being removed", window.label()));
     }
 
+    let fill = display.mode != DisplayMode::Docked;
     let current = || {
         let m = window.current_monitor().ok().flatten()?;
         Some(MonitorInfo::from_monitor(&m, false))
     };
-    let target = monitor
-        .or(assigned)
-        .as_deref()
-        .and_then(|name| pick_monitor(&monitors(window.app_handle()), name).cloned())
-        .or_else(current)
-        .ok_or("no monitor found")?;
+    let attached = if monitor.is_some() || assigned.is_some() {
+        monitors(window.app_handle())
+    } else {
+        Vec::new()
+    };
+    let target = match placement_target(
+        fill,
+        monitor.as_deref(),
+        assigned.as_deref(),
+        &attached,
+        current,
+    ) {
+        Ok(target) => target,
+        Err(e) => {
+            // The OS moves a window whose screen went away onto one that
+            // is left. A filled display is taken off screen instead of
+            // left covering that one; the caller retries and reports.
+            if fill {
+                #[cfg(target_os = "windows")]
+                let _ = crate::commands::appbar_win::unregister(&window);
+                let _ = window.set_fullscreen(false);
+                let _ = window.hide();
+            }
+            return Err(e);
+        }
+    };
 
     let scale = target.scale_factor;
     let screen_width = target.width;
@@ -376,8 +443,7 @@ pub fn position_ticker(
     let monitor_x = target.x;
     let monitor_y = target.y;
 
-    let display = ticker_display(window.clone());
-    if display.mode != DisplayMode::Docked {
+    if fill {
         #[cfg(target_os = "windows")]
         crate::commands::appbar_win::unregister(&window)?;
         let on_target = window
@@ -705,6 +771,52 @@ mod tests {
 
     fn mon(name: &str, is_primary: bool) -> MonitorInfo {
         MonitorInfo::new(name.into(), (0, 0), (3440, 1440), 1.0, is_primary)
+    }
+
+    // SCROLLR-405: a filled display goes on its own screen or nowhere.
+    #[test]
+    fn fill_is_placed_on_its_assigned_display_only() {
+        // The screen the OS says the window is on: never where Fill goes.
+        let fill = |explicit, assigned, attached: &[MonitorInfo]| {
+            placement_target(true, explicit, assigned, attached, || {
+                Some(mon("primary", true))
+            })
+            .map(|m| m.name)
+        };
+        let both = [mon("primary", true), mon("wall", false)];
+        assert_eq!(fill(None, Some("wall"), &both), Ok("wall".into()));
+        assert_eq!(fill(Some("wall"), Some("wall"), &both), Ok("wall".into()));
+
+        // Not listed right now: not the primary, not the first screen, not
+        // the screen the OS moved the window to.
+        let without = [mon("primary", true), mon("side", false)];
+        assert!(fill(None, Some("wall"), &without).is_err());
+        assert!(fill(None, Some("wall"), &[]).is_err());
+        // Nor a screen the caller names, nor one picked for a window that
+        // has none assigned.
+        assert!(fill(Some("primary"), Some("wall"), &both).is_err());
+        assert!(fill(Some("primary"), None, &both).is_err());
+        assert!(fill(None, None, &both).is_err());
+    }
+
+    #[test]
+    fn docked_bar_still_follows_the_primary_when_its_screen_is_gone() {
+        let docked = |explicit, assigned, attached: &[MonitorInfo]| {
+            placement_target(false, explicit, assigned, attached, || {
+                Some(mon("side", false))
+            })
+            .map(|m| m.name)
+        };
+        let attached = [mon("side", false), mon("primary", true)];
+        assert_eq!(docked(None, Some("side"), &attached), Ok("side".into()));
+        assert_eq!(docked(None, Some("gone"), &attached), Ok("primary".into()));
+        assert_eq!(
+            docked(Some("primary"), Some("side"), &attached),
+            Ok("primary".into())
+        );
+        // Before the first sync there is no name: the screen it is on.
+        assert_eq!(docked(None, None, &[]), Ok("side".into()));
+        assert!(placement_target(false, None, None, &[], || None).is_err());
     }
 
     #[test]
