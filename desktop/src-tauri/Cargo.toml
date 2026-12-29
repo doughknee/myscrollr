@@ -115,7 +115,7 @@ anyhow = "1"
 keyring = { version = "3", features = ["sync-secret-service"] }
 # presence_linux.rs: logind + screensaver over D-Bus (SCROLLR-211). One
 # crate, on the tokio runtime Tauri already runs.
-zbus = { version = "5", default-features = false, features = ["tokio"] }
+zbus = { version = "5.19.2", default-features = false, features = ["tokio"] }
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
