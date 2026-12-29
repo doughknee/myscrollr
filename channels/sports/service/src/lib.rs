@@ -263,21 +263,29 @@ pub async fn cached_active_leagues(
 ///
 /// Daily: `x-ratelimit-requests-limit` is the plan's daily allocation
 /// (adopted in both directions), `x-ratelimit-requests-remaining` what is
-/// left today (only ever clamps). Limit first, so a raised plan is reseeded
-/// before the remaining-clamp trims it to today's real balance.
+/// left today. Apply both together using the request's dispatch order.
 ///
 /// Per minute: the capitalised `X-RateLimit-Limit` / `X-RateLimit-Remaining`
 /// pair (header names are case-insensitive) sizes the shared token bucket
 /// (REL-229). Distinct names, distinct windows — do not conflate them.
-fn adopt_rate_headers(headers: &header::HeaderMap, host: &str, rate_limiter: &RateLimiter) {
+fn adopt_rate_headers(
+    headers: &header::HeaderMap,
+    host: &str,
+    rate_limiter: &RateLimiter,
+    req_seq: u64,
+) {
     let read = |name: &str| headers.get(name)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.trim().parse::<u32>().ok());
-    if let Some(limit) = read("x-ratelimit-requests-limit") {
-        rate_limiter.set_daily_quota(host, limit);
-    }
-    if let Some(remaining) = read("x-ratelimit-requests-remaining") {
-        rate_limiter.update(host, remaining);
+    const LIMIT: &str = "x-ratelimit-requests-limit";
+    const REMAINING: &str = "x-ratelimit-requests-remaining";
+    let limit = read(LIMIT);
+    let remaining = read(REMAINING);
+    // A malformed member invalidates the pair. A missing member is fine.
+    if (limit.is_some() || !headers.contains_key(LIMIT))
+        && (remaining.is_some() || !headers.contains_key(REMAINING))
+    {
+        rate_limiter.adopt_daily_headers(host, limit, remaining, req_seq);
     }
     rate_limiter.note_minute_headers(host, read("x-ratelimit-limit"), read("x-ratelimit-remaining"));
 }
@@ -389,8 +397,9 @@ async fn fetch_response_with_limit(
     max_body_bytes: usize,
 ) -> Result<Vec<serde_json::Value>, PollError> {
     rate_limiter.acquire_minute().await;
+    let req_seq = rate_limiter.begin_request();
     let resp = client.get(url).send().await?;
-    adopt_rate_headers(resp.headers(), host, rate_limiter);
+    adopt_rate_headers(resp.headers(), host, rate_limiter, req_seq);
 
     let status = resp.status();
     if status == StatusCode::TOO_MANY_REQUESTS {
