@@ -1,8 +1,8 @@
-use chrono::{DateTime, Datelike, Utc};
+use chrono::{DateTime, Datelike, Timelike, Utc};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, RwLock};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// api-sports.io Pro plan: 7,500 requests/day per sport host. The fallback
@@ -241,6 +241,35 @@ impl SportsHealth {
     }
 }
 
+const MIDNIGHT_SKEW_SECS: u32 = 10 * 60;
+const MAX_ROLLOVER_PROBES: u8 = 15;
+const STANDINGS_TEAMS_BUFFER: u32 = 100;
+
+#[derive(Default)]
+struct PendingRollover {
+    next_probe: Option<DateTime<Utc>>,
+    probes_sent: u8,
+}
+
+/// Serialize daily bucket changes so a poll or a demand change cannot spend
+/// or donate a partial refill. The atomic counters also serve health readers.
+#[derive(Default)]
+struct DailyState {
+    offseason_leagues: HashSet<String>,
+    inactive_leagues: HashSet<String>,
+    header_seen: HashSet<String>,
+    awaiting_rollover: HashMap<String, PendingRollover>,
+    /// First request eligible for this day, and newest accepted response per host.
+    reset_seq: u64,
+    last_applied_seq: HashMap<String, u64>,
+}
+
+impl DailyState {
+    fn is_dormant(&self, league: &str) -> bool {
+        self.offseason_leagues.contains(league) || self.inactive_leagues.contains(league)
+    }
+}
+
 /// Per-sport-host rate limit tracker with per-league fair-share allocation.
 ///
 /// api-sports.io enforces budgets per `sport_api` host (basketball, football,
@@ -249,7 +278,7 @@ impl SportsHealth {
 ///
 /// To prevent one league (typically Champions League on knockout nights) from
 /// starving the others, each in-season league gets a reserved share of
-/// `total / N_in_season`. Off-season leagues contribute their share entirely
+/// `total / N_on_host`. Off-season leagues contribute their share entirely
 /// to a per-host shared pool. When a league exhausts its reserved budget, it
 /// falls back to the shared pool before being skipped.
 pub struct RateLimiter {
@@ -258,10 +287,8 @@ pub struct RateLimiter {
     /// (up or down). Buckets are reseeded from it at UTC midnight and whenever
     /// it changes.
     host_limit: HashMap<String, AtomicU32>,
-    /// Legacy per-sport bucket — preserved for the health endpoint snapshot.
-    /// Updated from `x-ratelimit-requests-remaining` headers as before, but
-    /// no longer used for consumption decisions when per-league budgets are
-    /// initialized.
+    /// Last valid daily balance for health, standings/teams and rollover
+    /// detection. Local consumption only debits reserved and shared buckets.
     host_remaining: HashMap<String, AtomicU32>,
     /// Per-league reserved buckets, keyed by league name.
     league_reserved: HashMap<String, AtomicU32>,
@@ -269,20 +296,8 @@ pub struct RateLimiter {
     league_to_host: HashMap<String, String>,
     /// Per-host shared pool — fed by off-season leagues' donated shares.
     host_shared: HashMap<String, AtomicU32>,
-    /// League names currently inside their off-season window. These leagues
-    /// have no reserved budget AND may not borrow from the shared pool — the
-    /// pool exists so in-season leagues can use the budget dormant leagues
-    /// donated. Refreshed at construction and at each daily reset (the month
-    /// can change at UTC midnight).
-    offseason_leagues: RwLock<HashSet<String>>,
-    /// League names with zero enabled user_widgets under demand-driven polling
-    /// (SCROLLR-10). Treated identically to off-season leagues for budgeting:
-    /// they hold 0 reserved quota, donate their share to `host_shared`, and
-    /// may not drain `host_shared` until a user configures them.
-    inactive_leagues: RwLock<HashSet<String>>,
-    /// Hosts whose quota has been adopted from `x-ratelimit-requests-limit`,
-    /// so the health snapshot can say header vs config.
-    header_seen: RwLock<HashSet<String>>,
+    next_request_seq: AtomicU64,
+    daily: Mutex<DailyState>,
     /// The per-minute window (REL-229). Never held across an await.
     minute: Mutex<MinuteState>,
 }
@@ -301,9 +316,8 @@ impl RateLimiter {
             league_reserved: HashMap::new(),
             league_to_host: HashMap::new(),
             host_shared: HashMap::new(),
-            offseason_leagues: RwLock::new(HashSet::new()),
-            inactive_leagues: RwLock::new(HashSet::new()),
-            header_seen: RwLock::new(HashSet::new()),
+            next_request_seq: AtomicU64::new(1),
+            daily: Mutex::new(DailyState::default()),
             minute: Mutex::new(MinuteState::default()),
         }
     }
@@ -318,6 +332,14 @@ impl RateLimiter {
     ///   - Off-season leagues (current UTC month is in offseason_months) get
     ///     `reserved = 0` and donate their share to the host's shared pool.
     pub fn new_per_league(leagues: &[crate::database::TrackedLeague], daily_total: u32) -> Self {
+        Self::new_per_league_at(leagues, daily_total, Utc::now())
+    }
+
+    fn new_per_league_at(
+        leagues: &[crate::database::TrackedLeague],
+        daily_total: u32,
+        now: DateTime<Utc>,
+    ) -> Self {
         let mut league_reserved = HashMap::new();
         let mut league_to_host = HashMap::new();
         let mut host_shared = HashMap::new();
@@ -336,27 +358,17 @@ impl RateLimiter {
             league_reserved,
             league_to_host,
             host_shared,
-            offseason_leagues: RwLock::new(HashSet::new()),
-            inactive_leagues: RwLock::new(HashSet::new()),
-            header_seen: RwLock::new(HashSet::new()),
+            next_request_seq: AtomicU64::new(1),
+            daily: Mutex::new(DailyState::default()),
             minute: Mutex::new(MinuteState::default()),
         };
-        rl.reset_daily(leagues);
+        // Only a restart close to midnight can see yesterday's balance.
+        rl.start_day(leagues, now, now.num_seconds_from_midnight() < MIDNIGHT_SKEW_SECS);
         rl
     }
 
-    /// True when a league should not hold or borrow daily quota (either
-    /// off-season or zero-demand under demand-driven polling).
-    fn is_dormant(&self, league_name: &str) -> bool {
-        let off = self.offseason_leagues.read()
-            .map(|s| s.contains(league_name))
-            .unwrap_or(false);
-        if off {
-            return true;
-        }
-        self.inactive_leagues.read()
-            .map(|s| s.contains(league_name))
-            .unwrap_or(false)
+    fn daily(&self) -> MutexGuard<'_, DailyState> {
+        self.daily.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Update the set of zero-demand leagues mid-day without inflating daily
@@ -366,12 +378,12 @@ impl RateLimiter {
     /// their own `reserved` bucket so busy sibling leagues cannot starve them
     /// before UTC midnight.
     pub fn set_inactive_leagues(&self, inactive: HashSet<String>) {
-        let prev = self.inactive_leagues.write()
-            .map(|mut s| std::mem::replace(&mut *s, inactive.clone()))
-            .unwrap_or_default();
+        let mut daily = self.daily();
+        let prev = std::mem::replace(&mut daily.inactive_leagues, inactive);
+        let inactive = &daily.inactive_leagues;
 
         // Donate remaining reserved quota from every inactive league to host_shared.
-        for league_name in &inactive {
+        for league_name in inactive {
             if let Some(reserved) = self.league_reserved.get(league_name) {
                 let remaining = reserved.swap(0, Ordering::Relaxed);
                 if remaining > 0
@@ -385,8 +397,8 @@ impl RateLimiter {
 
         // For leagues that just transitioned from inactive -> active, reclaim up
         // to one fair share from host_shared (conserving total host budget).
-        for league_name in prev.difference(&inactive) {
-            if self.is_dormant(league_name) {
+        for league_name in prev.difference(inactive) {
+            if daily.is_dormant(league_name) {
                 continue;
             }
             let Some(host) = self.league_to_host.get(league_name) else { continue };
@@ -400,89 +412,69 @@ impl RateLimiter {
             if share == 0 {
                 continue;
             }
-            // Atomically claim min(share, shared) from host_shared.
-            let mut cur = shared.load(Ordering::Relaxed);
-            while cur > 0 {
-                let take = cur.min(share);
-                match shared.compare_exchange_weak(
-                    cur,
-                    cur - take,
-                    Ordering::Relaxed,
-                    Ordering::Relaxed,
-                ) {
-                    Ok(_) => {
-                        reserved.fetch_add(take, Ordering::Relaxed);
-                        break;
-                    }
-                    Err(actual) => cur = actual,
-                }
-            }
+            let take = shared.load(Ordering::Relaxed).min(share);
+            shared.fetch_sub(take, Ordering::Relaxed);
+            reserved.fetch_add(take, Ordering::Relaxed);
         }
     }
 
-    /// Refill one host's buckets from `limit`: each league on the host gets
-    /// `limit / N`; active in-season leagues keep their share as `reserved`,
-    /// dormant leagues (off-season or zero-demand) donate theirs to the host's
-    /// shared pool.
-    fn seed_host(&self, host: &str, limit: u32) {
+    /// Split a fresh day equally, capping the total before division so a
+    /// delayed rollover never exposes the full plan to concurrent consumers.
+    /// Dormant shares and any integer remainder go to the shared pool.
+    fn seed_host(&self, daily: &DailyState, host: &str, remaining: u32) {
+        let budget = self.daily_quota(host).min(remaining);
         let leagues: Vec<&String> = self.league_to_host.iter()
             .filter(|(_, h)| h.as_str() == host)
             .map(|(l, _)| l)
             .collect();
-        let share = limit / leagues.len().max(1) as u32;
-        let mut donated = 0u32;
+        let share = budget / leagues.len().max(1) as u32;
+        let mut shared = budget;
         for l in leagues {
-            let reserved = if self.is_dormant(l) { donated += share; 0 } else { share };
-            if let Some(slot) = self.league_reserved.get(l) {
-                slot.store(reserved, Ordering::Relaxed);
-            }
+            let reserved = if daily.is_dormant(l) { 0 } else { share };
+            shared -= reserved;
+            self.league_reserved[l].store(reserved, Ordering::Relaxed);
         }
-        if let Some(slot) = self.host_shared.get(host) {
-            slot.store(donated, Ordering::Relaxed);
-        }
-        if let Some(slot) = self.host_remaining.get(host) {
-            slot.store(limit, Ordering::Relaxed);
-        }
+        self.host_shared[host].store(shared, Ordering::Relaxed);
+        self.host_remaining[host].store(budget, Ordering::Relaxed);
     }
 
-    /// Try to consume 1 request for the given league. Returns true if the
-    /// caller may proceed, false if the league has exhausted both its
-    /// reserved and its host's shared pool.
-    ///
-    /// Order: reserved → shared pool → fail.
+    /// Spend reserved first, then shared. Only an active league can make
+    /// the occasional midnight probe after the whole host has run dry.
     pub fn try_consume(&self, league_name: &str) -> bool {
-        // Dormant leagues (off-season or zero-demand) may neither spend a
-        // reserved share nor raid the shared pool — it exists so active
-        // in-season leagues can borrow the budget dormant leagues donated.
-        if self.is_dormant(league_name) {
+        self.try_consume_at(league_name, Utc::now())
+    }
+
+    fn try_consume_at(&self, league_name: &str, now: DateTime<Utc>) -> bool {
+        let mut daily = self.daily();
+        if daily.is_dormant(league_name) {
             return false;
         }
-        // Try reserved first
-        if let Some(reserved) = self.league_reserved.get(league_name) {
-            // Atomic decrement-if-positive
-            let mut cur = reserved.load(Ordering::Relaxed);
-            while cur > 0 {
-                match reserved.compare_exchange_weak(cur, cur - 1, Ordering::Relaxed, Ordering::Relaxed) {
-                    Ok(_) => return true,
-                    Err(actual) => cur = actual,
-                }
-            }
-        }
-        // Fall back to shared pool
         let Some(host) = self.league_to_host.get(league_name) else {
             return false;
         };
-        let Some(shared) = self.host_shared.get(host) else {
-            return false;
-        };
-        let mut cur = shared.load(Ordering::Relaxed);
-        while cur > 0 {
-            match shared.compare_exchange_weak(cur, cur - 1, Ordering::Relaxed, Ordering::Relaxed) {
-                Ok(_) => return true,
-                Err(actual) => cur = actual,
+        for bucket in [&self.league_reserved[league_name], &self.host_shared[host]] {
+            if bucket.load(Ordering::Relaxed) > 0 {
+                bucket.fetch_sub(1, Ordering::Relaxed);
+                return true;
             }
         }
-        false
+
+        // A stale zero blocks even standings/teams. Count probes, not idle
+        // minutes, so a league activated later can still discover rollover.
+        let Some(pending) = daily.awaiting_rollover.get_mut(host) else {
+            return false;
+        };
+        let Some(next) = pending.next_probe else { return false };
+        if now < next
+            || self.league_to_host.iter().any(|(l, h)| h == host && self.reserved(l) > 0)
+        {
+            return false;
+        }
+        pending.probes_sent += 1;
+        // Stop sending after the last probe, but allow its reply to refill.
+        pending.next_probe = (pending.probes_sent < MAX_ROLLOVER_PROBES)
+            .then(|| now + chrono::Duration::minutes(1));
+        true
     }
 
     /// Snapshot of the per-league reserved budget. Used only by tests + logs.
@@ -503,36 +495,45 @@ impl RateLimiter {
     /// effective daily quota. Called at UTC midnight by the daily reset task
     /// in main.rs.
     pub fn reset_daily(&self, leagues: &[crate::database::TrackedLeague]) {
+        self.start_day(leagues, Utc::now(), true);
+    }
+
+    fn start_day(
+        &self,
+        leagues: &[crate::database::TrackedLeague],
+        now: DateTime<Utc>,
+        await_rollover: bool,
+    ) {
         // Re-derive the off-season set first — the month may have rolled
         // over, moving leagues into or out of their off-season window.
-        let current_month: i32 = Utc::now().month() as i32;
+        let current_month = now.month() as i32;
         let offseason: HashSet<String> = leagues.iter()
             .filter(|l| l.is_offseason(current_month))
             .map(|l| l.name.clone())
             .collect();
-        if let Ok(mut s) = self.offseason_leagues.write() {
-            *s = offseason;
-        }
+        let mut daily = self.daily();
+        // A response already in flight belongs to the previous day, even
+        // if it arrives before the first response of the new day.
+        daily.reset_seq = self.next_request_seq.load(Ordering::SeqCst);
+        daily.last_applied_seq.clear();
+        daily.offseason_leagues = offseason;
+        daily.awaiting_rollover.clear();
         for (host, limit) in &self.host_limit {
-            self.seed_host(host, limit.load(Ordering::Relaxed));
+            if await_rollover {
+                daily.awaiting_rollover.insert(host.clone(), PendingRollover::default());
+            }
+            self.seed_host(&daily, host, limit.load(Ordering::Relaxed));
         }
     }
 
-    /// Adopt the plan's daily quota for a host from `x-ratelimit-requests-limit`.
-    /// Header truth in both directions: a raise (Pro → Ultra) reseeds the
-    /// host's buckets from the new quota, a cut reseeds them smaller. The
-    /// caller follows with `update(remaining)`, whose clamp then pulls the
-    /// fresh buckets down to what upstream says is actually left today.
+    /// Allocate in dispatch order, after waiting for the minute budget.
+    pub fn begin_request(&self) -> u64 {
+        self.next_request_seq.fetch_add(1, Ordering::SeqCst)
+    }
+
+    /// Compatibility entry point for callers with just a plan limit.
     pub fn set_daily_quota(&self, host: &str, limit: u32) {
-        let Some(slot) = self.host_limit.get(host) else { return };
-        if let Ok(mut seen) = self.header_seen.write() {
-            seen.insert(host.to_string());
-        }
-        let prev = slot.swap(limit, Ordering::Relaxed);
-        if prev != limit {
-            crate::log::info!("[Rate Budget] {host}: daily quota {prev} → {limit} (x-ratelimit-requests-limit)");
-            self.seed_host(host, limit);
-        }
+        self.adopt_daily_headers(host, Some(limit), None, self.begin_request());
     }
 
     /// Effective daily quota for a host (config until a header has been seen).
@@ -564,9 +565,9 @@ impl RateLimiter {
     /// from, what is left, and whether the number came from the plan header
     /// or the config fallback.
     pub fn quota_snapshot(&self) -> BTreeMap<String, HostQuota> {
-        let seen = self.header_seen.read().ok();
+        let daily = self.daily();
         self.hosts().into_iter().map(|host| {
-            let from_header = seen.as_ref().is_some_and(|s| s.contains(&host));
+            let from_header = daily.header_seen.contains(&host);
             let q = HostQuota {
                 daily_quota: self.daily_quota(&host),
                 remaining: self.remaining(&host),
@@ -664,10 +665,91 @@ impl RateLimiter {
     // ── Legacy methods (preserved for the health endpoint + standings/teams polls) ──
 
     pub fn update(&self, sport: &str, remaining: u32) {
-        if let Some(counter) = self.host_remaining.get(sport) {
-            counter.store(remaining, Ordering::Relaxed);
+        self.update_at(sport, remaining, Utc::now());
+    }
+
+    fn update_at(&self, host: &str, remaining: u32, now: DateTime<Utc>) {
+        self.adopt_daily_headers_at(host, None, Some(remaining), self.begin_request(), now);
+    }
+
+    /// Apply a response's plan and balance together, in dispatch order per host.
+    pub fn adopt_daily_headers(
+        &self,
+        host: &str,
+        limit: Option<u32>,
+        remaining: Option<u32>,
+        req_seq: u64,
+    ) {
+        self.adopt_daily_headers_at(host, limit, remaining, req_seq, Utc::now());
+    }
+
+    fn adopt_daily_headers_at(
+        &self,
+        host: &str,
+        limit: Option<u32>,
+        remaining: Option<u32>,
+        req_seq: u64,
+        now: DateTime<Utc>,
+    ) {
+        let Some(counter) = self.host_remaining.get(host) else { return };
+        let mut daily = self.daily();
+        if req_seq < daily.reset_seq
+            || req_seq <= daily.last_applied_seq.get(host).copied().unwrap_or(0)
+        {
+            return;
         }
-        self.clamp_to_host_remaining(sport, remaining);
+
+        // Validate the entire pair before changing the plan or advancing
+        // the watermark. A bad reply must not suppress an older valid one.
+        let slot = self.host_limit.get(host);
+        let effective = limit.or_else(|| slot.map(|s| s.load(Ordering::Relaxed)));
+        if limit == Some(0)
+            || (remaining.is_none() && (limit.is_none() || slot.is_none()))
+            || remaining.zip(effective).is_some_and(|(left, max)| left > max)
+        {
+            return;
+        }
+        daily.last_applied_seq.insert(host.to_owned(), req_seq);
+        let Some(slot) = slot else {
+            // Legacy limiter only records the balance.
+            if let Some(left) = remaining {
+                counter.store(left, Ordering::Relaxed);
+            }
+            return;
+        };
+        if let Some(limit) = limit {
+            daily.header_seen.insert(host.to_owned());
+            let prev = slot.swap(limit, Ordering::Relaxed);
+            if prev != limit {
+                crate::log::info!("[Rate Budget] {host}: daily quota {prev} → {limit} (x-ratelimit-requests-limit)");
+                self.seed_host(&daily, host, remaining.unwrap_or(limit));
+            }
+        }
+        let Some(remaining) = remaining else { return };
+        let limit = slot.load(Ordering::Relaxed);
+
+        // SCROLLR-517: only the first fresh-day header after midnight
+        // can undo a stale clamp. Once observed, upward jitter and even
+        // large in-range spikes cannot replenish this host again today.
+        if let Some(pending) = daily.awaiting_rollover.get_mut(host) {
+            if remaining >= limit - limit / 10 {
+                daily.awaiting_rollover.remove(host);
+                let previous = counter.load(Ordering::Relaxed);
+                if remaining.saturating_sub(previous) > 5 {
+                    self.seed_host(&daily, host, remaining);
+                    return;
+                }
+            } else if pending.probes_sent >= MAX_ROLLOVER_PROBES {
+                daily.awaiting_rollover.remove(host);
+            } else {
+                // A small nonzero balance can also round down to zero when
+                // divided across leagues. Repeated zeros never reset the cap.
+                pending.next_probe = (remaining <= STANDINGS_TEAMS_BUFFER)
+                    .then(|| now + chrono::Duration::minutes(1));
+            }
+        }
+        counter.store(remaining, Ordering::Relaxed);
+        self.clamp_to_host_remaining(host, remaining);
     }
 
     /// Shrink a host's per-league buckets so they never promise more requests
@@ -686,27 +768,17 @@ impl RateLimiter {
     /// sum is ≤ remaining), which preserves the fair-share ratios rather than
     /// letting whichever league polls first drain what is left.
     ///
-    /// This only ever shrinks. Buckets are refilled solely by `reset_daily`,
-    /// so a transiently large header can't inflate the day's budget.
+    /// Within the same upstream day this only ever shrinks.
     ///
     /// It also closes a gap that predates restarts: the standings and teams
     /// polls gate on `has_budget` and spend upstream quota without touching
     /// any per-league bucket. Their spend now pulls the live-poll budget down
     /// too, instead of being invisible to it.
     fn clamp_to_host_remaining(&self, host: &str, remaining: u32) {
-        // ponytail: not atomic across buckets — a concurrent `try_consume` can
-        // slip between the read and the store, so the post-clamp sum can be off
-        // by the number of in-flight requests. It only ever shrinks and polls
-        // are sequential today; take a lock if that stops being true.
         let leagues: Vec<&String> = self.league_to_host.iter()
             .filter(|(_, h)| h.as_str() == host)
             .map(|(l, _)| l)
             .collect();
-        // Legacy constructor has no per-league buckets — nothing to clamp.
-        if leagues.is_empty() {
-            return;
-        }
-
         let shared = self.host_shared.get(host);
         let sum: u64 = leagues.iter()
             .filter_map(|l| self.league_reserved.get(*l))
@@ -741,7 +813,7 @@ impl RateLimiter {
     /// one more request (legacy API used by the standings + teams polls
     /// which don't go through per-league `try_consume`).
     pub fn has_budget(&self, sport: &str) -> bool {
-        self.remaining(sport) > 100
+        self.remaining(sport) > STANDINGS_TEAMS_BUFFER
     }
 
     pub fn all_remaining(&self) -> HashMap<String, u32> {
@@ -984,6 +1056,228 @@ mod tests {
     }
 
     #[test]
+    fn test_pre_reset_response_ignored_before_or_after_first_fresh_reply() {
+        let leagues = vec![make_league("Premier League", "football", None)];
+        for late_first in [true, false] {
+            let rl = RateLimiter::new_per_league(&leagues, 7500);
+            let yesterday = rl.begin_request();
+            assert_eq!(yesterday, 1);
+            rl.reset_daily(&leagues);
+            if late_first {
+                rl.adopt_daily_headers("football", Some(1000), Some(0), yesterday);
+                assert_eq!(rl.daily_quota("football"), 7500);
+                assert_eq!(rl.remaining("football"), 7500);
+                assert_eq!(rl.reserved("Premier League"), 7500);
+                assert!(rl.daily().awaiting_rollover.contains_key("football"));
+            }
+            let first = rl.begin_request();
+            rl.adopt_daily_headers("football", Some(7500), Some(7499), first);
+            if !late_first {
+                rl.adopt_daily_headers("football", Some(7500), Some(0), yesterday);
+            }
+            assert_eq!(rl.remaining("football"), 7499);
+            assert_eq!(rl.reserved("Premier League"), 7499);
+            assert!(!rl.daily().awaiting_rollover.contains_key("football"));
+            rl.adopt_daily_headers("football", None, Some(7498), rl.begin_request());
+            assert_eq!(rl.reserved("Premier League"), 7498);
+        }
+    }
+
+    #[test]
+    fn test_out_of_order_and_duplicate_responses_cannot_reclamp_after_rollover() {
+        let leagues = vec![make_league("Premier League", "football", None)];
+        let rl = RateLimiter::new_per_league(&leagues, 7500);
+        rl.reset_daily(&leagues);
+        rl.adopt_daily_headers("football", Some(7500), Some(1715), rl.begin_request());
+        let stale = rl.begin_request();
+        let fresh = rl.begin_request();
+        assert_eq!((stale, fresh), (2, 3));
+        rl.adopt_daily_headers("football", Some(7500), Some(7499), fresh);
+        rl.adopt_daily_headers("football", Some(7500), Some(0), stale);
+        rl.adopt_daily_headers("football", Some(1000), Some(0), fresh);
+        assert_eq!(rl.daily_quota("football"), 7500);
+        assert_eq!(rl.remaining("football"), 7499);
+        assert_eq!(rl.reserved("Premier League"), 7499);
+        rl.adopt_daily_headers("football", Some(7500), Some(7498), rl.begin_request());
+        assert_eq!(rl.remaining("football"), 7498);
+        assert_eq!(rl.reserved("Premier League"), 7498);
+    }
+
+    #[test]
+    fn test_invalid_daily_pairs_do_not_advance_host_watermark_or_change_plan() {
+        let leagues = vec![
+            make_league("Premier League", "football", None),
+            make_league("NBA", "basketball", None),
+        ];
+        let rl = RateLimiter::new_per_league(&leagues, 7500);
+        let valid = rl.begin_request();
+        rl.adopt_daily_headers("basketball", Some(7500), Some(400), rl.begin_request());
+        for (limit, remaining) in [
+            (Some(7500), Some(9000)),
+            (Some(1000), Some(1200)),
+            (Some(0), Some(0)),
+            (None, Some(9000)),
+            (None, None),
+        ] {
+            rl.adopt_daily_headers("football", limit, remaining, rl.begin_request());
+        }
+        assert_eq!(rl.quota_snapshot()["football"].source, "config");
+        assert_eq!(rl.daily_quota("football"), 7500);
+        assert_eq!(rl.reserved("Premier League"), 7500);
+        rl.adopt_daily_headers("football", Some(75_000), Some(74_999), valid);
+        assert_eq!(rl.daily_quota("football"), 75_000);
+        assert_eq!(rl.remaining("football"), 74_999);
+        assert_eq!(rl.reserved("Premier League"), 74_999);
+        assert_eq!(rl.reserved("NBA"), 400);
+    }
+
+    #[test]
+    fn test_delayed_rollover_restores_full_host_balance_and_donations() {
+        let leagues = vec![
+            make_league("Premier League", "football", None),
+            make_league("La Liga", "football", None),
+            make_league("Ligue 1", "football", None),
+            make_league("Inactive", "football", None),
+            make_league("Off", "football", Some((1..=12).collect())),
+            make_league("NBA", "basketball", None),
+        ];
+        let rl = RateLimiter::new_per_league(&leagues, 7500);
+        rl.set_inactive_leagues(HashSet::from(["Inactive".to_owned()]));
+        rl.reset_daily(&leagues);
+        rl.update("basketball", 400);
+        assert!(rl.try_consume("Premier League"));
+        rl.update("football", 1715); // Yesterday's balance at 00:00:08 UTC.
+        assert_eq!(rl.reserved("Premier League"), 342);
+        assert_eq!(rl.shared_remaining("football"), 686);
+
+        assert!(rl.try_consume("La Liga"));
+        rl.update("football", 7499);
+        assert_eq!(rl.remaining("football"), 7499);
+        assert_eq!(rl.reserved("NBA"), 400);
+        for league in ["Inactive", "Off"] {
+            assert_eq!(rl.reserved(league), 0);
+            assert!(!rl.try_consume(league));
+        }
+        let active = ["Premier League", "La Liga", "Ligue 1"];
+        for league in active {
+            assert_eq!(rl.reserved(league), 1499);
+        }
+        // Two donated shares plus the four requests left after division.
+        assert_eq!(rl.shared_remaining("football"), 3002);
+        for i in 0..7499 {
+            assert!(rl.try_consume(active[i % active.len()]), "stopped at {i}");
+        }
+        assert!(active.iter().all(|league| !rl.try_consume(league)));
+    }
+
+    #[test]
+    fn test_midnight_zero_allows_only_a_paced_active_host_probe() {
+        let leagues = vec![
+            make_league("Premier League", "football", None),
+            make_league("La Liga", "football", None),
+            make_league("Inactive", "football", None),
+        ];
+        let rl = RateLimiter::new_per_league(&leagues, 7500);
+        rl.set_inactive_leagues(HashSet::from(["Inactive".to_owned()]));
+        rl.update("football", 0);
+        rl.reset_daily(&leagues);
+        let at = |seconds| DateTime::from_timestamp(seconds, 0).unwrap();
+        assert!(rl.try_consume_at("La Liga", at(8)));
+        rl.update_at("football", 0, at(8));
+        assert!(!rl.has_budget("football"));
+        assert!(!rl.try_consume_at("La Liga", at(67)));
+        assert!(!rl.try_consume_at("Inactive", at(68)));
+        assert!(rl.try_consume_at("Premier League", at(68)));
+        assert!(!rl.try_consume_at("La Liga", at(68)));
+        assert_eq!(rl.reserved("Premier League"), 0);
+        assert_eq!(rl.shared_remaining("football"), 0);
+
+        rl.update_at("football", 0, at(69));
+        assert!(!rl.try_consume_at("La Liga", at(128)));
+        assert!(rl.try_consume_at("La Liga", at(129)));
+        rl.update_at("football", 7499, at(130));
+        assert_eq!(rl.reserved("La Liga"), 2499);
+        assert_eq!(rl.shared_remaining("football"), 2501);
+        assert!(rl.try_consume_at("Premier League", at(130)));
+    }
+
+    #[test]
+    fn test_delayed_activation_can_probe_but_repeated_zeros_exhaust_the_cap() {
+        let leagues = vec![make_league("Premier League", "football", None)];
+        let at = |seconds| DateTime::from_timestamp(seconds, 0).unwrap();
+        let rl = RateLimiter::new_per_league_at(&leagues, 7500, at(5));
+        rl.update_at("football", 0, at(8));
+        rl.set_inactive_leagues(HashSet::from(["Premier League".to_owned()]));
+        assert!(!rl.try_consume_at("Premier League", at(14 * 60)));
+        rl.set_inactive_leagues(HashSet::new());
+
+        for minute in 15..30 {
+            let now = at(minute * 60);
+            assert!(rl.try_consume_at("Premier League", now));
+            rl.update_at("football", 0, now);
+            assert!(!rl.try_consume_at("Premier League", at(minute * 60 + 59)));
+        }
+        assert!(!rl.try_consume_at("Premier League", at(30 * 60)));
+        assert!(!rl.try_consume_at("Premier League", at(12 * 3600)));
+        assert_eq!(rl.reserved("Premier League"), 0);
+    }
+
+    #[test]
+    fn test_midday_restart_neither_refills_nor_probes() {
+        let leagues = vec![make_league("Premier League", "football", None)];
+        let noon = DateTime::from_timestamp(12 * 3600, 0).unwrap();
+        let rl = RateLimiter::new_per_league_at(&leagues, 7500, noon);
+        rl.update_at("football", 400, noon);
+        rl.update_at("football", 7499, noon);
+        assert_eq!(rl.reserved("Premier League"), 400);
+        rl.update_at("football", 0, noon);
+        assert!(!rl.try_consume_at("Premier League", noon + chrono::Duration::minutes(2)));
+    }
+
+    #[test]
+    fn test_zero_limit_header_cannot_erase_plan_or_buckets() {
+        let leagues = vec![make_league("Premier League", "football", None)];
+        let rl = RateLimiter::new_per_league(&leagues, 7500);
+        rl.update("football", 400);
+        rl.set_daily_quota("football", 0);
+        assert_eq!(rl.daily_quota("football"), 7500);
+        assert_eq!(rl.quota_snapshot()["football"].source, "config");
+        assert_eq!(rl.reserved("Premier League"), 400);
+        rl.reset_daily(&leagues);
+        assert_eq!(rl.reserved("Premier League"), 7500);
+    }
+
+    #[test]
+    fn test_jitter_and_invalid_headers_cannot_refill_or_mask_rollover() {
+        let leagues = vec![make_league("Premier League", "football", None)];
+        let rl = RateLimiter::new_per_league(&leagues, 5000);
+        rl.reset_daily(&leagues);
+        // The first fresh header disarms rollover even without a stale clamp.
+        for balance in [4999, 4995] {
+            rl.update("football", balance);
+            assert!(rl.try_consume("Premier League"));
+            rl.update("football", 5000);
+            assert_eq!(rl.reserved("Premier League"), balance - 1);
+        }
+        rl.update("football", 400);
+        rl.update("football", 2000); // Large rise, still far from a fresh day.
+        rl.update("football", 9000);
+        assert_eq!(rl.reserved("Premier League"), 400);
+        assert_eq!(rl.remaining("football"), 2000);
+        rl.update("football", 4999);
+        assert_eq!(rl.reserved("Premier League"), 400);
+
+        rl.reset_daily(&leagues);
+        rl.update("football", 400);
+        rl.update("football", 9000); // Invalid header cannot disarm the pending reset.
+        rl.update("football", 4999);
+        assert_eq!(rl.reserved("Premier League"), 4999);
+        rl.update("football", 400);
+        rl.update("football", 4999);
+        assert_eq!(rl.reserved("Premier League"), 400);
+    }
+
+    #[test]
     fn test_clamp_scales_shared_pool_and_never_grows() {
         use chrono::Datelike;
         let current_month = chrono::Utc::now().month() as i32;
@@ -1004,7 +1298,7 @@ mod tests {
         assert_eq!(rl.reserved("Premier League"), 50);
         assert_eq!(rl.shared_remaining("football"), 50);
 
-        // Only the daily reset refills.
+        // The scheduled daily reset still refills.
         rl.reset_daily(&leagues);
         assert_eq!(rl.reserved("Premier League"), 500);
     }
